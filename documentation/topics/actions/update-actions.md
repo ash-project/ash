@@ -180,6 +180,19 @@ end
 
 There are three strategies for bulk updating data. They are, in order of preference: `:atomic`, `:atomic_batches`, and `:stream`. When calling `Ash.bulk_update/4`, you can provide a strategy or strategies that can be used, and Ash will choose the best one available. The implementation of the update action and the capabilities of the data layer determine what strategies can be used.
 
+### Minimum bulk strategy
+
+You can require a bulk update action to use at least a specific strategy:
+
+```elixir
+update :fast_update do
+  bulk_min_strategy :atomic
+end
+```
+
+If the required strategy cannot be used, the bulk update fails instead of falling back to a slower strategy.
+Supported values are `:atomic`, `:atomic_batches`, and `:stream`.
+
 ## Atomic
 
 Atomic bulk updates are used when the subject of the bulk update is a query, and the update action [can be done atomically](#fully-atomic-updates) and the data layer supports updating a query. They map to a single statement to the data layer to update all matching records. The data layer must support updating a query.

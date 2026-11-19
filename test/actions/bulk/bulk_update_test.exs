@@ -351,6 +351,15 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
       default_accept :*
       defaults [:read, :destroy, create: :*, update: :*]
 
+      update :update_requiring_atomic do
+        require_atomic? false
+        bulk_min_strategy(:atomic)
+
+        change after_action(fn _changeset, result, _context ->
+                 {:ok, result}
+               end)
+      end
+
       read :query_with_after_action do
         pagination keyset?: true
 
@@ -612,6 +621,18 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
 
     actions do
       defaults [:read, create: [:body, :post_id]]
+    end
+  end
+
+  test "does not fall back when the action requires atomic bulk updates" do
+    post = Ash.create!(Post, %{title: "title1"}, authorize?: false)
+
+    assert_raise Ash.Error.Invalid, fn ->
+      Ash.bulk_update!(
+        [post],
+        :update_requiring_atomic,
+        %{title2: "updated"}
+      )
     end
   end
 

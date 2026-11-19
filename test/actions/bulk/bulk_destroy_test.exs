@@ -242,6 +242,15 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
       default_accept :*
       defaults [:destroy, create: :*, update: :*]
 
+      destroy :destroy_requiring_atomic do
+        require_atomic? false
+        bulk_min_strategy(:atomic)
+
+        change after_action(fn _changeset, result, _context ->
+                 {:ok, result}
+               end)
+      end
+
       read :read do
         primary? true
         pagination keyset?: true, required?: false
@@ -443,6 +452,18 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
         source_attribute_on_join_resource: :source_post_id,
         destination_attribute_on_join_resource: :destination_post_id,
         public?: true
+    end
+  end
+
+  test "does not fall back when the action requires atomic bulk destroys" do
+    post = Ash.create!(Post, %{title: "title1"}, authorize?: false)
+
+    assert_raise Ash.Error.Invalid, fn ->
+      Ash.bulk_destroy!(
+        [post],
+        :destroy_requiring_atomic,
+        %{}
+      )
     end
   end
 

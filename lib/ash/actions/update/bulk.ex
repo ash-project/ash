@@ -57,7 +57,11 @@ defmodule Ash.Actions.Update.Bulk do
                                     action: action_name
                                   }
                                 end do
-        opts = set_strategy(opts, query.resource)
+        # opts = set_strategy(opts, query.resource)
+        opts =
+          opts
+          |> set_strategy(query.resource)
+          |> enforce_min_bulk_strategy(query.resource, action)
 
         opts =
           if opts[:return_notifications?] do
@@ -1305,6 +1309,35 @@ defmodule Ash.Actions.Update.Bulk do
 
     if inputs_is_enumerable? && :atomic in List.wrap(opts[:strategy]) do
       Keyword.put(opts, :strategy, Enum.uniq([:atomic_batches | List.wrap(opts[:strategy])]))
+    else
+      opts
+    end
+  end
+
+  # Enforce the action's minimum bulk strategy.
+  # Atomic operations must fail instead of falling back.
+  defp enforce_min_bulk_strategy(opts, resource, action) do
+    action =
+      if is_atom(action) do
+        Ash.Resource.Info.action(resource, action, :update)
+      else
+        action
+      end
+
+    allowed =
+      case action.bulk_min_strategy do
+        nil -> nil
+        :atomic -> [:atomic]
+        :atomic_batches -> [:atomic, :atomic_batches]
+        :stream -> [:atomic, :atomic_batches, :stream]
+      end
+
+    if allowed do
+      Keyword.update(opts, :strategy, allowed, fn existing ->
+        existing
+        |> List.wrap()
+        |> Enum.filter(&(&1 in allowed))
+      end)
     else
       opts
     end

@@ -33,6 +33,7 @@ defmodule Ash.Resource.Actions.Update do
     transaction?: true,
     public?: true,
     touches_resources: [],
+    bulk_min_strategy: nil,
     type: :update,
     __spark_metadata__: nil
   ]
@@ -101,6 +102,11 @@ defmodule Ash.Resource.Actions.Update do
                   doc: """
                   This setting defines how this action handles multitenancy. `:enforce` requires a tenant to be set (the default behavior), `:allow_global` allows using this action both with and without a tenant, `:bypass` completely ignores the tenant even if it's set, `:bypass_all` like `:bypass` but also bypasses the tenancy requirement for the nested resources.
                   """
+                ],
+                bulk_min_strategy: [
+                  type: {:or, [{:in, [:atomic, :atomic_batches, :stream]}, nil]},
+                  doc: "The minimum strategy allowed for bulk updates.",
+                  default: nil
                 ]
               ]
               |> Spark.Options.merge(
