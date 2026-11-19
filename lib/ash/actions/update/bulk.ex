@@ -57,7 +57,6 @@ defmodule Ash.Actions.Update.Bulk do
                                     action: action_name
                                   }
                                 end do
-        # opts = set_strategy(opts, query.resource)
         opts =
           opts
           |> set_strategy(query.resource)

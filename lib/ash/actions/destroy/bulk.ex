@@ -94,11 +94,6 @@ defmodule Ash.Actions.Destroy.Bulk do
                                     action: action_name
                                   }
                                 end do
-        # opts =
-        #   opts
-        #   |> set_strategy(query.resource)
-        #   |> select(query.resource)
-
         opts =
           opts
           |> set_strategy(query.resource)
