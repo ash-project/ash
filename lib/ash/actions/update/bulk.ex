@@ -1324,7 +1324,7 @@ defmodule Ash.Actions.Update.Bulk do
       end
 
     allowed =
-      case action.bulk_min_strategy do
+      case action.minimum_bulk_strategy do
         nil -> nil
         :atomic -> [:atomic]
         :atomic_batches -> [:atomic, :atomic_batches]

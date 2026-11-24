@@ -244,11 +244,33 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
 
       destroy :destroy_requiring_atomic do
         require_atomic? false
-        bulk_min_strategy(:atomic)
+        minimum_bulk_strategy(:atomic)
 
         change after_action(fn _changeset, result, _context ->
                  {:ok, result}
                end)
+      end
+
+      destroy :destroy_requiring_atomic_batches do
+        require_atomic? false
+        minimum_bulk_strategy(:atomic_batches)
+
+        change after_action(fn _changeset, result, _context ->
+                 {:ok, result}
+               end)
+      end
+
+      destroy :destroy_requiring_stream do
+        require_atomic? false
+        minimum_bulk_strategy(:stream)
+
+        change after_action(fn _changeset, result, _context ->
+                 {:ok, result}
+               end)
+      end
+
+      destroy :destroy_requiring_atomic_success do
+        minimum_bulk_strategy(:atomic)
       end
 
       read :read do
@@ -455,6 +477,7 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
     end
   end
 
+  # Atomic
   test "does not fall back when the action requires atomic bulk destroys" do
     post = Ash.create!(Post, %{title: "title1"}, authorize?: false)
 
@@ -463,6 +486,50 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
         [post],
         :destroy_requiring_atomic,
         %{}
+      )
+    end
+  end
+
+  # Atomic Batches
+  test "does not fall back when the action requires atomic batches destroys" do
+    post = Ash.create!(Post, %{title: "title1"}, authorize?: false)
+
+    assert_raise Ash.Error.Invalid, fn ->
+      Ash.bulk_destroy!(
+        [post],
+        :destroy_requiring_atomic_batches,
+        %{}
+      )
+    end
+  end
+
+  # Stream
+  test "allows falling back to stream when minimum_bulk_strategy is :stream" do
+    post = Ash.create!(Post, %{title: "title1"}, authorize?: false)
+
+    assert %Ash.BulkResult{status: :success, records: [destroyed]} =
+             Ash.bulk_destroy!(
+               [post],
+               :destroy_requiring_stream,
+               %{},
+                strategy: [:atomic, :atomic_batches, :stream],
+               return_records?: true
+             )
+
+    assert destroyed.id == post.id
+    assert Ash.read!(Post, authorize?: false) == []
+  end
+
+  # Blocks caller from passing a weaker strategy
+  test "raises when caller requests :stream on an action requiring :atomic" do
+    Ash.create!(Post, %{title: "title1"}, authorize?: false)
+
+    assert_raise Ash.Error.Invalid, fn ->
+      Ash.bulk_destroy!(
+        Post,
+        :destroy_requiring_atomic_success,
+        %{},
+        strategy: [:stream]
       )
     end
   end

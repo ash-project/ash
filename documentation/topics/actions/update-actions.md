@@ -186,7 +186,7 @@ You can require a bulk update action to use at least a specific strategy:
 
 ```elixir
 update :fast_update do
-  bulk_min_strategy :atomic
+  minimum_bulk_strategy :atomic
 end
 ```
 

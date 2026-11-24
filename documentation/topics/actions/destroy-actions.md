@@ -76,7 +76,7 @@ You can require a bulk destroy action to use at least a specific strategy:
 
 ```elixir
 destroy :fast_destroy do
-  bulk_min_strategy :atomic
+  minimum_bulk_strategy :atomic
 end
 ```
 If the required strategy cannot be used, the bulk destroy fails instead of falling back to a slower strategy.
