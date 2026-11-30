@@ -234,13 +234,16 @@ defmodule Ash.DataLayer.Ets do
         [] ->
           {:reply, :ok, put_entry(state, table, %{entry | held: Map.put(entry.held, item, id)})}
 
-        # Waiting closes a cycle when a transaction this one would wait for already waits,
-        # through the transactions it waits for, on this one. The BEAM detects no such cycle
-        # among waiting processes, so this is PostgreSQL's deadlock detection: the request that
-        # would close a cycle of waits is refused
-        # (https://github.com/postgres/postgres/blob/master/src/backend/storage/lmgr/README).
+        # Waiting closes a cycle when a process this one would wait for already waits, through
+        # the processes it waits for, on this one. The nodes are processes, as in PostgreSQL's
+        # deadlock detection, which counts the processes of a lock group as one node: a process
+        # holds a transaction in each group it nests, and waits as one whichever of them asks.
+        # The BEAM detects no such cycle among waiting processes, so the request that would
+        # close one is refused
+        # (https://github.com/postgres/postgres/blob/master/src/backend/storage/lmgr/README,
+        # https://github.com/postgres/postgres/blob/master/src/backend/storage/lmgr/deadlock.c).
         blockers ->
-          if waits_on?(state, blockers, id, MapSet.new()) do
+          if waits_on?(state, blockers, pid, MapSet.new()) do
             {:reply, :deadlock, state}
           else
             entry = %{entry | queue: entry.queue ++ [{from, id, item}]}
@@ -344,23 +347,31 @@ defmodule Ash.DataLayer.Ets do
     defp conflicts?(_item, :table), do: true
     defp conflicts?(item, other), do: item == other
 
-    defp waits_on?(state, transactions, id, seen) do
-      Enum.any?(transactions, fn
-        ^id ->
-          true
+    # Whether the processes of the given transactions wait, through the processes they wait
+    # for, on the given one. A process waits through the one transaction of its own that
+    # asks, since it waits in one call at a time.
+    defp waits_on?(state, transactions, pid, seen) do
+      Enum.any?(transactions, fn transaction ->
+        case state.transactions[transaction] do
+          %{pid: ^pid} ->
+            true
 
-        other ->
-          with false <- MapSet.member?(seen, other),
-               %{waiting: table} when not is_nil(table) <- state.transactions[other] do
-            entry = state.tables[table]
+          %{pid: other} ->
+            with false <- MapSet.member?(seen, other),
+                 {waiter, %{waiting: table}} <-
+                   Enum.find(state.transactions, fn {_id, asking} ->
+                     asking.pid == other and not is_nil(asking.waiting)
+                   end) do
+              entry = state.tables[table]
 
-            {ahead, [{_from, ^other, item} | _]} =
-              Enum.split_while(entry.queue, fn {_from, waiter, _item} -> waiter != other end)
+              {ahead, [{_from, ^waiter, item} | _]} =
+                Enum.split_while(entry.queue, fn {_from, queued, _item} -> queued != waiter end)
 
-            waits_on?(state, blockers(entry, other, item, ahead), id, MapSet.put(seen, other))
-          else
-            _ -> false
-          end
+              waits_on?(state, blockers(entry, waiter, item, ahead), pid, MapSet.put(seen, other))
+            else
+              _ -> false
+            end
+        end
       end)
     end
 
@@ -425,8 +436,8 @@ defmodule Ash.DataLayer.Ets do
   it is gone. The wait lasts as long as those transactions run, unless `:timeout` bounds it.
 
   Returns `:ok`, or raises: past the timeout, naming the processes whose transactions hold the
-  table, and when one of those transactions waits for the caller's own transaction, since the
-  wait would never end.
+  table, and when one of those transactions waits, through the transactions it waits for, on
+  one the caller has open, since the wait would never end.
 
   ## Options
 
@@ -442,12 +453,13 @@ defmodule Ash.DataLayer.Ets do
       end
 
     if Ash.DataLayer.Ets.Info.private?(resource) do
-      case Process.get({:ash_ets_table, Ash.DataLayer.Ets.Info.table(resource), tenant}) do
+      case Process.delete({:ash_ets_table, Ash.DataLayer.Ets.Info.table(resource), tenant}) do
         nil ->
           :ok
 
         table ->
           ETS.Set.delete(table)
+          :ok
       end
     else
       with {:ok, table} <- table_name(resource, tenant, false),
@@ -466,8 +478,8 @@ defmodule Ash.DataLayer.Ets do
   # A table is stopped under a lock on the whole of it, asked for in turn like any other, so
   # the transactions holding any of its locks end and commit first, and the locks asked for
   # after it wait until the table is gone. The caller's own transaction never waits on itself,
-  # and keeps its other locks. A stop whose wait times out gives up its request, so nothing
-  # waits behind it, and one whose wait would deadlock is never queued.
+  # and keeps its other locks. A stop gives up its request when its wait times out or would
+  # deadlock, so nothing waits behind it.
   defp stop_locked(resource, tenant, pid, timeout) do
     group = Ash.DataLayer.Ets.Info.transaction_group(resource)
     key = lock_key(resource, tenant)
@@ -489,8 +501,10 @@ defmodule Ash.DataLayer.Ets do
         :ok
 
       :deadlock ->
+        release.()
+
         raise "the table of #{inspect(resource)} was not stopped: " <>
-                "the transactions holding it wait for the caller's own transaction"
+                "the transactions holding it wait for one the caller has open"
 
       :timeout ->
         holders = LockManager.holders(key, id)

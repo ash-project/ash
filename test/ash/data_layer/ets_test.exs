@@ -387,6 +387,17 @@ defmodule Ash.DataLayer.EtsTest do
     assert [{%{id: ^joes_id}, ^joe}] = strip_metadata(user_table())
   end
 
+  test "stop deletes a private table, and the next write makes a new one" do
+    create_user(%{name: "Mike"})
+
+    assert :ok = Ash.DataLayer.Ets.stop(EtsTestUser)
+    assert :ok = Ash.DataLayer.Ets.stop(EtsTestUser)
+    assert [] = Ash.read!(EtsTestUser)
+
+    create_user(%{name: "Joe"})
+    assert [%EtsTestUser{name: "Joe"}] = Ash.read!(EtsTestUser)
+  end
+
   test "get" do
     create_user(%{name: "Mike"})
     create_user(%{name: "Joe"})
@@ -1179,6 +1190,54 @@ defmodule Ash.DataLayer.EtsTest do
       assert [_, _] = Ash.read!(EtsTransactionEntry)
     end
 
+    test "of two processes nesting two groups' transactions in opposite orders, one fails with a deadlock and the other completes" do
+      parent = self()
+      id = Ash.UUID.generate()
+
+      first =
+        Task.async(fn ->
+          Ash.transaction(EtsTransactionEntry, fn ->
+            Ash.create!(EtsTransactionEntry, %{id: id})
+            send(parent, :first_holds)
+
+            receive do
+              :cross -> Ash.create!(EtsTransactionHandle, %{handle: "crossed"})
+            end
+
+            :first_finished
+          end)
+        end)
+
+      assert_receive :first_holds
+
+      second =
+        Task.async(fn ->
+          Ash.transaction(EtsTransactionHandle, fn ->
+            Ash.create!(EtsTransactionHandle, %{handle: "crossed"})
+            send(parent, :second_holds)
+
+            receive do
+              :cross ->
+                case Ash.create(EtsTransactionEntry, %{id: id}) do
+                  {:ok, _entry} -> :second_finished
+                  {:error, error} -> Ash.DataLayer.rollback(EtsTransactionHandle, error)
+                end
+            end
+          end)
+        end)
+
+      assert_receive :second_holds
+      send(first.pid, :cross)
+      refute Task.yield(first, 100)
+      send(second.pid, :cross)
+
+      assert {:error, error} = Task.await(second)
+      assert Exception.message(error) =~ "deadlock detected"
+      assert {:ok, :first_finished} = Task.await(first)
+      assert [%{id: ^id}] = Ash.read!(EtsTransactionEntry)
+      assert [_] = Ash.read!(EtsTransactionHandle)
+    end
+
     test "a bulk create stores no two records of one identity from its own batch" do
       result =
         Ash.bulk_create(
@@ -1521,7 +1580,7 @@ defmodule Ash.DataLayer.EtsTest do
 
                  message =
                    "the table of #{inspect(EtsTransactionRight)} was not stopped: " <>
-                     "the transactions holding it wait for the caller's own transaction"
+                     "the transactions holding it wait for one the caller has open"
 
                  assert_raise RuntimeError, message, fn ->
                    Ash.DataLayer.Ets.stop(EtsTransactionRight)
@@ -1533,6 +1592,42 @@ defmodule Ash.DataLayer.EtsTest do
       assert {:ok, :waiter_finished} = Task.await(waiter)
       assert [%{body: "waited"}] = Ash.read!(EtsTransactionNote)
       assert [_] = Ash.read!(EtsTransactionRight)
+    end
+
+    test "a stop raises when a transaction holding its table waits for one the caller has open in another group" do
+      parent = self()
+
+      assert {:ok, waiter} =
+               Ash.transaction(EtsTransactionHandle, fn ->
+                 Ash.create!(EtsTransactionHandle, %{handle: "held"})
+
+                 waiter =
+                   Task.async(fn ->
+                     Ash.transaction(EtsTransactionEntry, fn ->
+                       Ash.create!(EtsTransactionEntry, %{})
+                       send(parent, :written)
+                       Ash.create(EtsTransactionHandle, %{handle: "held"})
+                     end)
+                   end)
+
+                 assert_receive :written
+                 refute Task.yield(waiter, 100)
+
+                 message =
+                   "the table of #{inspect(EtsTransactionEntry)} was not stopped: " <>
+                     "the transactions holding it wait for one the caller has open"
+
+                 assert_raise RuntimeError, message, fn ->
+                   Ash.DataLayer.Ets.stop(EtsTransactionEntry)
+                 end
+
+                 waiter
+               end)
+
+      assert {:ok, {:error, %Ash.Error.Invalid{}}} = Task.await(waiter)
+      assert [_] = Ash.read!(EtsTransactionEntry)
+      assert [%{handle: handle}] = Ash.read!(EtsTransactionHandle)
+      assert to_string(handle) == "held"
     end
 
     test "writers of one identity value wait for each other, and writers of other values do not" do
