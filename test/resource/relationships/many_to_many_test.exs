@@ -155,8 +155,7 @@ defmodule Ash.Test.Resource.Relationships.ManyToManyTest do
 
   describe "validation" do
     test "loading a many_to_many with no read action on the join resource reports the join resource" do
-      assert {:error,
-              [%Ash.Error.Query.NoReadAction{resource: NoReadActionJoin, when: message}]} =
+      assert {:error, [%Ash.Error.Query.NoReadAction{resource: NoReadActionJoin, when: message}]} =
                Ash.Query.validate_load(NoReadActionSource, destinations: [])
 
       assert message =~ "destinations"
