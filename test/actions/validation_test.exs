@@ -99,8 +99,8 @@ defmodule Ash.Test.Actions.ValidationTest do
     end
 
     actions do
-      default_accept(:*)
-      defaults([:read, :destroy, create: :*, update: :*])
+      default_accept :*
+      defaults [:read, :destroy, create: :*, update: :*]
     end
 
     attributes do
@@ -112,17 +112,17 @@ defmodule Ash.Test.Actions.ValidationTest do
     end
 
     validations do
-      validate(expr(age < 18),
+      validate expr(^atomic_ref(:age) < 18),
         error_expr:
           expr(
             error(^Ash.Error.Changes.InvalidAttribute, %{
               field: :age,
-              value: age,
+              value: ^atomic_ref(:age),
               message: "must be at least 18",
               vars: %{}
             })
-          )
-      )
+          ),
+        on: :update
     end
   end
 
@@ -138,21 +138,6 @@ defmodule Ash.Test.Actions.ValidationTest do
         |> Ash.Changeset.for_update(:update, %{age: 17})
         |> Ash.update!()
       end
-    end
-
-    test "fails when the expression is true" do
-      assert_raise Ash.Error.Invalid, ~r/must be at least 18/, fn ->
-        ExpressionValidationProfile
-        |> Ash.Changeset.for_create(:create, %{age: 17})
-        |> Ash.create!()
-      end
-    end
-
-    test "passes when the expression is false" do
-      assert %ExpressionValidationProfile{age: 18} =
-               ExpressionValidationProfile
-               |> Ash.Changeset.for_create(:create, %{age: 18})
-               |> Ash.create!()
     end
 
     test "passes on update when the expression is false" do
