@@ -4111,6 +4111,7 @@ defmodule Ash do
       inputs ->
         case Ash.Domain.Info.resource(domain, resource) do
           {:ok, resource} ->
+            opts = Ash.Actions.Helpers.pin_temporal_now(opts, resource)
             Ash.Actions.Update.UpdateMany.run(domain, resource, action, inputs, opts)
 
           {:error, error} ->
