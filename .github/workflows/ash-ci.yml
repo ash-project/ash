@@ -126,6 +126,13 @@ on:
         type: string
         default: ""
         description: "Extra arguments to pass to mix test (e.g. '--include s3_integration')"
+      lean-proofs:
+        type: boolean
+        default: true
+        description: >-
+          Verify Lynx proofs with `mix test --only laws` when the repository has a
+          `lean-toolchain` file. Such packages exclude the `:laws` tag in
+          test_helper.exs, so the `mix test` job skips them.
 env:
   PG_VERSION: ${{inputs.postgres-version}}
   MYSQL_VERSION: ${{inputs.mysql-version}}
@@ -329,6 +336,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ash-project/ash/.github/actions/setup-lean@main
       - name: Update Elixir version in .tool-versions
         if: inputs.elixir-version != 'default'
         run: |
@@ -422,6 +430,7 @@ jobs:
     if: ${{inputs.conventional-commit}}
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: ash-project/ash/.github/actions/setup-lean@main
       - uses: team-alembic/staple-actions/actions/install-elixir@d0100ed95465c8874abf7e7a0e3a95d0402ca010 # main
         if: ${{ inputs.oban-pro }}
       - name: Configure Oban Pro hex repo
@@ -445,6 +454,7 @@ jobs:
       - build-test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ash-project/ash/.github/actions/setup-lean@main
       - uses: team-alembic/staple-actions/actions/install-elixir@d0100ed95465c8874abf7e7a0e3a95d0402ca010 # main
         if: ${{ inputs.oban-pro }}
       - name: Configure Oban Pro hex repo
@@ -468,6 +478,7 @@ jobs:
       - build-test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ash-project/ash/.github/actions/setup-lean@main
       - uses: team-alembic/staple-actions/actions/install-elixir@d0100ed95465c8874abf7e7a0e3a95d0402ca010 # main
         if: ${{ inputs.oban-pro }}
       - name: Configure Oban Pro hex repo
@@ -493,6 +504,7 @@ jobs:
       - build-test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ash-project/ash/.github/actions/setup-lean@main
       - uses: team-alembic/staple-actions/actions/install-elixir@d0100ed95465c8874abf7e7a0e3a95d0402ca010 # main
         if: ${{ inputs.oban-pro }}
       - name: Configure Oban Pro hex repo
@@ -517,6 +529,7 @@ jobs:
       - build-test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ash-project/ash/.github/actions/setup-lean@main
       - uses: team-alembic/staple-actions/actions/install-elixir@d0100ed95465c8874abf7e7a0e3a95d0402ca010 # main
         if: ${{ inputs.oban-pro }}
       - name: Configure Oban Pro hex repo
@@ -541,6 +554,7 @@ jobs:
     if: ${{inputs.doctor}}
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: ash-project/ash/.github/actions/setup-lean@main
       - uses: team-alembic/staple-actions/actions/install-elixir@d0100ed95465c8874abf7e7a0e3a95d0402ca010 # main
         if: ${{ inputs.oban-pro }}
       - name: Configure Oban Pro hex repo
@@ -564,6 +578,7 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ash-project/ash/.github/actions/setup-lean@main
       - uses: team-alembic/staple-actions/actions/install-elixir@d0100ed95465c8874abf7e7a0e3a95d0402ca010 # main
         if: ${{ inputs.oban-pro }}
       - name: Configure Oban Pro hex repo
@@ -596,6 +611,7 @@ jobs:
     if: ${{inputs.codegen}}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ash-project/ash/.github/actions/setup-lean@main
       - uses: team-alembic/staple-actions/actions/install-elixir@d0100ed95465c8874abf7e7a0e3a95d0402ca010 # main
         if: ${{ inputs.oban-pro }}
       - name: Configure Oban Pro hex repo
@@ -620,6 +636,7 @@ jobs:
       - build-test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ash-project/ash/.github/actions/setup-lean@main
       - uses: team-alembic/staple-actions/actions/install-elixir@d0100ed95465c8874abf7e7a0e3a95d0402ca010 # main
         if: ${{ inputs.oban-pro }}
       - name: Configure Oban Pro hex repo
@@ -704,6 +721,7 @@ jobs:
           - 3306:3306
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ash-project/ash/.github/actions/setup-lean@main
       - uses: team-alembic/staple-actions/actions/install-elixir@d0100ed95465c8874abf7e7a0e3a95d0402ca010 # main
         if: ${{ inputs.oban-pro }}
       - name: Configure Oban Pro hex repo
@@ -799,6 +817,42 @@ jobs:
           PGUSER: postgres
           PGPASS: postgres
           PGHOST: postgres
+  lean-proofs:
+    name: mix test --only laws
+    runs-on: ubuntu-latest
+    needs:
+      - build-test
+    if: ${{ inputs.lean-proofs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: lean
+        uses: ash-project/ash/.github/actions/setup-lean@main
+      - uses: team-alembic/staple-actions/actions/install-elixir@d0100ed95465c8874abf7e7a0e3a95d0402ca010 # main
+        if: ${{ steps.lean.outputs.enabled == 'true' && inputs.oban-pro }}
+      - name: Configure Oban Pro hex repo
+        if: ${{ steps.lean.outputs.enabled == 'true' && inputs.oban-pro }}
+        run: |
+          mix local.hex --if-missing --force
+          mix hex.repo add oban https://repo.oban.pro --fetch-public-key SHA256:4/OSKi0NRF91QVVXlGAhb/BIMLnK8NHcx/EWs+aIWPc --auth-key $OBAN_PRO_LICENSE_KEY
+        shell: bash
+        env:
+          HEX_HOME: ${{ runner.temp }}/.hex
+          MIX_HOME: ${{ runner.temp }}/.mix
+          OBAN_PRO_LICENSE_KEY: ${{ secrets.OBAN_PRO_LICENSE_KEY }}
+      # Lynx caches each verified module under the build path; carrying it
+      # between runs re-verifies only the proofs whose inputs changed.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ steps.lean.outputs.enabled == 'true' }}
+        with:
+          path: _build/test/lynx
+          key: lynx-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'mix.lock') }}-${{ github.sha }}
+          restore-keys: |
+            lynx-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'mix.lock') }}-
+      - uses: team-alembic/staple-actions/actions/mix-task@d0100ed95465c8874abf7e7a0e3a95d0402ca010 # main
+        if: ${{ steps.lean.outputs.enabled == 'true' }}
+        with:
+          mix-env: test
+          task: test --only laws
 
   dialyzer:
     name: mix dialyzer
