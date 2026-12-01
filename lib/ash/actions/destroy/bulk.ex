@@ -486,7 +486,10 @@ defmodule Ash.Actions.Destroy.Bulk do
         opts
       end
 
-    opts = set_strategy(opts, resource, Keyword.get(opts, :input_was_stream?, true))
+    opts =
+      opts
+      |> set_strategy(resource, Keyword.get(opts, :input_was_stream?, true))
+      |> enforce_min_bulk_strategy(resource, action)
 
     not_atomic_reason =
       not_atomic_reason ||

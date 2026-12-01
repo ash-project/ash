@@ -353,11 +353,11 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
 
       update :update_requiring_atomic do
         require_atomic? false
-        minimum_bulk_strategy(:atomic)
+        minimum_bulk_strategy (:atomic)
 
         change after_action(fn _changeset, result, _context ->
-                 {:ok, result}
-               end)
+          {:ok, result}
+        end)
       end
 
       update :update_requiring_atomic_batches do
@@ -376,10 +376,6 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
         change after_action(fn _changeset, result, _context ->
                  {:ok, result}
                end)
-      end
-
-      update :update_requiring_atomic_success do
-        minimum_bulk_strategy(:atomic)
       end
 
       read :query_with_after_action do
@@ -654,7 +650,8 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
       Ash.bulk_update!(
         [post],
         :update_requiring_atomic,
-        %{title2: "updated"}
+        %{title2: "updated"},
+        strategy: [:atomic, :atomic_batches, :stream]
       )
     end
   end
@@ -667,7 +664,8 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
       Ash.bulk_update!(
         [post],
         :update_requiring_atomic_batches,
-        %{title2: "updated"}
+        %{title2: "updated"},
+        strategy: [:atomic, :atomic_batches, :stream]
       )
     end
   end
@@ -695,7 +693,7 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
     assert_raise Ash.Error.Invalid, fn ->
       Ash.bulk_update!(
         Post,
-        :update_requiring_atomic_success,
+        :update_requiring_atomic,
         %{title2: "updated"},
         strategy: [:stream]
       )

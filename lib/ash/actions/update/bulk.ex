@@ -502,7 +502,10 @@ defmodule Ash.Actions.Update.Bulk do
     opts = Ash.Actions.Helpers.apply_scope_to_opts(opts)
     resource = opts[:resource]
 
-    opts = set_strategy(opts, resource, Keyword.get(opts, :input_was_stream?, true))
+    opts =
+      opts
+      |> set_strategy(resource, Keyword.get(opts, :input_was_stream?, true))
+      |> enforce_min_bulk_strategy(resource, action)
 
     opts =
       if opts[:return_notifications?] do
