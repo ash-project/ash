@@ -10,6 +10,51 @@ defmodule Ash.Test.Resource.Relationships.ManyToManyTest do
   alias Ash.Resource.Relationships.ManyToMany
   alias Ash.Test.Domain, as: Domain
 
+  defmodule NoReadActionDestination do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    attributes do
+      integer_primary_key :id
+    end
+
+    actions do
+      read :read, primary?: true
+    end
+  end
+
+  defmodule NoReadActionJoin do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    attributes do
+      integer_primary_key :id
+      attribute :source_id, :integer
+      attribute :destination_id, :integer
+    end
+  end
+
+  defmodule NoReadActionSource do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    attributes do
+      integer_primary_key :id
+    end
+
+    actions do
+      read :read, primary?: true
+    end
+
+    relationships do
+      many_to_many :destinations, NoReadActionDestination do
+        through NoReadActionJoin
+        source_attribute_on_join_resource :source_id
+        destination_attribute_on_join_resource :destination_id
+      end
+    end
+  end
+
   defmacrop defposts(do: body) do
     module = Module.concat(["rand#{System.unique_integer([:positive])}", Post])
 
@@ -109,6 +154,14 @@ defmodule Ash.Test.Resource.Relationships.ManyToManyTest do
   end
 
   describe "validation" do
+    test "loading a many_to_many with no read action on the join resource reports the join resource" do
+      assert {:error,
+              [%Ash.Error.Query.NoReadAction{resource: NoReadActionJoin, when: message}]} =
+               Ash.Query.validate_load(NoReadActionSource, destinations: [])
+
+      assert message =~ "destinations"
+    end
+
     test "it fails if you pass a string to `through`" do
       assert_raise(
         Spark.Error.DslError,
