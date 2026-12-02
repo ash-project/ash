@@ -617,20 +617,27 @@ defmodule Ash.Test.Sort.SortTest do
   end
 
   describe "an UnsortableField error" do
-    test "lists the public fields that a sort can name on its own" do
+    test "lists the public fields that can be sorted on" do
       for field <- ["unsortable", "embedded"] do
         assert {:error,
                 %Ash.Error.Query.UnsortableField{
-                  sortable_fields: [:id, :title, :average_score, :shout, :suffixed_or_bang]
+                  sortable_fields: [
+                    :id,
+                    :title,
+                    :average_score,
+                    :shout,
+                    :suffixed,
+                    :suffixed_or_bang
+                  ]
                 }} = Ash.Sort.parse_input(FieldKinds, field)
       end
     end
 
-    test "leaves out a calculation that needs an argument" do
-      assert {:error, %Ash.Error.Query.InvalidCalculationArgument{field: :suffix}} =
-               Ash.Sort.parse_input(FieldKinds, "suffixed")
+    test "lists a calculation that needs an argument, which a sort can give it" do
+      assert :suffixed in Ash.Sort.sortable_fields(FieldKinds)
 
-      refute :suffixed in Ash.Sort.sortable_fields(FieldKinds)
+      assert {:ok, [_]} =
+               Ash.Sort.parse_input(FieldKinds, [{"suffixed", {%{"suffix" => "?"}, :asc}}])
     end
 
     test "lists the fields of the resource it is about" do

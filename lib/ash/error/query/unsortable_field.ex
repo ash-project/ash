@@ -6,8 +6,8 @@ defmodule Ash.Error.Query.UnsortableField do
   @moduledoc """
   Used when attempting to sort on a field that cannot be used for sorting.
 
-  `sortable_fields` lists the public fields of `resource`, other than `field`, that a sort can
-  name on its own.
+  `sortable_fields` lists the public fields of `resource`, other than `field`, that can be
+  sorted on.
   """
 
   use Splode.Error,
