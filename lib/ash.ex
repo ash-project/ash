@@ -4087,7 +4087,8 @@ defmodule Ash do
     * `:return_notifications?` - Whether to return notifications instead of sending them
       (default `false`).
     * `:select` - The fields to return when `return_records?: true`.
-    * Plus the usual `:actor`, `:tenant`, `:authorize?`, `:context` and `:domain` options.
+    * Plus the usual `:actor`, `:tenant`, `:authorize?`, `:context`, `:timeout` and `:domain`
+      options.
   """
   @spec update_many(
           Enumerable.t({Ash.Resource.Record.t() | term(), map()}),
