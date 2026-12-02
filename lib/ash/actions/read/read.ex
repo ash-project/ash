@@ -3878,6 +3878,16 @@ defmodule Ash.Actions.Read do
           {:ok, fn -> {:ok, nil} end}
         end
 
+      # The count is taken in the data layer, where a check that is decided against the records
+      # never runs, so it would count records that the read itself goes on to remove. The page
+      # is given no count instead.
+      needs_count? && query.authorize_results != [] ->
+        if return? do
+          {:ok, {:ok, nil}}
+        else
+          {:ok, fn -> {:ok, nil} end}
+        end
+
       needs_count? ->
         with {:ok, filter} <-
                filter_with_related(

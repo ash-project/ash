@@ -240,7 +240,7 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
       end
 
       read :own_or_shared do
-        pagination offset?: true, required?: false
+        pagination offset?: true, required?: false, countable: :by_default
       end
     end
 
@@ -725,6 +725,20 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
 
       assert must_pass_strict_check?(Ash.count(query, opts))
       assert must_pass_strict_check?(Ash.exists(query, opts))
+    end
+
+    test "gives a page no count when the records decide it", %{owner: owner} do
+      query = Ash.Query.for_read(Owned, :own_or_shared)
+
+      # The action counts by default, so a page is counted whether or not it is asked for.
+      assert {:ok, %{results: [_, _], count: nil}} =
+               Ash.read(query, actor: owner, page: [limit: 10])
+
+      assert {:ok, %{results: [_, _], count: nil}} =
+               Ash.read(query, actor: owner, page: [limit: 10, count: true])
+
+      assert {:ok, %{results: [_, _, _], count: 3}} =
+               Ash.read(query, authorize?: false, page: [limit: 10])
     end
   end
 end
