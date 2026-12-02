@@ -1080,12 +1080,19 @@ defmodule Ash.DataLayer.Ets do
     if is_atom(field) and not is_nil(Ash.Resource.Info.attribute(resource, field)) do
       {:ok, records}
     else
+      as_actor? = load_field_as_actor?(field, resource, context, authorize?)
+
+      # An aggregate is not given the field policy of its field, so the records are loaded as
+      # an internal read: authorized, with the field as it is.
+      load_context = if as_actor?, do: %{private: %{internal?: true}}, else: %{}
+
       Ash.load(records, field,
         domain: domain,
         tenant: context[:tenant],
         actor: context[:actor],
         as_of: as_of,
-        authorize?: load_field_as_actor?(field, resource, context, authorize?)
+        authorize?: as_actor?,
+        context: load_context
       )
     end
   end

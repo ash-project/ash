@@ -123,6 +123,7 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
       count :docs_with_notes, :docs, public?: true, filter: expr(notes_count > 0)
 
       sum :loaded_notes_total, :docs, :loaded_notes_count, public?: true
+      sum :hidden_notes_total, :docs, :hidden_notes_count, public?: true
 
       first :doc_with_most_notes, :docs, :title,
         public?: true,
@@ -307,6 +308,16 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
       end
     end
 
+    field_policies do
+      field_policy :hidden_notes_count do
+        forbid_if always()
+      end
+
+      field_policy :* do
+        authorize_if always()
+      end
+    end
+
     attributes do
       uuid_primary_key :id
       attribute :title, :string, public?: true
@@ -328,6 +339,12 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
       calculate :notes_score, :integer, expr(notes_count * 2), public?: true
 
       calculate :loaded_notes_count,
+                :integer,
+                Ash.Test.Actions.AggregateAuthorizationTest.LoadedNotesCount,
+                public?: true
+
+      # The same calculation, hidden from everyone by a field policy.
+      calculate :hidden_notes_count,
                 :integer,
                 Ash.Test.Actions.AggregateAuthorizationTest.LoadedNotesCount,
                 public?: true
@@ -800,6 +817,27 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
       assert Ash.sum!(query, :loaded_notes_count, actor: owner) == 1
       assert Ash.sum!(query, :loaded_notes_count, actor: other) == 0
       assert Ash.sum!(query, :loaded_notes_count, authorize?: false) == 1
+    end
+
+    test "is not given the field policy of the calculation", %{
+      org: org,
+      doc: doc,
+      owner: owner,
+      other: other
+    } do
+      doc_query = Ash.Query.filter(Doc, id == ^doc.id)
+
+      assert %{hidden_notes_count: %Ash.ForbiddenField{}} =
+               doc_query |> Ash.Query.load(:hidden_notes_count) |> Ash.read_one!(actor: owner)
+
+      assert Ash.sum(doc_query, :hidden_notes_count, actor: owner) == {:ok, 1}
+      assert Ash.max(doc_query, :hidden_notes_count, actor: owner) == {:ok, 1}
+      assert Ash.sum(doc_query, :hidden_notes_count, actor: other) == {:ok, 0}
+
+      org_query = Org |> Ash.Query.filter(id == ^org.id) |> Ash.Query.load(:hidden_notes_total)
+
+      assert %{hidden_notes_total: 1} = Ash.read_one!(org_query, actor: owner)
+      assert %{hidden_notes_total: 0} = Ash.read_one!(org_query, actor: other)
     end
   end
 
