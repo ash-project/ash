@@ -2968,7 +2968,7 @@ defmodule Ash.Actions.Read do
       :ok
     else
       query
-      |> referenced_aggregates()
+      |> referenced_aggregates(source_query)
       |> Enum.reduce_while(:ok, fn
         {:ok, %Ash.Query.Aggregate{} = aggregate}, :ok ->
           case aggregate_query_for_tenant(aggregate, query.tenant, source_query) do
@@ -2985,7 +2985,7 @@ defmodule Ash.Actions.Read do
     end
   end
 
-  defp referenced_aggregates(query) do
+  defp referenced_aggregates(query, source_query) do
     in_filter =
       if query.filter do
         query.filter |> Ash.Filter.used_aggregates(:*) |> Enum.map(&{:ok, &1})
@@ -2996,7 +2996,7 @@ defmodule Ash.Actions.Read do
     in_sort =
       query.sort
       |> List.wrap()
-      |> Enum.map(fn {field, _direction} -> field_aggregate(query, field) end)
+      |> Enum.map(fn {field, _direction} -> field_aggregate(query, field, source_query) end)
 
     in_filter ++ in_sort
   end
@@ -3026,7 +3026,7 @@ defmodule Ash.Actions.Read do
       :ok
     else
       with {:ok, %Ash.Query.Aggregate{} = field} <-
-             field_aggregate(aggregate_query, aggregate.field),
+             field_aggregate(aggregate_query, aggregate.field, source_query),
            {:ok, _field_query} <-
              aggregate_query_for_tenant(field, aggregate_query.tenant, source_query) do
         :ok
@@ -3043,22 +3043,28 @@ defmodule Ash.Actions.Read do
   end
 
   # The aggregate that a field of `query`'s resource is, if it is one.
-  defp field_aggregate(_query, %Ash.Query.Aggregate{} = field), do: {:ok, field}
+  defp field_aggregate(_query, %Ash.Query.Aggregate{} = field, _source_query), do: {:ok, field}
 
-  defp field_aggregate(query, name) when is_atom(name) and not is_nil(name) do
+  defp field_aggregate(query, name, source_query) when is_atom(name) and not is_nil(name) do
     case Ash.Resource.Info.aggregate(query.resource, name) do
       nil ->
         {:ok, nil}
 
       resource_aggregate ->
+        # This query is only built to see which tenant it needs, and is never run. It is given
+        # the actor of the query being read, which the preparations of its read action may
+        # need. A domain that requires an actor needs the option to be there, whatever is in it.
+        private = source_query.context[:private] || %{}
+
         resource_aggregate_to_query_aggregate(query.resource, resource_aggregate,
+          actor: private[:actor],
           tenant: query.tenant,
           authorize?: false
         )
     end
   end
 
-  defp field_aggregate(_query, _field), do: {:ok, nil}
+  defp field_aggregate(_query, _field, _source_query), do: {:ok, nil}
 
   defp apply_aggregate_tenant(aggregate_query, fallback_tenant, :bypass) do
     aggregate_query
