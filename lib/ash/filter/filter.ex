@@ -969,7 +969,6 @@ defmodule Ash.Filter do
         _ref ->
           false
       end)
-      |> expand_aggregates()
 
     if return_refs? do
       refs
@@ -977,17 +976,6 @@ defmodule Ash.Filter do
       Enum.map(refs, & &1.attribute)
     end
     |> Enum.uniq()
-  end
-
-  defp expand_aggregates(aggregates) do
-    aggregates
-    |> Enum.flat_map(fn
-      %{field: %Ash.Query.Aggregate{} = inner_aggregate} = aggregate ->
-        [aggregate, inner_aggregate | expand_aggregates(aggregate)]
-
-      other ->
-        [other]
-    end)
   end
 
   def put_at_path(value, []), do: value
