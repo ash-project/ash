@@ -2797,7 +2797,12 @@ defmodule Ash.Actions.Read do
   end
 
   @doc false
-  def handle_multitenancy(query) do
+  def handle_multitenancy(query), do: handle_multitenancy(query, nil)
+
+  # `source_query` is the query that is being read, when `query` is one handled on the way to
+  # it, such as an aggregate's. What that query uses is handled for the read, so the read's
+  # `:bypass_all` covers it. It is `nil` when `query` is the query being read.
+  defp handle_multitenancy(query, source_query) do
     action_multitenancy =
       get_shared_multitenancy(query) || get_action(query.resource, query.action).multitenancy
 
@@ -2821,7 +2826,7 @@ defmodule Ash.Actions.Read do
         {:ok, query}
     end
     |> case do
-      {:ok, query} -> handle_aggregate_multitenancy(query)
+      {:ok, query} -> handle_aggregate_multitenancy(query, source_query || query)
       other -> other
     end
   end
@@ -2916,10 +2921,10 @@ defmodule Ash.Actions.Read do
     end
   end
 
-  defp handle_aggregate_multitenancy(query) do
+  defp handle_aggregate_multitenancy(query, source_query) do
     query.aggregates
     |> Enum.reduce_while({:ok, %{}}, fn {key, aggregate}, {:ok, acc} ->
-      case aggregate_query_for_tenant(aggregate, query.tenant, query) do
+      case aggregate_query_for_tenant(aggregate, query.tenant, source_query) do
         {:ok, q} -> {:cont, {:ok, Map.put(acc, key, %{aggregate | query: q})}}
         {:error, error} -> {:halt, {:error, Ash.Error.set_path(error, aggregate.name)}}
       end
@@ -2931,20 +2936,24 @@ defmodule Ash.Actions.Read do
             {key, apply_calculation_tenant(calculation)}
           end)
 
-        {:ok, %{query | aggregates: aggregates, calculations: calculations}}
+        with :ok <- require_referenced_aggregate_tenants(query, source_query) do
+          {:ok, %{query | aggregates: aggregates, calculations: calculations}}
+        end
 
       {:error, error} ->
         {:error, error}
     end
   end
 
-  # The query of an aggregate once its tenant is applied and required. An aggregate needs the
-  # tenant of what it reads whether it is loaded or is another aggregate's field.
+  # The query of an aggregate once its tenant is applied and required. Every aggregate needs the
+  # tenant of what it reads, however the query reaches it: loaded, filtered or sorted on, or as
+  # another aggregate's field.
   defp aggregate_query_for_tenant(aggregate, tenant, source_query) do
     aggregate_query = apply_aggregate_tenant(aggregate.query, tenant, aggregate.multitenancy)
 
     with :ok <- validate_aggregate_multitenancy(aggregate),
-         {:ok, %{valid?: true} = aggregate_query} <- handle_multitenancy(aggregate_query),
+         {:ok, %{valid?: true} = aggregate_query} <-
+           handle_multitenancy(aggregate_query, source_query),
          :ok <- require_field_tenant(aggregate, aggregate_query, source_query) do
       {:ok, aggregate_query}
     else
@@ -2953,15 +2962,57 @@ defmodule Ash.Actions.Read do
     end
   end
 
+  # The aggregates that `query` filters or sorts on are not among its loaded aggregates.
+  defp require_referenced_aggregate_tenants(query, source_query) do
+    if bypass_all?([source_query, query]) do
+      :ok
+    else
+      query
+      |> referenced_aggregates()
+      |> Enum.reduce_while(:ok, fn
+        {:ok, %Ash.Query.Aggregate{} = aggregate}, :ok ->
+          case aggregate_query_for_tenant(aggregate, query.tenant, source_query) do
+            {:ok, _} -> {:cont, :ok}
+            {:error, error} -> {:halt, {:error, Ash.Error.set_path(error, aggregate.name)}}
+          end
+
+        {:ok, nil}, :ok ->
+          {:cont, :ok}
+
+        {:error, error}, :ok ->
+          {:halt, {:error, error}}
+      end)
+    end
+  end
+
+  defp referenced_aggregates(query) do
+    in_filter =
+      if query.filter do
+        query.filter |> Ash.Filter.used_aggregates(:*) |> Enum.map(&{:ok, &1})
+      else
+        []
+      end
+
+    in_sort =
+      query.sort
+      |> List.wrap()
+      |> Enum.map(fn {field, _direction} -> field_aggregate(query, field) end)
+
+    in_filter ++ in_sort
+  end
+
   @doc false
   # An aggregate requested from `Ash.aggregate/3` is not one of its query's aggregates, so
-  # `handle_multitenancy/1` does not see it.
+  # `handle_multitenancy/1` does not see it. Its query has no action, so only the aggregates it
+  # uses are checked: the query it is requested on has had its tenant required already.
   def require_requested_aggregate_tenants(aggregate, query) do
     aggregate_query =
       apply_aggregate_tenant(aggregate.query, query.tenant, aggregate.multitenancy)
 
-    case require_field_tenant(aggregate, aggregate_query, query) do
-      :ok -> :ok
+    with :ok <- require_field_tenant(aggregate, aggregate_query, query),
+         :ok <- require_referenced_aggregate_tenants(aggregate_query, query) do
+      :ok
+    else
       {:error, error} -> {:error, Ash.Error.set_path(error, aggregate.name)}
     end
   end
