@@ -325,10 +325,15 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
                 :integer,
                 Ash.Test.Actions.AggregateAuthorizationTest.LoadedNotesCount,
                 public?: true
+
+      # Aggregates inside a list and inside a map.
+      calculate :note_bodies, :string, expr(string_join([first_note_body], ",")), public?: true
+      calculate :notes_summary, :map, expr(%{count: notes_count}), public?: true
     end
 
     aggregates do
       count :notes_count, :notes, public?: true
+      first :first_note_body, :notes, :body, public?: true
 
       # The aggregate reads with one action and its relationship with another.
       count :notes_count_other_action, :notes_through_action do
@@ -609,6 +614,63 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
                Ash.read_one!(query, actor: other)
 
       assert %{doc_with_best_notes_score: "doc"} = Ash.read_one!(query, authorize?: false)
+    end
+  end
+
+  describe "an aggregate inside a list, a map or a custom expression" do
+    test "is authorized in a filter", %{doc: doc, owner: owner, other: other} do
+      query = Ash.Query.filter(Doc, id == ^doc.id and 1 in [notes_count])
+
+      assert [_] = Ash.read!(query, actor: owner)
+      assert [] = Ash.read!(query, actor: other)
+    end
+
+    test "is authorized in a calculation", %{doc: doc, owner: owner, other: other} do
+      query =
+        Doc
+        |> Ash.Query.filter(id == ^doc.id)
+        |> Ash.Query.load([:note_bodies, :notes_summary])
+
+      assert %{note_bodies: "note", notes_summary: %{count: 1}} =
+               Ash.read_one!(query, actor: owner)
+
+      assert %{note_bodies: "", notes_summary: %{count: 0}} = Ash.read_one!(query, actor: other)
+    end
+
+    test "is authorized in the argument of a custom expression", %{
+      doc: doc,
+      owner: owner,
+      other: other
+    } do
+      query =
+        Ash.Query.filter(Doc, id == ^doc.id and jaro_distance(first_note_body, "note") == 1.0)
+
+      assert [_] = Ash.read!(query, actor: owner)
+      assert [] = Ash.read!(query, actor: other)
+    end
+
+    test "is authorized in another aggregate's filter", %{org: org, owner: owner, other: other} do
+      query =
+        Org
+        |> Ash.Query.filter(id == ^org.id)
+        |> Ash.Query.aggregate(:n, :count, :docs,
+          query: [filter: Ash.Expr.expr(1 in [notes_count])]
+        )
+
+      assert %{aggregates: %{n: 1}} = Ash.read_one!(query, actor: owner)
+      assert %{aggregates: %{n: 0}} = Ash.read_one!(query, actor: other)
+    end
+
+    test "is authorized in the filter of an aggregate requested from Ash.aggregate", %{
+      doc: doc,
+      owner: owner,
+      other: other
+    } do
+      query = Ash.Query.filter(Doc, id == ^doc.id)
+      aggregate = {:n, :count, query: Ash.Query.filter(Doc, 1 in [notes_count])}
+
+      assert Ash.aggregate!(query, aggregate, actor: owner).n == 1
+      assert Ash.aggregate!(query, aggregate, actor: other).n == 0
     end
   end
 

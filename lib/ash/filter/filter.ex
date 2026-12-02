@@ -2116,6 +2116,33 @@ defmodule Ash.Filter do
           {ref, cache}
         end
 
+      list when is_list(list) ->
+        Enum.map_reduce(
+          list,
+          cache,
+          &do_update_aggregates(&1, resource, mapper, nested_path, parent_paths, &2)
+        )
+
+      map when is_map(map) and not is_struct(map) ->
+        {keys, values} = Enum.unzip(map)
+
+        {keys, cache} =
+          do_update_aggregates(keys, resource, mapper, nested_path, parent_paths, cache)
+
+        {values, cache} =
+          do_update_aggregates(values, resource, mapper, nested_path, parent_paths, cache)
+
+        {Map.new(Enum.zip(keys, values)), cache}
+
+      %Ash.CustomExpression{expression: expression, simple_expression: simple} = custom ->
+        {expression, cache} =
+          do_update_aggregates(expression, resource, mapper, nested_path, parent_paths, cache)
+
+        {simple, cache} =
+          do_update_aggregates(simple, resource, mapper, nested_path, parent_paths, cache)
+
+        {%{custom | expression: expression, simple_expression: simple}, cache}
+
       other ->
         {other, cache}
     end
