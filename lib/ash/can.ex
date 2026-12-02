@@ -1306,6 +1306,11 @@ defmodule Ash.Can do
     end
   end
 
+  # A filter is checked by the data layer, so nothing needs to be selected for it. A check that
+  # is run against the records is given them whole.
+  defp select_for_authorization(%{authorize_results: []} = query), do: Ash.Query.select(query, [])
+  defp select_for_authorization(query), do: query
+
   defp run_changeset_query(
          %Ash.Changeset{data: data, resource: resource, tenant: tenant} = changeset,
          actor,
@@ -1335,7 +1340,7 @@ defmodule Ash.Can do
       query
       |> Ash.Query.do_filter(pkey_value)
       |> Ash.Query.set_tenant(tenant)
-      |> Ash.Query.select([])
+      |> select_for_authorization()
       |> Ash.Actions.Read.add_calc_context_to_query(
         actor,
         true,
@@ -1541,7 +1546,7 @@ defmodule Ash.Can do
           else
             query
             |> Ash.Query.do_filter(Ash.pkey_filter(data, pkey))
-            |> Ash.Query.select([])
+            |> select_for_authorization()
             |> Ash.Query.set_tenant(tenant)
             |> Ash.Actions.Read.add_calc_context_to_query(
               actor,
