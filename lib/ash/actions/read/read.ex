@@ -2962,33 +2962,37 @@ defmodule Ash.Actions.Read do
     end
   end
 
-  # The aggregates that `query` filters or sorts on are not among its loaded aggregates.
+  # The aggregates that `query` filters or sorts on, and those in its calculations, are not among
+  # its loaded aggregates.
   defp require_referenced_aggregate_tenants(query, source_query) do
     if bypass_all?([source_query, query]) do
       :ok
     else
       query
       |> referenced_aggregates(source_query)
-      |> Enum.reduce_while(:ok, fn
-        {:ok, %Ash.Query.Aggregate{} = aggregate}, :ok ->
-          case aggregate_query_for_tenant(aggregate, query.tenant, source_query) do
-            {:ok, _} -> {:cont, :ok}
-            {:error, error} -> {:halt, {:error, Ash.Error.set_path(error, aggregate.name)}}
-          end
-
-        {:ok, nil}, :ok ->
-          {:cont, :ok}
-
-        {:error, error}, :ok ->
-          {:halt, {:error, error}}
-      end)
+      |> require_aggregate_tenants(query.tenant, source_query)
     end
+  end
+
+  defp require_aggregate_tenants(aggregates, tenant, source_query) do
+    Enum.reduce_while(aggregates, :ok, fn
+      {path, {:ok, aggregate}}, :ok ->
+        case aggregate_query_for_tenant(aggregate, tenant, source_query) do
+          {:ok, _} -> {:cont, :ok}
+          {:error, error} -> {:halt, {:error, Ash.Error.set_path(error, path)}}
+        end
+
+      {_path, {:error, error}}, :ok ->
+        {:halt, {:error, error}}
+    end)
   end
 
   defp referenced_aggregates(query, source_query) do
     in_filter =
       if query.filter do
-        query.filter |> Ash.Filter.used_aggregates(:*) |> Enum.map(&{:ok, &1})
+        for aggregate <- Ash.Filter.used_aggregates(query.filter, :*) do
+          {[aggregate.name], {:ok, aggregate}}
+        end
       else
         []
       end
@@ -2996,9 +3000,14 @@ defmodule Ash.Actions.Read do
     in_sort =
       query.sort
       |> List.wrap()
-      |> Enum.map(fn {field, _direction} -> field_aggregate(query, field, source_query) end)
+      |> Enum.flat_map(fn {field, _direction} -> field_aggregates(query, field, source_query) end)
 
-    in_filter ++ in_sort
+    in_calculations =
+      query.calculations
+      |> Map.values()
+      |> Enum.flat_map(&field_aggregates(query, &1, source_query))
+
+    in_filter ++ in_sort ++ in_calculations
   end
 
   @doc false
@@ -3018,22 +3027,18 @@ defmodule Ash.Actions.Read do
   end
 
   # An aggregate whose field is an aggregate reads that aggregate's resource too, so it needs
-  # that resource's tenant, as loading the field aggregate does. The field is followed from
-  # aggregate to aggregate, each with the tenant of the aggregate it is the field of. Nothing is
-  # required when the read or the aggregate bypasses multitenancy for what it reads.
+  # that resource's tenant, as loading the field aggregate does. So does one whose field is a
+  # calculation that uses an aggregate. The field is followed from aggregate to aggregate, each
+  # with the tenant of the aggregate it is the field of. Nothing is required when the read or
+  # the aggregate bypasses multitenancy for what it reads.
   defp require_field_tenant(aggregate, aggregate_query, source_query) do
     if bypass_all?([source_query, aggregate_query]) do
       :ok
     else
-      with {:ok, %Ash.Query.Aggregate{} = field} <-
-             field_aggregate(aggregate_query, aggregate.field, source_query),
-           {:ok, _field_query} <-
-             aggregate_query_for_tenant(field, aggregate_query.tenant, source_query) do
-        :ok
-      else
-        {:ok, nil} -> :ok
-        {:error, error} -> {:error, error}
-      end
+      aggregate_query
+      |> field_aggregates(aggregate.field, source_query)
+      |> Enum.map(fn {_path, field} -> {[], field} end)
+      |> require_aggregate_tenants(aggregate_query.tenant, source_query)
     end
   end
 
@@ -3042,29 +3047,73 @@ defmodule Ash.Actions.Read do
     Enum.any?(queries, &(get_shared_multitenancy(&1) == :bypass_all))
   end
 
-  # The aggregate that a field of `query`'s resource is, if it is one.
-  defp field_aggregate(_query, %Ash.Query.Aggregate{} = field, _source_query), do: {:ok, field}
+  # The aggregates that a field of `query`'s resource uses, each with the path to it from the
+  # query: the field itself if it is an aggregate, and the aggregates in its expression if it is
+  # a calculation, including those in the calculations that it uses.
+  defp field_aggregates(_query, %Ash.Query.Aggregate{} = field, _source_query) do
+    [{[field.name], {:ok, field}}]
+  end
 
-  defp field_aggregate(query, name, source_query) when is_atom(name) and not is_nil(name) do
-    case Ash.Resource.Info.aggregate(query.resource, name) do
-      nil ->
-        {:ok, nil}
+  defp field_aggregates(query, %Ash.Query.Calculation{} = calculation, source_query) do
+    # A calculation that is sorted on is renamed, and keeps the name it has on the resource.
+    name = calculation.calc_name || calculation.name
 
-      resource_aggregate ->
+    query
+    |> expand_calculation(calculation, source_query)
+    |> Ash.Filter.used_aggregates(:*)
+    |> Enum.map(&{[name, &1.name], {:ok, &1}})
+  end
+
+  defp field_aggregates(query, name, source_query) when is_atom(name) and not is_nil(name) do
+    case Ash.Resource.Info.field(query.resource, name) do
+      %Ash.Resource.Aggregate{} = resource_aggregate ->
         # This query is only built to see which tenant it needs, and is never run. It is given
         # the actor of the query being read, which the preparations of its read action may
         # need. A domain that requires an actor needs the option to be there, whatever is in it.
         private = source_query.context[:private] || %{}
 
-        resource_aggregate_to_query_aggregate(query.resource, resource_aggregate,
-          actor: private[:actor],
-          tenant: query.tenant,
-          authorize?: false
-        )
+        aggregate =
+          resource_aggregate_to_query_aggregate(query.resource, resource_aggregate,
+            actor: private[:actor],
+            tenant: query.tenant,
+            authorize?: false
+          )
+
+        [{[name], aggregate}]
+
+      %Ash.Resource.Calculation{} ->
+        case Ash.Query.Calculation.from_resource_calculation(query.resource, name) do
+          {:ok, calculation} -> field_aggregates(query, calculation, source_query)
+          {:error, error} -> [{[name], {:error, error}}]
+        end
+
+      _ ->
+        []
     end
   end
 
-  defp field_aggregate(_query, _field, _source_query), do: {:ok, nil}
+  defp field_aggregates(_query, _field, _source_query), do: []
+
+  # A calculation builds its expression from its context, which a read gives it after it has
+  # required the tenants. So it is given here, with the actor of the query being read, to the
+  # calculation and to the calculations that its expression uses. Nothing is authorized: the
+  # expression is only built to see which aggregates it uses.
+  defp expand_calculation(query, calculation, source_query) do
+    private = source_query.context[:private] || %{}
+
+    add_calc_context_to_filter(
+      %Ash.Query.Ref{attribute: calculation, relationship_path: [], resource: query.resource},
+      private[:actor],
+      false,
+      query.tenant,
+      private[:tracer],
+      query.domain || source_query.domain,
+      query.resource,
+      expand?: true,
+      parent_stack: parent_stack_from_context(query.context),
+      source_context: query.context
+    )
+  end
 
   defp apply_aggregate_tenant(aggregate_query, fallback_tenant, :bypass) do
     aggregate_query

@@ -9,6 +9,17 @@ defmodule Ash.Test.Actions.AggregateFieldTenantTest do
   require Ash.Expr
   require Ash.Query
 
+  # A calculation that builds its expression from the actor. It counts the notes for an actor
+  # who counts them, and uses no aggregate for any other.
+  defmodule NotesForActor do
+    @moduledoc false
+    use Ash.Resource.Calculation
+
+    @impl true
+    def expression(_opts, %{actor: %{counts_notes?: true}}), do: expr(notes_count)
+    def expression(_opts, %{actor: %{counts_notes?: false}}), do: expr(0)
+  end
+
   defmodule Group do
     @moduledoc false
     use Ash.Resource, domain: Ash.Test.Domain, data_layer: Ash.DataLayer.Ets
@@ -43,6 +54,26 @@ defmodule Ash.Test.Actions.AggregateFieldTenantTest do
       # Aggregates that use an aggregate over a multitenant resource in a filter and in a sort.
       count :orgs_with_notes, :orgs, public?: true, filter: expr(notes_count > 0)
       first :org_with_most_notes, :orgs, :name, public?: true, sort: [notes_count: :desc]
+
+      # Aggregates that use a calculation over such an aggregate as a field and in a sort.
+      sum :total_notes_calc, :orgs, :notes_calc, public?: true
+      first :org_with_most_notes_calc, :orgs, :name, public?: true, sort: [notes_calc: :desc]
+
+      # Aggregates that use a calculation that builds its expression from the actor.
+      sum :total_notes_for_actor, :orgs, :notes_for_actor, public?: true
+
+      first :org_with_most_notes_for_actor, :orgs, :name,
+        public?: true,
+        sort: [notes_for_actor: :desc]
+    end
+
+    calculations do
+      calculate :total_notes_twice, :integer, expr(total_notes * 2), public?: true
+
+      calculate :total_notes_for_actor_twice,
+                :integer,
+                expr(total_notes_for_actor * 2),
+                public?: true
     end
   end
 
@@ -77,6 +108,31 @@ defmodule Ash.Test.Actions.AggregateFieldTenantTest do
       count :global_notes_count, :global_notes, public?: true
       count :allow_global_count, :notes, public?: true, read_action: :allow_global_read
       count :bypass_count, :notes, public?: true, multitenancy: :bypass
+    end
+
+    calculations do
+      # Calculations that use an aggregate over a multitenant resource: by name, inline, and
+      # through another calculation.
+      calculate :notes_calc, :integer, expr(notes_count + 0), public?: true
+      calculate :inline_notes_calc, :integer, expr(count(notes)), public?: true
+      calculate :nested_notes_calc, :integer, expr(notes_calc + 0), public?: true
+
+      calculate :notes_calc_with_argument, :integer, expr(notes_count + ^arg(:add)) do
+        public? true
+        argument :add, :integer, allow_nil?: false
+      end
+
+      calculate :untenanted_calc,
+                :integer,
+                expr(global_notes_count + allow_global_count + bypass_count),
+                public?: true
+
+      calculate :notes_for_actor,
+                :integer,
+                Ash.Test.Actions.AggregateFieldTenantTest.NotesForActor,
+                public?: true
+
+      calculate :notes_for_actor_calc, :integer, expr(notes_for_actor + 0), public?: true
     end
   end
 
@@ -215,6 +271,84 @@ defmodule Ash.Test.Actions.AggregateFieldTenantTest do
     end
   end
 
+  for calculation <- [:notes_calc, :inline_notes_calc, :nested_notes_calc] do
+    test "loading or sorting on #{calculation}, which uses such an aggregate, requires a tenant",
+         %{org: org} do
+      by_org = Ash.Query.filter(Org, id == ^org.id)
+
+      for query <- [
+            Ash.Query.load(by_org, unquote(calculation)),
+            Ash.Query.sort(by_org, [{unquote(calculation), :desc}])
+          ] do
+        assert [[unquote(calculation), _aggregate]] =
+                 query |> Ash.read() |> tenant_required_paths()
+
+        assert {:ok, [_]} = Ash.read(query, tenant: org.id)
+      end
+
+      assert {:ok, [%{unquote(calculation) => 1}]} =
+               by_org |> Ash.Query.load(unquote(calculation)) |> Ash.read(tenant: org.id)
+    end
+  end
+
+  test "a calculation with an argument, or one that is not on the resource, requires the tenant of its aggregates",
+       %{org: org} do
+    by_org = Ash.Query.filter(Org, id == ^org.id)
+
+    with_argument = Ash.Query.load(by_org, notes_calc_with_argument: %{add: 1})
+
+    assert [[:notes_calc_with_argument, :notes_count]] =
+             with_argument |> Ash.read() |> tenant_required_paths()
+
+    assert {:ok, [%{notes_calc_with_argument: 2}]} = Ash.read(with_argument, tenant: org.id)
+
+    ad_hoc = Ash.Query.calculate(by_org, :c, :integer, Ash.Expr.expr(notes_count + 0))
+
+    assert [[:c, :notes_count]] = ad_hoc |> Ash.read() |> tenant_required_paths()
+    assert {:ok, [%{calculations: %{c: 1}}]} = Ash.read(ad_hoc, tenant: org.id)
+  end
+
+  test "a calculation over a stacked aggregate requires the tenant of its field aggregate", %{
+    group: group,
+    org: org
+  } do
+    query = Group |> Ash.Query.filter(id == ^group.id) |> Ash.Query.load(:total_notes_twice)
+
+    assert [[:total_notes_twice, :total_notes]] = query |> Ash.read() |> tenant_required_paths()
+    assert {:ok, [%{total_notes_twice: 2}]} = Ash.read(query, tenant: org.id)
+  end
+
+  test "an aggregate over such a calculation requires a tenant", %{group: group, org: org} do
+    by_org = Ash.Query.filter(Org, id == ^org.id)
+
+    for aggregate <- [
+          {:n, :sum, field: :notes_calc},
+          {:n, :sum, expr: Ash.Expr.expr(notes_count + 0), expr_type: :integer}
+        ] do
+      assert [[:n]] = by_org |> Ash.aggregate(aggregate) |> tenant_required_paths()
+      assert {:ok, %{n: 1}} = Ash.aggregate(by_org, aggregate, tenant: org.id)
+    end
+
+    by_group = Ash.Query.filter(Group, id == ^group.id)
+
+    for {aggregate, value} <- [total_notes_calc: 1, org_with_most_notes_calc: "org"] do
+      query = Ash.Query.load(by_group, aggregate)
+
+      assert [[^aggregate | _]] = query |> Ash.read() |> tenant_required_paths()
+      assert {:ok, [%{^aggregate => ^value}]} = Ash.read(query, tenant: org.id)
+    end
+  end
+
+  test "no tenant is required of a calculation that uses aggregates that need none", %{org: org} do
+    by_org = Ash.Query.filter(Org, id == ^org.id)
+
+    assert {:ok, [%{untenanted_calc: 3}]} =
+             by_org |> Ash.Query.load(:untenanted_calc) |> Ash.read()
+
+    assert {:ok, [_]} = by_org |> Ash.Query.sort(untenanted_calc: :desc) |> Ash.read()
+    assert {:ok, %{n: 3}} = Ash.aggregate(by_org, {:n, :sum, field: :untenanted_calc})
+  end
+
   test "no tenant is required to filter on an aggregate that needs none", %{org: org} do
     for field <- [:global_notes_count, :allow_global_count, :bypass_count] do
       assert {:ok, [_]} =
@@ -288,5 +422,59 @@ defmodule Ash.Test.Actions.AggregateFieldTenantTest do
 
     assert {:ok, [%{org_with_most_notes: "org"}]} =
              query |> Ash.Query.load(:org_with_most_notes) |> Ash.read()
+  end
+
+  test "no tenant is required of the aggregates in a calculation under a read that bypasses multitenancy",
+       %{group: group} do
+    query = Group |> Ash.Query.filter(id == ^group.id) |> Ash.Query.for_read(:bypass_all_read)
+
+    assert {:ok, [%{total_notes_twice: 2}]} =
+             query |> Ash.Query.load(:total_notes_twice) |> Ash.read()
+
+    assert {:ok, [%{total_notes_calc: 1}]} =
+             query |> Ash.Query.load(:total_notes_calc) |> Ash.read()
+
+    assert {:ok, [%{org_with_most_notes_calc: "org"}]} =
+             query |> Ash.Query.load(:org_with_most_notes_calc) |> Ash.read()
+  end
+
+  describe "a calculation that builds its expression from the actor" do
+    test "is given the actor where the tenants are required", %{group: group, org: org} do
+      # The calculation uses no aggregate for this actor, so nothing here needs a tenant.
+      actor = %{counts_notes?: false}
+      by_org = Ash.Query.filter(Org, id == ^org.id)
+      by_group = Ash.Query.filter(Group, id == ^group.id)
+
+      assert {:ok, 1} = by_org |> Ash.Query.sort(:notes_for_actor) |> Ash.count(actor: actor)
+      assert {:ok, 1} = by_org |> Ash.Query.load(:notes_for_actor) |> Ash.count(actor: actor)
+
+      assert {:ok, [_]} =
+               by_org |> Ash.Query.sort(:notes_for_actor_calc) |> Ash.read(actor: actor)
+
+      for field <- [
+            :total_notes_for_actor,
+            :org_with_most_notes_for_actor,
+            :total_notes_for_actor_twice
+          ] do
+        assert {:ok, [_]} = by_group |> Ash.Query.sort(field) |> Ash.read(actor: actor)
+      end
+
+      assert {:ok, [%{total_notes_for_actor_twice: 0}]} =
+               by_group |> Ash.Query.load(:total_notes_for_actor_twice) |> Ash.read(actor: actor)
+    end
+
+    test "requires the tenant of the aggregate it uses for the actor", %{org: org} do
+      actor = %{counts_notes?: true}
+      sorted = Org |> Ash.Query.filter(id == ^org.id) |> Ash.Query.sort(:notes_for_actor)
+
+      assert [[:notes_for_actor, :notes_count]] =
+               sorted |> Ash.read(actor: actor) |> tenant_required_paths()
+
+      assert [[:notes_for_actor, :notes_count]] =
+               sorted |> Ash.count(actor: actor) |> tenant_required_paths()
+
+      assert {:ok, [_]} = Ash.read(sorted, actor: actor, tenant: org.id)
+      assert {:ok, 1} = Ash.count(sorted, actor: actor, tenant: org.id)
+    end
   end
 end
