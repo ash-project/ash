@@ -280,6 +280,7 @@ defmodule Ash.Actions.Update.Bulk do
 
             atomic_changeset =
               atomic_changeset
+              |> Ash.Changeset.timeout(opts[:timeout] || atomic_changeset.timeout)
               |> Ash.Actions.Helpers.apply_opts_load(opts)
               |> Ash.Actions.Helpers.refuse_load_over_range()
 
@@ -291,6 +292,13 @@ defmodule Ash.Actions.Update.Bulk do
               end
 
             atomic_changeset = %{atomic_changeset | domain: domain}
+
+            opts =
+              if atomic_changeset.timeout && !opts[:timeout] do
+                Keyword.put(opts, :timeout, atomic_changeset.timeout)
+              else
+                opts
+              end
 
             notify? = !Process.put(:ash_started_transaction?, true)
             queued_notifications = Process.get(:ash_notifications)

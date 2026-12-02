@@ -1468,6 +1468,7 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
         |> Ash.Query.filter(id in ^post_ids)
         |> Ash.bulk_destroy!(:destroy, %{},
           strategy: [:atomic],
+          timeout: 500,
           transaction: :batch,
           batch_size: 2,
           return_notifications?: true,
@@ -1480,6 +1481,7 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
 
       for notification <- result.notifications do
         assert %Author{name: "Test Author"} = notification.data.author
+        assert notification.changeset.timeout == 500
       end
     end
 
@@ -1511,6 +1513,7 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
       result =
         Ash.bulk_destroy!(posts, :destroy, %{},
           strategy: [:atomic_batches],
+          timeout: 500,
           transaction: :batch,
           batch_size: 2,
           return_notifications?: true,
@@ -1523,6 +1526,7 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
 
       for notification <- result.notifications do
         assert %Author{name: "Test Author"} = notification.data.author
+        assert notification.changeset.timeout == 500
       end
     end
 

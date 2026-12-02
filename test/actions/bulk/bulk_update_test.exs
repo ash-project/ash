@@ -858,6 +858,18 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
     end)
   end
 
+  test "update_many keeps the timeout when it falls back to atomic bulk updates" do
+    post = Ash.create!(Post, %{title: "post"}, authorize?: false)
+
+    assert %Ash.BulkResult{status: :success, notifications: [%{changeset: %{timeout: 500}}]} =
+             Ash.update_many!([{post, %{title2: "updated"}}], Post, :update,
+               strategy: :atomic_batches,
+               timeout: 500,
+               authorize?: false,
+               return_notifications?: true
+             )
+  end
+
   test "atomic updates that return records leave nothing in the process dictionary" do
     Ash.bulk_create!([%{title: "title1"}, %{title: "title2"}], Post, :create, authorize?: false)
 
@@ -2223,6 +2235,7 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
         |> Ash.Query.filter(id in ^post_ids)
         |> Ash.bulk_update!(:update, %{title2: "updated"},
           strategy: [:atomic],
+          timeout: 500,
           transaction: :batch,
           batch_size: 2,
           return_notifications?: true,
@@ -2235,6 +2248,7 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
 
       for notification <- result.notifications do
         assert %Author{name: "Test Author"} = notification.data.author
+        assert notification.changeset.timeout == 500
       end
     end
 
@@ -2268,6 +2282,7 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
         Ash.bulk_update!(posts, :update, %{title2: "updated"},
           resource: Post,
           strategy: [:atomic_batches],
+          timeout: 500,
           transaction: :batch,
           batch_size: 2,
           return_notifications?: true,
@@ -2280,6 +2295,7 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
 
       for notification <- result.notifications do
         assert %Author{name: "Test Author"} = notification.data.author
+        assert notification.changeset.timeout == 500
       end
     end
 

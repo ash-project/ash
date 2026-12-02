@@ -867,6 +867,7 @@ defmodule Ash.Changeset do
         |> Map.put(:no_atomic_constraints, opts[:no_atomic_constraints] || [])
         |> Map.put(:action_type, action.type)
         |> Map.put(:atomics, opts[:atomics] || [])
+        |> timeout(opts[:timeout])
         |> set_private_arguments_for_action(opts[:private_arguments] || %{})
         |> Ash.Changeset.set_tenant(opts[:tenant])
 
