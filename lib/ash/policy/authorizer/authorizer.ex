@@ -1917,7 +1917,7 @@ defmodule Ash.Policy.Authorizer do
 
           additional_filter ->
             additional_filter = nil_to_false(additional_filter)
-            scenarios = remove_clause(authorizer.scenarios, {check_module, check_opts})
+            scenarios = remove_clause(scenarios, {check_module, check_opts})
             new_facts = Map.put(authorizer.facts, {check_module, check_opts}, required_status)
 
             global_filters(

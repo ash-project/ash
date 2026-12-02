@@ -100,6 +100,42 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
     end
   end
 
+  # Two filter checks that every record must meet, in one runtime policy.
+  defmodule TwoFiltersRecord do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Policy.RuntimeCheckRecordFilteringTest.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private?(true)
+    end
+
+    attributes do
+      uuid_primary_key(:id)
+      attribute(:allowed, :boolean, allow_nil?: false, public?: true)
+      attribute(:shown, :boolean, allow_nil?: false, default: true, public?: true)
+    end
+
+    actions do
+      default_accept(:*)
+      defaults([:read, create: :*])
+    end
+
+    policies do
+      policy action_type(:create) do
+        authorize_if(always())
+      end
+
+      policy action_type(:read) do
+        access_type(:runtime)
+        forbid_unless(expr(shown == true))
+        authorize_if(expr(allowed == true))
+      end
+    end
+  end
+
   defmodule Domain do
     @moduledoc false
     use Ash.Domain
@@ -107,6 +143,7 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
     resources do
       resource(Record)
       resource(ForbidIfRecord)
+      resource(TwoFiltersRecord)
     end
   end
 
@@ -131,6 +168,19 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
     end
 
     assert {:ok, records} = Ash.read(ForbidIfRecord, authorize?: true)
+    assert Enum.map(records, & &1.id) == [allowed.id]
+  end
+
+  test "a runtime policy with two filter checks applies both" do
+    # A read that does not end grows without bound, so it is stopped early.
+    Process.flag(:max_heap_size, %{size: 20_000_000, kill: true, error_logger: false})
+
+    create = &(TwoFiltersRecord |> Ash.Changeset.for_create(:create, &1) |> Ash.create!())
+    allowed = create.(%{allowed: true})
+    create.(%{allowed: true, shown: false})
+    create.(%{allowed: false})
+
+    assert {:ok, records} = Ash.read(TwoFiltersRecord, authorize?: true)
     assert Enum.map(records, & &1.id) == [allowed.id]
   end
 end
