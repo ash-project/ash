@@ -485,6 +485,9 @@ defmodule Ash.Sort do
   end
 
   defp do_type_sortable?(resource, type, constraints) do
+    # An `avg` aggregate's type is the short name `:float`.
+    type = Ash.Type.get_type(type)
+
     if Ash.Type.embedded_type?(type) do
       false
     else
