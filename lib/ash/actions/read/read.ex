@@ -3001,8 +3001,8 @@ defmodule Ash.Actions.Read do
       end
 
     in_sort =
-      query.sort
-      |> List.wrap()
+      @sort_keys
+      |> Enum.flat_map(&List.wrap(Map.get(query, &1)))
       |> Enum.flat_map(fn {field, _direction} -> field_aggregates(query, field, source_query) end)
 
     in_calculations =

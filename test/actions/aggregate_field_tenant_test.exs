@@ -363,6 +363,19 @@ defmodule Ash.Test.Actions.AggregateFieldTenantTest do
     assert {:ok, %{n: 3}} = Ash.aggregate(by_org, {:n, :sum, field: :untenanted_calc})
   end
 
+  test "distinct and distinct_sort on an aggregate over a multitenant resource require a tenant",
+       %{org: org} do
+    by_org = Ash.Query.filter(Org, id == ^org.id)
+
+    for query <- [
+          Ash.Query.distinct(by_org, :notes_count),
+          by_org |> Ash.Query.distinct(:name) |> Ash.Query.distinct_sort(notes_count: :desc)
+        ] do
+      assert [_ | _] = query |> Ash.read() |> tenant_required_paths()
+      assert {:ok, [_]} = Ash.read(query, tenant: org.id)
+    end
+  end
+
   test "no tenant is required to filter on an aggregate that needs none", %{org: org} do
     for field <- [:global_notes_count, :allow_global_count, :bypass_count] do
       assert {:ok, [_]} =
