@@ -116,6 +116,8 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
       # The filter and the sort use aggregates over notes, which only their owner can read.
       count :docs_with_notes, :docs, public?: true, filter: expr(notes_count > 0)
 
+      sum :loaded_notes_total, :docs, :loaded_notes_count, public?: true
+
       first :doc_with_most_notes, :docs, :title,
         public?: true,
         sort: [notes_count: :desc, title: :asc]
@@ -268,6 +270,15 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
     end
   end
 
+  # A calculation with no expression, which loads the aggregate it returns.
+  defmodule LoadedNotesCount do
+    @moduledoc false
+    use Ash.Resource.Calculation
+
+    def load(_query, _opts, _context), do: [:notes_count]
+    def calculate(records, _opts, _context), do: Enum.map(records, & &1.notes_count)
+  end
+
   # Anyone can read a doc. Its notes can only be read by their owner.
   defmodule Doc do
     @moduledoc false
@@ -309,6 +320,11 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
 
     calculations do
       calculate :notes_score, :integer, expr(notes_count * 2), public?: true
+
+      calculate :loaded_notes_count,
+                :integer,
+                Ash.Test.Actions.AggregateAuthorizationTest.LoadedNotesCount,
+                public?: true
     end
 
     aggregates do
@@ -593,6 +609,34 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
                Ash.read_one!(query, actor: other)
 
       assert %{doc_with_best_notes_score: "doc"} = Ash.read_one!(query, authorize?: false)
+    end
+  end
+
+  describe "an aggregate over a calculation that loads what it needs" do
+    test "loads it as the actor, like loading the calculation does", %{
+      org: org,
+      doc: doc,
+      owner: owner,
+      other: other
+    } do
+      doc_query = Doc |> Ash.Query.filter(id == ^doc.id) |> Ash.Query.load(:loaded_notes_count)
+
+      assert %{loaded_notes_count: 1} = Ash.read_one!(doc_query, actor: owner)
+      assert %{loaded_notes_count: 0} = Ash.read_one!(doc_query, actor: other)
+
+      org_query = Org |> Ash.Query.filter(id == ^org.id) |> Ash.Query.load(:loaded_notes_total)
+
+      assert %{loaded_notes_total: 1} = Ash.read_one!(org_query, actor: owner)
+      assert %{loaded_notes_total: 0} = Ash.read_one!(org_query, actor: other)
+      assert %{loaded_notes_total: 1} = Ash.read_one!(org_query, authorize?: false)
+    end
+
+    test "loads it as the actor from Ash.aggregate", %{doc: doc, owner: owner, other: other} do
+      query = Ash.Query.filter(Doc, id == ^doc.id)
+
+      assert Ash.sum!(query, :loaded_notes_count, actor: owner) == 1
+      assert Ash.sum!(query, :loaded_notes_count, actor: other) == 0
+      assert Ash.sum!(query, :loaded_notes_count, authorize?: false) == 1
     end
   end
 
