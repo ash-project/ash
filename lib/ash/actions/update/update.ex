@@ -61,13 +61,6 @@ defmodule Ash.Actions.Update do
                     "#{inspect(changeset.resource)}.atomic_upgrade_with is set to #{atomic_upgrade_with}, which is not a valid action"
         end
 
-      opts =
-        if changeset.timeout && !opts[:timeout] do
-          Keyword.put(opts, :timeout, changeset.timeout)
-        else
-          opts
-        end
-
       dirty_hooks = changeset.dirty_hooks -- [:after_action, :after_transaction]
 
       {fully_atomic_changeset, params} =
@@ -129,7 +122,8 @@ defmodule Ash.Actions.Update do
                       changeset.atomic_changes,
                       Keyword.new(changeset.attribute_changes)
                     ),
-                  tenant: changeset.tenant
+                  tenant: changeset.tenant,
+                  timeout: opts[:timeout] || changeset.timeout
                 )
               )
               |> then(fn
@@ -224,6 +218,7 @@ defmodule Ash.Actions.Update do
                    resource: atomic_changeset.resource,
                    read_action: atomic_upgrade_read.name,
                    tenant: atomic_changeset.tenant,
+                   timeout: atomic_changeset.timeout,
                    authorize_query?: false,
                    return_records?: true,
                    atomic_changeset: atomic_changeset,

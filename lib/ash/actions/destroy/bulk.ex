@@ -285,7 +285,6 @@ defmodule Ash.Actions.Destroy.Bulk do
 
             atomic_changeset =
               atomic_changeset
-              |> Ash.Changeset.timeout(opts[:timeout] || atomic_changeset.timeout)
               |> Ash.Actions.Helpers.apply_opts_load(opts)
               |> Ash.Actions.Helpers.refuse_load_over_range()
 
@@ -303,13 +302,6 @@ defmodule Ash.Actions.Destroy.Bulk do
                 Ash.Changeset.set_context(atomic_changeset, opts[:context])
               else
                 atomic_changeset
-              end
-
-            opts =
-              if atomic_changeset.timeout && !opts[:timeout] do
-                Keyword.put(opts, :timeout, atomic_changeset.timeout)
-              else
-                opts
               end
 
             notify? = !Process.put(:ash_started_transaction?, true)
@@ -1137,6 +1129,7 @@ defmodule Ash.Actions.Destroy.Bulk do
             authorize?: opts[:authorize?],
             tenant: atomic_changeset.tenant,
             tracer: opts[:tracer],
+            timeout: opts[:timeout],
             atomic_changeset: atomic_changeset,
             return_errors?: opts[:return_errors?],
             filter: opts[:filter],
