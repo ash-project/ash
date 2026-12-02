@@ -359,7 +359,7 @@ defmodule Ash.Actions.Destroy.Bulk do
                         opts
                       )
                     end,
-                    opts[:timeout],
+                    opts[:timeout] || atomic_changeset.timeout,
                     %{
                       type: :bulk_destroy,
                       metadata: %{
@@ -1129,7 +1129,6 @@ defmodule Ash.Actions.Destroy.Bulk do
             authorize?: opts[:authorize?],
             tenant: atomic_changeset.tenant,
             tracer: opts[:tracer],
-            timeout: opts[:timeout],
             atomic_changeset: atomic_changeset,
             return_errors?: opts[:return_errors?],
             filter: opts[:filter],

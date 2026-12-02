@@ -218,7 +218,6 @@ defmodule Ash.Actions.Update do
                    resource: atomic_changeset.resource,
                    read_action: atomic_upgrade_read.name,
                    tenant: atomic_changeset.tenant,
-                   timeout: atomic_changeset.timeout,
                    authorize_query?: false,
                    return_records?: true,
                    atomic_changeset: atomic_changeset,
