@@ -321,6 +321,28 @@ defmodule Ash.Test.Actions.AtomicUpdateTest do
              |> Ash.update!()
   end
 
+  test "atomic updates keep the timeout from the action options or changeset" do
+    author = Ash.create!(Author, %{name: "fred"})
+
+    assert {:ok, author, [%{changeset: %{timeout: 500}}]} =
+             Ash.update(author, %{name: "george"},
+               action: :only_allow_name,
+               timeout: 500,
+               return_notifications?: true
+             )
+
+    changeset =
+      author
+      |> Ash.Changeset.for_update(:only_allow_name, %{name: "ron"})
+      |> Ash.Changeset.timeout(1_000)
+
+    assert {:ok, _, [%{changeset: %{timeout: 1_000}}]} =
+             Ash.update(changeset, return_notifications?: true)
+
+    assert {:ok, _, [%{changeset: %{timeout: 500}}]} =
+             Ash.update(changeset, timeout: 500, return_notifications?: true)
+  end
+
   test "a changeset can be fully atomic" do
     changeset =
       Ash.Changeset.fully_atomic_changeset(Author, :with_validation, %{name: "fred"},

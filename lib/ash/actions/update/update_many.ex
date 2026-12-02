@@ -121,7 +121,7 @@ defmodule Ash.Actions.Update.UpdateMany do
         {atomic_records ++ manual_records, atomic_errors ++ manual_errors,
          atomic_notifications ++ manual_notifications}
       end,
-      nil,
+      opts[:timeout],
       %{
         type: :bulk_update,
         metadata: %{resource: resource, action: action.name},
@@ -601,6 +601,7 @@ defmodule Ash.Actions.Update.UpdateMany do
     |> maybe_put(:tenant, opts[:tenant])
     |> maybe_put(:authorize?, opts[:authorize?])
     |> maybe_put(:context, opts[:context])
+    |> maybe_put(:timeout, opts[:timeout])
   end
 
   defp manual_bulk_opts(strategy, opts) do
@@ -620,6 +621,7 @@ defmodule Ash.Actions.Update.UpdateMany do
     |> maybe_put(:tenant, opts[:tenant])
     |> maybe_put(:authorize?, opts[:authorize?])
     |> maybe_put(:context, opts[:context])
+    |> maybe_put(:timeout, opts[:timeout])
     |> maybe_put(:notification_metadata, opts[:notification_metadata])
   end
 

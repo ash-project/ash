@@ -290,8 +290,8 @@ defmodule Ash.Test.Actions.DestroyTest do
         |> Ash.Changeset.for_create(:create, %{title: "foo", contents: "bar"})
         |> Ash.create!()
 
-      assert {:ok, [_ | _] = _notifications} =
-               Ash.destroy(post, action: :soft, return_notifications?: true)
+      assert {:ok, [%{changeset: %{timeout: 500}}]} =
+               Ash.destroy(post, action: :soft, timeout: 500, return_notifications?: true)
 
       assert Ash.get!(Post, post.id)
     end
