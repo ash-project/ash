@@ -1827,8 +1827,11 @@ defmodule Ash.Actions.Read do
     end
   end
 
+  # A read orders its rows by `distinct` and `distinct_sort` as well as by `sort`.
+  @sort_keys [:sort, :distinct, :distinct_sort]
+
   defp hydrate_sort(query, actor, authorize?, tenant, tracer, domain) do
-    [:sort, :distinct, :distinct_sort]
+    @sort_keys
     |> Enum.reject(&(Map.get(query, &1) in [nil, []]))
     |> Enum.reduce_while({:ok, query}, fn key, {:ok, query} ->
       query
@@ -4906,9 +4909,11 @@ defmodule Ash.Actions.Read do
   end
 
   defp authorize_sorts(query, path_filters, actor, authorize?, tenant, tracer) do
-    with {:ok, sort} <-
-           authorize_sort(
-             query.sort,
+    @sort_keys
+    |> Enum.reject(&(Map.get(query, &1) in [nil, []]))
+    |> Enum.reduce_while({:ok, query}, fn key, {:ok, query} ->
+      case authorize_sort(
+             Map.get(query, key),
              query.resource,
              path_filters,
              actor,
@@ -4919,8 +4924,10 @@ defmodule Ash.Actions.Read do
              parent_stack_from_context(query.context),
              query.context
            ) do
-      {:ok, %{query | sort: sort}}
-    end
+        {:ok, sort} -> {:cont, {:ok, %{query | key => sort}}}
+        {:error, error} -> {:halt, {:error, error}}
+      end
+    end)
   end
 
   # Authorizes the aggregates that a sort on `resource` uses, directly or in a calculation.

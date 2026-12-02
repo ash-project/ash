@@ -674,6 +674,30 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
     end
   end
 
+  describe "an aggregate used in a read's distinct or distinct_sort" do
+    test "tells apart only the related rows the actor can read", %{
+      org: org,
+      owner: owner,
+      other: other
+    } do
+      query = Doc |> Ash.Query.filter(org_id == ^org.id) |> Ash.Query.distinct(:notes_count)
+
+      assert [_, _] = Ash.read!(query, actor: owner)
+      assert [_] = Ash.read!(query, actor: other)
+    end
+
+    test "sorts by the related rows the actor can read", %{org: org, owner: owner, other: other} do
+      query =
+        Doc
+        |> Ash.Query.filter(org_id == ^org.id)
+        |> Ash.Query.distinct(:org_id)
+        |> Ash.Query.distinct_sort(notes_count: :desc, title: :asc)
+
+      assert [%{title: "doc"}] = Ash.read!(query, actor: owner)
+      assert [%{title: "a doc without notes"}] = Ash.read!(query, actor: other)
+    end
+  end
+
   describe "an aggregate over a calculation that loads what it needs" do
     test "loads it as the actor, like loading the calculation does", %{
       org: org,
