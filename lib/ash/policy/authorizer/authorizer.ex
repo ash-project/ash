@@ -2022,17 +2022,17 @@ defmodule Ash.Policy.Authorizer do
           true
 
         _ ->
-          scenario_applies_to_record?(authorizer, clause, record)
+          scenario_applies_to_record?(authorizer, clause, requirement, record)
       end
     end)
   end
 
-  defp scenario_applies_to_record?(authorizer, clause, record) do
+  defp scenario_applies_to_record?(authorizer, clause, requirement, record) do
     case Map.fetch(authorizer.data_facts, clause) do
       {:ok, ids_that_match} ->
         pkey = Map.take(record, Ash.Resource.Info.primary_key(authorizer.resource))
 
-        MapSet.member?(ids_that_match, pkey)
+        MapSet.member?(ids_that_match, pkey) == requirement
 
       _ ->
         false
@@ -2046,17 +2046,17 @@ defmodule Ash.Policy.Authorizer do
           true
 
         _ ->
-          scenario_impossible_by_data?(authorizer, clause, record)
+          scenario_impossible_by_data?(authorizer, clause, requirement, record)
       end
     end)
   end
 
-  defp scenario_impossible_by_data?(authorizer, clause, record) do
+  defp scenario_impossible_by_data?(authorizer, clause, requirement, record) do
     case Map.fetch(authorizer.data_facts, clause) do
       {:ok, ids_that_match} ->
         pkey = Map.take(record, Ash.Resource.Info.primary_key(authorizer.resource))
 
-        not MapSet.member?(ids_that_match, pkey)
+        MapSet.member?(ids_that_match, pkey) != requirement
 
       _ ->
         false
