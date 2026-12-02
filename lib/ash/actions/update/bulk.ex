@@ -365,7 +365,7 @@ defmodule Ash.Actions.Update.Bulk do
                         opts
                       )
                     end,
-                    opts[:timeout],
+                    opts[:timeout] || atomic_changeset.timeout,
                     %{
                       type: context_key,
                       metadata: %{
@@ -1531,7 +1531,6 @@ defmodule Ash.Actions.Update.Bulk do
             tenant: atomic_changeset.tenant,
             context: opts[:context] || %{},
             tracer: opts[:tracer],
-            timeout: opts[:timeout],
             atomic_changeset: atomic_changeset,
             load: opts[:load],
             strict?: opts[:strict?],
