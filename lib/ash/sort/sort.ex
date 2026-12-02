@@ -382,6 +382,30 @@ defmodule Ash.Sort do
     Ash.Resource.Info.relationship(resource, relationship)
   end
 
+  @doc false
+  # The public fields of a resource that a sort can name on its own: those
+  # `Ash.Resource.Info.sortable?/3` allows whose type the data layer can sort,
+  # less calculations that need an argument. An
+  # `Ash.Error.Query.UnsortableField` error lists them.
+  @spec sortable_fields(Ash.Resource.t()) :: [atom]
+  def sortable_fields(resource) do
+    if Ash.Resource.Info.resource?(resource) do
+      for field <- Ash.Resource.Info.public_fields(resource),
+          Ash.Resource.Info.sortable?(resource, field.name, include_private?: false),
+          type_sortable?(resource, field),
+          !needs_arguments?(field),
+          do: field.name
+    else
+      []
+    end
+  end
+
+  defp needs_arguments?(%Ash.Resource.Calculation{arguments: arguments}) do
+    Enum.any?(arguments, &(is_nil(&1.default) and not &1.allow_nil?))
+  end
+
+  defp needs_arguments?(_field), do: false
+
   defp type_sortable?(resource, %Ash.Resource.Aggregate{} = aggregate) do
     case get_type(resource, aggregate) do
       {type, constraints} ->
