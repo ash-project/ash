@@ -1348,8 +1348,11 @@ defmodule Ash.Filter do
         end)
       else
         # The result is shared by every unrelated aggregate over this resource and action, so it
-        # can only hold the authorization filter, not this aggregate's own filter.
-        filter_key = {aggregate.resource, aggregate.query.action.name}
+        # can only hold the authorization filter, not this aggregate's own filter. The resource
+        # is the one the aggregate reads: `aggregate.resource` is the resource of the query that
+        # uses it when the aggregate was found in an expression.
+        resource = aggregate_query.resource
+        filter_key = {resource, aggregate.query.action.name}
 
         if filters[filter_key] do
           {:ok, filters}
@@ -1364,13 +1367,12 @@ defmodule Ash.Filter do
                ) do
             {:ok, true, authorized_query} ->
               filter =
-                authorized_query.filter ||
-                  %Ash.Filter{expression: true, resource: aggregate.resource}
+                authorized_query.filter || %Ash.Filter{expression: true, resource: resource}
 
               {:ok, Map.put(filters, filter_key, filter)}
 
             {:ok, false, _error} ->
-              false_filter = %Ash.Filter{expression: false, resource: aggregate.resource}
+              false_filter = %Ash.Filter{expression: false, resource: resource}
               {:ok, Map.put(filters, filter_key, false_filter)}
 
             {:error, error} ->

@@ -8,7 +8,7 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
 
   require Ash.Query
 
-  alias __MODULE__.{Doc, Group, Mixed, Note, Org, Owned, Secret}
+  alias __MODULE__.{Doc, Group, Memo, Mixed, Note, Org, Owned, Secret}
 
   defmodule Group do
     @moduledoc false
@@ -387,6 +387,43 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
 
       has_many :attachments, Ash.Test.Actions.AggregateAuthorizationTest.Attachment, public?: true
     end
+
+    aggregates do
+      count :all_notes_count, Ash.Test.Actions.AggregateAuthorizationTest.Note, public?: true
+      count :all_memos_count, Ash.Test.Actions.AggregateAuthorizationTest.Memo, public?: true
+    end
+  end
+
+  # Anyone can read a memo that is not a draft.
+  defmodule Memo do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    actions do
+      defaults [:read, create: [:body]]
+    end
+
+    policies do
+      policy action_type(:read) do
+        authorize_if expr(body != "draft")
+      end
+
+      policy action_type(:create) do
+        authorize_if always()
+      end
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :body, :string, public?: true
+    end
   end
 
   defmodule Attachment do
@@ -695,6 +732,26 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
 
       assert [%{title: "doc"}] = Ash.read!(query, actor: owner)
       assert [%{title: "a doc without notes"}] = Ash.read!(query, actor: other)
+    end
+  end
+
+  describe "two aggregates with no relationship in one expression" do
+    # Postgres counts the notes the policy of a memo lets through, whoever owns them. ETS applies
+    # the policy of a note as well, so there the mistake only shows as a count that is too low.
+    test "each read with the policy of their own resource", %{doc: doc, owner: owner} do
+      # The read policy of a memo would not let this note through.
+      Ash.create!(Note, %{body: "draft", owner_id: owner.id, doc_id: doc.id}, authorize?: false)
+      Ash.create!(Memo, %{body: "memo"}, authorize?: false)
+
+      assert [_, _] =
+               Note
+               |> Ash.Query.filter(all_memos_count == 1 and all_notes_count == 2)
+               |> Ash.read!(actor: owner)
+
+      assert [_, _] =
+               Note
+               |> Ash.Query.filter(all_notes_count == 2 and all_memos_count == 1)
+               |> Ash.read!(actor: owner)
     end
   end
 
