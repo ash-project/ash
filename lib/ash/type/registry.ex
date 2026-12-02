@@ -39,6 +39,14 @@ defmodule Ash.Type.Registry do
     range: Ash.Type.Range
   ]
 
+  if Code.ensure_loaded?(Ecto.Encrypted) do
+    @builtin_short_names @builtin_short_names ++ [encrypted: Ash.Type.Encrypted]
+  end
+
+  if Code.ensure_loaded?(Ecto.HMAC) do
+    @builtin_short_names @builtin_short_names ++ [hmac: Ash.Type.HMAC]
+  end
+
   @builtin_types Keyword.values(@builtin_short_names)
 
   @custom_short_names Application.compile_env(:ash, :custom_types, [])
