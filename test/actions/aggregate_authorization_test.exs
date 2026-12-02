@@ -8,7 +8,7 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
 
   require Ash.Query
 
-  alias __MODULE__.{Doc, Group, Note, Org, Secret}
+  alias __MODULE__.{Doc, Group, Mixed, Note, Org, Owned, Secret}
 
   defmodule Group do
     @moduledoc false
@@ -176,6 +176,95 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
         attribute_public?: true
 
       has_many :parts, Ash.Test.Actions.AggregateAuthorizationTest.Part, public?: true
+    end
+  end
+
+  # Read only through a filter and a runtime check together: the filter keeps two of its three
+  # rows, and the runtime check none.
+  defmodule Mixed do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    actions do
+      defaults [:read, create: [:name]]
+    end
+
+    policies do
+      policy action_type(:read) do
+        authorize_if expr(name != "filtered")
+      end
+
+      policy action_type(:read) do
+        access_type :runtime
+        authorize_if Ash.Test.Actions.AggregateAuthorizationTest.KeepsNone
+      end
+
+      policy action_type(:create) do
+        authorize_if always()
+      end
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :name, :string, public?: true
+    end
+  end
+
+  # Read through `access_type :runtime` policies made of filter checks. `:read` has one check,
+  # which a filter decides completely. `:own_or_shared` has two, either of which is enough, so
+  # they are checked against the records that were read.
+  defmodule Owned do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    actions do
+      defaults create: [:name, :owner_id]
+
+      read :read do
+        primary? true
+        pagination offset?: true, required?: false
+      end
+
+      read :own_or_shared do
+        pagination offset?: true, required?: false
+      end
+    end
+
+    policies do
+      policy action(:read) do
+        access_type :runtime
+        authorize_if expr(owner_id == ^actor(:id))
+      end
+
+      policy action(:own_or_shared) do
+        access_type :runtime
+        authorize_if expr(owner_id == ^actor(:id))
+        authorize_if expr(name == "shared")
+      end
+
+      policy action_type(:create) do
+        authorize_if always()
+      end
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :name, :string, public?: true
+      attribute :owner_id, :uuid, public?: true
     end
   end
 
@@ -570,6 +659,72 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
 
       assert Ash.count!(Ash.Query.filter_input(query, %{code: "c"}), actor: %{id: 1}) == 0
       assert Ash.aggregate!(query, {:n, :count, query: forbidden}, actor: %{id: 1}).n == 0
+    end
+  end
+
+  describe "an aggregate over a resource whose read policy needs a runtime check" do
+    # The error a read policy that cannot be decided before the read gives an aggregate.
+    defp must_pass_strict_check?(
+           {:error, %Ash.Error.Forbidden{errors: [%Ash.Error.Forbidden.Policy{} = error]}}
+         ),
+         do: error.must_pass_strict_check?
+
+    defp must_pass_strict_check?(_result), do: false
+
+    test "is forbidden, as loading one over it is" do
+      opts = [actor: %{id: 1}]
+
+      assert {:ok, []} = Ash.read(Secret, opts)
+      assert must_pass_strict_check?(Ash.count(Secret, opts))
+      assert must_pass_strict_check?(Ash.exists(Secret, opts))
+      assert must_pass_strict_check?(Ash.aggregate(Secret, {:n, :list, field: :id}, opts))
+    end
+
+    test "is forbidden when a filter policy comes with the runtime check" do
+      for name <- ["kept", "kept", "filtered"], do: Ash.create!(Mixed, %{name: name})
+      opts = [actor: %{id: 1}]
+
+      assert {:ok, []} = Ash.read(Mixed, opts)
+      assert must_pass_strict_check?(Ash.count(Mixed, opts))
+      assert {:ok, 2} = Ash.count(Mixed, actor: %{id: 1, admin: true})
+    end
+
+    test "is answered when the check passes without the records" do
+      assert {:ok, 3} = Ash.count(Secret, actor: %{id: 1, admin: true})
+      assert {:ok, 3} = Ash.count(Secret, authorize?: false)
+    end
+  end
+
+  describe "a read policy with `access_type :runtime` made of filter checks" do
+    setup %{owner: owner, other: other} do
+      Ash.create!(Owned, %{name: "mine", owner_id: owner.id})
+      Ash.create!(Owned, %{name: "shared", owner_id: other.id})
+      Ash.create!(Owned, %{name: "theirs", owner_id: other.id})
+
+      :ok
+    end
+
+    test "is applied to an aggregate when a filter decides it", %{owner: owner} do
+      opts = [actor: owner]
+
+      assert {:ok, [%{name: "mine"}]} = Ash.read(Owned, opts)
+      assert {:ok, 1} = Ash.count(Owned, opts)
+      assert {:ok, true} = Ash.exists(Owned, opts)
+      assert {:ok, %{names: ["mine"]}} = Ash.aggregate(Owned, {:names, :list, field: :name}, opts)
+
+      assert {:ok, %{results: [%{name: "mine"}], count: 1}} =
+               Ash.read(Owned, opts ++ [page: [limit: 10, count: true]])
+    end
+
+    test "forbids an aggregate when the records decide it", %{owner: owner} do
+      opts = [actor: owner]
+      query = Ash.Query.for_read(Owned, :own_or_shared)
+
+      assert {:ok, records} = Ash.read(query, opts)
+      assert ["mine", "shared"] = records |> Enum.map(& &1.name) |> Enum.sort()
+
+      assert must_pass_strict_check?(Ash.count(query, opts))
+      assert must_pass_strict_check?(Ash.exists(query, opts))
     end
   end
 end
