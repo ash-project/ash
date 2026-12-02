@@ -1909,58 +1909,16 @@ defmodule Ash.Actions.Read do
   end
 
   defp hydrate_sort_calculation(query, calc, direction) do
-    with {:ok, [{hydrated, expression}]} <- hydrate_calculations(query, [calc]),
-         :ok <- validate_sort_expression(query.resource, calc, expression) do
+    with {:ok, [{calc, expression}]} <- hydrate_calculations(query, [calc]),
+         :ok <-
+           Ash.Sort.validate_expression_refs(query.resource, expression,
+             calculation: calc.calc_name
+           ) do
       {:ok,
-       {%{hydrated | module: Ash.Resource.Calculation.Expression, opts: [expr: expression]},
+       {%{calc | module: Ash.Resource.Calculation.Expression, opts: [expr: expression]},
         direction}}
     end
   end
-
-  # A sort on a calculation is refused when the calculation refers to a field
-  # that can't be sorted on. The error names the calculation the sort named,
-  # not that field, which may be private.
-  defp validate_sort_expression(resource, calc, expression) do
-    with {:error, %Ash.Error.Query.UnsortableField{} = error} <-
-           Ash.Sort.validate_expression_refs(resource, expression) do
-      {:error, sorted_calculation_error(resource, calc) || error}
-    end
-  end
-
-  defp sorted_calculation_error(resource, %Ash.Query.Calculation{calc_name: name})
-       when not is_nil(name) do
-    Ash.Error.Query.UnsortableField.exception(field: name, resource: resource, reason: :reference)
-  end
-
-  # A sort through a relationship, such as `author.full_name`, is an expression
-  # of the one ref `Ash.Sort` built for it, marked as input, after checking the
-  # relationship path. So it failed inside the related calculation, which the
-  # error names.
-  defp sorted_calculation_error(_resource, %Ash.Query.Calculation{
-         module: Ash.Resource.Calculation.Expression,
-         opts: opts
-       }) do
-    case Ash.Filter.list_refs(opts[:expr]) do
-      [
-        %Ash.Query.Ref{
-          input?: true,
-          attribute: %Ash.Query.Calculation{calc_name: name},
-          resource: related
-        }
-      ]
-      when not is_nil(name) ->
-        Ash.Error.Query.UnsortableField.exception(
-          field: name,
-          resource: related,
-          reason: :reference
-        )
-
-      _ ->
-        nil
-    end
-  end
-
-  defp sorted_calculation_error(_resource, _calc), do: nil
 
   defp hydrate_aggregates(query) do
     Enum.reduce_while(query.aggregates, {:ok, %{}}, fn {key, aggregate}, {:ok, aggregates} ->
@@ -2635,6 +2593,7 @@ defmodule Ash.Actions.Read do
 
     expanded_calc = %Ash.Query.Calculation{
       name: calc.name,
+      calc_name: calc.calc_name,
       module: Ash.Resource.Calculation.Expression,
       opts: [expr: expr],
       type: calc.type,

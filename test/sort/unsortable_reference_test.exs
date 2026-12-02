@@ -57,6 +57,7 @@ defmodule Ash.Test.Sort.UnsortableReferenceTest do
       calculate :ranked_title, :string, expr(title <> internal_rank), public?: true
       calculate :reviewed_title, :string, expr(title <> internal_reviewer.name), public?: true
       calculate :nested_title, :string, expr(ranked_title <> "!"), public?: true
+      calculate :shouted_title, :string, expr(title <> "!"), public?: true
     end
 
     actions do
@@ -98,6 +99,29 @@ defmodule Ash.Test.Sort.UnsortableReferenceTest do
            } = error = sort_error(Ash.Query.sort_input(Post, "author.display_name"))
 
     refute Exception.message(error) =~ "internal"
+  end
+
+  test "an expression that refers to several calculations names the one that can't be sorted on" do
+    assert %Ash.Error.Query.UnsortableField{
+             field: :ranked_title,
+             resource: Post,
+             reason: :reference
+           } =
+             sort_error(
+               Ash.Query.sort(Post, Ash.Sort.expr_sort(shouted_title <> ranked_title, :string))
+             )
+
+    assert %Ash.Error.Query.UnsortableField{
+             field: :display_name,
+             resource: Author,
+             reason: :reference
+           } =
+             sort_error(
+               Ash.Query.sort(
+                 Post,
+                 Ash.Sort.expr_sort(shouted_title <> author.display_name, :string)
+               )
+             )
   end
 
   test "a sort built with expr_sort still names the unsortable relationship it goes through" do
