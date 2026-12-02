@@ -3761,6 +3761,10 @@ defmodule Ash.Actions.Read do
         agg.field
       end
 
+    # What is inside of the aggregate is read in the aggregate's tenant, which is its own when
+    # it was given one: its field, and the aggregates and calculations in its filter and sort.
+    inner_tenant = agg.query.tenant || tenant
+
     field =
       case field do
         %struct{} = nested
@@ -3774,7 +3778,7 @@ defmodule Ash.Actions.Read do
             nested,
             actor,
             authorize?,
-            tenant,
+            inner_tenant,
             tracer,
             domain,
             query.resource,
@@ -3797,7 +3801,8 @@ defmodule Ash.Actions.Read do
             },
             agg.context
           ),
-        query: add_calc_context_to_query(query, actor, authorize?, tenant, tracer, domain, opts),
+        query:
+          add_calc_context_to_query(query, actor, authorize?, inner_tenant, tracer, domain, opts),
         field: field,
         join_filters:
           Map.new(agg.join_filters, fn {key, filter} ->

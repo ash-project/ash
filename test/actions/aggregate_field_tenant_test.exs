@@ -402,6 +402,45 @@ defmodule Ash.Test.Actions.AggregateFieldTenantTest do
              |> Ash.read()
   end
 
+  test "an aggregate's own tenant is the tenant of the aggregates in its filter and sort", %{
+    group: group,
+    org: org
+  } do
+    by_group = Ash.Query.filter(Group, id == ^group.id)
+
+    assert {:ok, [%{aggregates: %{n: 1}}]} =
+             by_group
+             |> Ash.Query.aggregate(:n, :count, :orgs,
+               query: [filter: Ash.Expr.expr(notes_count == 1)],
+               tenant: org.id
+             )
+             |> Ash.read()
+
+    assert {:ok, [%{aggregates: %{n: "org"}}]} =
+             by_group
+             |> Ash.Query.aggregate(:n, :first, :orgs,
+               field: :name,
+               query: [sort: [notes_count: :desc]],
+               tenant: org.id
+             )
+             |> Ash.read()
+  end
+
+  # The ETS data layer loads the field of an aggregate in the aggregate's tenant itself. A data
+  # layer that computes the field in its own query, as AshPostgres does, reads the tenant from
+  # the field it is given.
+  test "an aggregate's own tenant is given to its field aggregate", %{org: org} do
+    for field <- [:notes_count, :notes_calc] do
+      {:ok, aggregate} =
+        Ash.Query.Aggregate.new(Group, :n, :sum, path: [:orgs], field: field, tenant: org.id)
+
+      aggregate =
+        Ash.Actions.Read.add_calc_context(aggregate, nil, false, nil, nil, Ash.Test.Domain, Group)
+
+      assert aggregate.field.context.tenant == org.id
+    end
+  end
+
   test "no tenant is required of a field aggregate under a read that bypasses multitenancy", %{
     group: group
   } do
