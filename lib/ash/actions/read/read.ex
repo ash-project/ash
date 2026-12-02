@@ -1680,7 +1680,7 @@ defmodule Ash.Actions.Read do
                agg_refs(query, data_layer_calculations),
                opts[:authorize?]
              ),
-           data_layer_calculations <-
+           {:ok, data_layer_calculations} <-
              authorize_calculation_expressions(
                data_layer_calculations,
                query.resource,
@@ -1693,7 +1693,7 @@ defmodule Ash.Actions.Read do
                parent_stack_from_context(query.context),
                query.context
              ),
-           query <-
+           {:ok, query} <-
              authorize_loaded_aggregates(
                query,
                relationship_path_filters,
@@ -3708,48 +3708,58 @@ defmodule Ash.Actions.Read do
     }
   end
 
-  @doc false
-  def update_aggregate_filters(
-        filter,
-        resource,
-        authorize?,
-        relationship_path_filters,
-        actor,
-        tenant,
-        tracer,
-        domain,
-        parent_stack,
-        source_context
-      ) do
+  # Authorizes every aggregate that `expression` uses, according to the aggregate's `authorize?`
+  # option. `Ash.Filter.update_aggregates/5` has no way to return an error, so an aggregate that
+  # cannot be authorized is thrown out of it.
+  defp authorize_expression_aggregates(
+         expression,
+         resource,
+         authorize?,
+         relationship_path_filters,
+         actor,
+         tenant,
+         tracer,
+         domain,
+         parent_stack,
+         source_context
+       ) do
     if authorize? do
-      Filter.update_aggregates(
-        filter,
-        resource,
-        fn aggregate, ref, parent_stack ->
-          if aggregate.authorize? do
-            authorize_aggregate(
-              aggregate,
-              relationship_path_filters,
-              actor,
-              authorize?,
-              tenant,
-              tracer,
-              domain,
-              resource,
-              ref.relationship_path,
-              parent_stack,
-              source_context
-            )
-          else
-            aggregate
-          end
-        end,
-        [],
-        Enum.map(parent_stack, &{&1, []})
-      )
+      updated =
+        Filter.update_aggregates(
+          expression,
+          resource,
+          fn aggregate, ref, parent_stack ->
+            if aggregate.authorize? do
+              case authorize_aggregate(
+                     aggregate,
+                     relationship_path_filters,
+                     actor,
+                     authorize?,
+                     tenant,
+                     tracer,
+                     domain,
+                     resource,
+                     ref.relationship_path,
+                     parent_stack,
+                     source_context
+                   ) do
+                {:ok, aggregate} -> aggregate
+                {:error, error} -> throw({__MODULE__, :unauthorized_aggregate, error})
+              end
+            else
+              aggregate
+            end
+          end,
+          [],
+          Enum.map(parent_stack, &{&1, []})
+        )
+
+      {:ok, updated}
     else
-      filter
+      {:ok, expression}
     end
+  catch
+    {__MODULE__, :unauthorized_aggregate, error} -> {:error, error}
   end
 
   defp add_join_filters(
@@ -3760,34 +3770,38 @@ defmodule Ash.Actions.Read do
          prefix \\ []
        ) do
     if aggregate_relationship_path == [] do
-      current_join_filters
+      {:ok, current_join_filters}
     else
       aggregate_relationship_path
       |> :lists.droplast()
       |> Ash.Query.Aggregate.subpaths()
-      |> Enum.reduce(current_join_filters, fn path, current_join_filters ->
-        action =
-          resource
-          |> Ash.Resource.Info.related(path)
-          |> Ash.Resource.Info.primary_action!(:read)
-          |> Map.get(:name)
-
+      |> Enum.reduce_while({:ok, current_join_filters}, fn path, {:ok, current_join_filters} ->
         last_relationship = last_relationship(resource, prefix ++ path)
 
-        case Map.fetch(path_filters, {last_relationship.source, last_relationship.name, action}) do
+        case Map.fetch(path_filters, Ash.Filter.relationship_filter_key(last_relationship)) do
           {:ok, filter} ->
             filter = unwrap_filter_expression(filter)
 
-            Map.update(current_join_filters, path, filter, fn current_filter ->
-              current_filter = unwrap_filter_expression(current_filter)
-              Ash.Query.BooleanExpression.new(:and, current_filter, filter)
-            end)
+            {:cont,
+             {:ok,
+              Map.update(current_join_filters, path, filter, fn current_filter ->
+                current_filter = unwrap_filter_expression(current_filter)
+                Ash.Query.BooleanExpression.new(:and, current_filter, filter)
+              end)}}
 
           :error ->
-            current_join_filters
+            {:halt, {:error, missing_policy_filter(last_relationship.destination)}}
         end
       end)
     end
+  end
+
+  # Every relationship an authorized aggregate reads through has a policy filter by the time it
+  # is looked up. If one is ever missing, the aggregate is refused rather than run without it.
+  defp missing_policy_filter(resource) do
+    Ash.Error.Framework.AssumptionFailed.exception(
+      message: "No authorization filter was built for an aggregate over #{inspect(resource)}."
+    )
   end
 
   defp unwrap_filter_expression(%Ash.Filter{expression: expression}), do: expression
@@ -4606,21 +4620,28 @@ defmodule Ash.Actions.Read do
          parent_stack,
          source_context
        ) do
-    Enum.map(hydrated_calculations, fn {calculation, expression} ->
-      {calculation,
-       update_aggregate_filters(
-         expression,
-         resource,
-         authorize?,
-         relationship_path_filters,
-         actor,
-         tenant,
-         tracer,
-         domain,
-         parent_stack,
-         source_context
-       )}
+    hydrated_calculations
+    |> Enum.reduce_while({:ok, []}, fn {calculation, expression}, {:ok, calculations} ->
+      case authorize_expression_aggregates(
+             expression,
+             resource,
+             authorize?,
+             relationship_path_filters,
+             actor,
+             tenant,
+             tracer,
+             domain,
+             parent_stack,
+             source_context
+           ) do
+        {:ok, expression} -> {:cont, {:ok, [{calculation, expression} | calculations]}}
+        {:error, error} -> {:halt, {:error, error}}
+      end
     end)
+    |> case do
+      {:ok, calculations} -> {:ok, Enum.reverse(calculations)}
+      {:error, error} -> {:error, error}
+    end
   end
 
   defp authorize_loaded_aggregates(
@@ -4631,106 +4652,114 @@ defmodule Ash.Actions.Read do
          tenant,
          tracer
        ) do
-    Enum.reduce(query.aggregates, query, fn {name, aggregate}, query ->
-      aggregate =
-        if authorize? && aggregate.authorize? do
-          authorize_aggregate(
-            aggregate,
-            path_filters,
-            actor,
-            authorize?,
-            tenant,
-            tracer,
-            query.domain,
-            query.resource,
-            [],
-            parent_stack_from_context(query.context),
-            query.context
-          )
-        else
-          add_calc_context(
-            aggregate,
-            actor,
-            authorize?,
-            tenant,
-            tracer,
-            query.domain,
-            query.resource,
-            parent_stack: parent_stack_from_context(query.context),
-            source_context: query.context
-          )
-        end
+    Enum.reduce_while(query.aggregates, {:ok, query}, fn {name, aggregate}, {:ok, query} ->
+      case authorize_query_aggregate(
+             aggregate,
+             query,
+             path_filters,
+             actor,
+             authorize?,
+             tenant,
+             tracer
+           ) do
+        {:ok, aggregate} ->
+          {:cont, {:ok, %{query | aggregates: Map.put(query.aggregates, name, aggregate)}}}
 
-      %{query | aggregates: Map.put(query.aggregates, name, aggregate)}
+        {:error, error} ->
+          {:halt, {:error, error}}
+      end
     end)
+  end
+
+  # An aggregate that is loaded or sorted on is authorized according to its `authorize?` option.
+  defp authorize_query_aggregate(
+         aggregate,
+         query,
+         path_filters,
+         actor,
+         authorize?,
+         tenant,
+         tracer
+       ) do
+    if authorize? && aggregate.authorize? do
+      authorize_aggregate(
+        aggregate,
+        path_filters,
+        actor,
+        authorize?,
+        tenant,
+        tracer,
+        query.domain,
+        query.resource,
+        [],
+        parent_stack_from_context(query.context),
+        query.context
+      )
+    else
+      {:ok,
+       add_calc_context(
+         aggregate,
+         actor,
+         authorize?,
+         tenant,
+         tracer,
+         query.domain,
+         query.resource,
+         parent_stack: parent_stack_from_context(query.context),
+         source_context: query.context
+       )}
+    end
   end
 
   defp authorize_sorts(query, path_filters, actor, authorize?, tenant, tracer) do
     Enum.reduce_while(query.sort, {:ok, []}, fn
       {%Ash.Query.Aggregate{} = aggregate, direction}, {:ok, sort} ->
-        new_agg =
-          if authorize? && aggregate.authorize? do
-            authorize_aggregate(
-              aggregate,
-              path_filters,
-              actor,
-              authorize?,
-              tenant,
-              tracer,
-              query.domain,
-              query.resource,
-              [],
-              parent_stack_from_context(query.context),
-              query.context
-            )
-          else
-            add_calc_context(
-              aggregate,
-              actor,
-              authorize?,
-              tenant,
-              tracer,
-              query.domain,
-              query.resource,
-              parent_stack: parent_stack_from_context(query.context),
-              source_context: query.context
-            )
-          end
-
-        {:cont, {:ok, [{new_agg, direction} | sort]}}
+        case authorize_query_aggregate(
+               aggregate,
+               query,
+               path_filters,
+               actor,
+               authorize?,
+               tenant,
+               tracer
+             ) do
+          {:ok, new_agg} -> {:cont, {:ok, [{new_agg, direction} | sort]}}
+          {:error, error} -> {:halt, {:error, error}}
+        end
 
       {%Ash.Query.Calculation{
          module: Ash.Resource.Calculation.Expression,
          opts: [expr: expression]
        } = calc, direction},
       {:ok, sort} ->
-        new_expr =
-          update_aggregate_filters(
-            expression,
-            query.resource,
-            authorize?,
-            path_filters,
-            actor,
-            tenant,
-            tracer,
-            query.domain,
-            parent_stack_from_context(query.context),
-            query.context
-          )
+        case authorize_expression_aggregates(
+               expression,
+               query.resource,
+               authorize?,
+               path_filters,
+               actor,
+               tenant,
+               tracer,
+               query.domain,
+               parent_stack_from_context(query.context),
+               query.context
+             ) do
+          {:ok, new_expr} ->
+            {:cont, {:ok, [{%{calc | opts: [expr: new_expr]}, direction} | sort]}}
 
-        new_calc = %{calc | opts: [expr: new_expr]}
-
-        {:cont, {:ok, [{new_calc, direction} | sort]}}
+          {:error, error} ->
+            {:halt, {:error, error}}
+        end
 
       {other, direction}, {:ok, sort} ->
         {:cont, {:ok, [{other, direction} | sort]}}
     end)
     |> case do
       {:ok, reversed_sort} ->
-        %{query | sort: Enum.reverse(reversed_sort)}
+        {:ok, %{query | sort: Enum.reverse(reversed_sort)}}
 
       {:error, error} ->
-        Ash.Query.add_error(query, error)
+        {:error, error}
     end
   end
 
@@ -4822,33 +4851,6 @@ defmodule Ash.Actions.Read do
         source_context: source_context
       )
 
-    additional_filter =
-      if Map.get(aggregate, :related?, true) do
-        last_relationship = last_relationship(aggregate.resource, aggregate.relationship_path)
-
-        case Map.fetch(
-               path_filters,
-               {last_relationship.source, last_relationship.name, aggregate.query.action.name}
-             ) do
-          :error ->
-            true
-
-          {:ok, filter} ->
-            filter
-        end
-      else
-        case Map.fetch(
-               path_filters,
-               {aggregate.query.resource, aggregate.query.action.name}
-             ) do
-          :error ->
-            true
-
-          {:ok, filter} ->
-            filter
-        end
-      end
-
     # Calculations are expanded here rather than by the data layer, so that their expressions
     # are authorized before the data layer decides what it needs to join.
     expand = fn filter, filter_resource ->
@@ -4866,12 +4868,26 @@ defmodule Ash.Actions.Read do
       )
     end
 
-    with {:ok, aggregate} <- authorize_aggregate_input_refs(aggregate, actor),
+    # The policy filters for what this aggregate reads are built here, where they are used, so
+    # an aggregate is authorized the same way wherever it is reached from: a load, a filter, a
+    # sort, a calculation, or another aggregate's field, filter or sort.
+    with {:ok, path_filters} <-
+           Ash.Filter.relationship_filters(
+             domain,
+             aggregate.query,
+             actor,
+             tenant,
+             [aggregate],
+             authorize?,
+             path_filters
+           ),
+         {:ok, policy_filter} <- aggregate_policy_filter(aggregate, path_filters),
+         {:ok, aggregate} <- authorize_aggregate_input_refs(aggregate, actor),
          {:ok, filter} <-
            filter_with_related(aggregate.query, authorize?, path_filters),
          filter = expand.(filter, aggregate.query.resource),
-         filter =
-           update_aggregate_filters(
+         {:ok, filter} <-
+           authorize_expression_aggregates(
              filter,
              aggregate.query.resource,
              authorize?,
@@ -4895,25 +4911,41 @@ defmodule Ash.Actions.Read do
              ref_path,
              parent_stack,
              source_context
+           ),
+         {:ok, join_filters} <-
+           aggregate.join_filters
+           |> Map.new(fn {path, join_filter} ->
+             {path, expand.(join_filter, Ash.Resource.Info.related(aggregate.resource, path))}
+           end)
+           |> add_join_filters(
+             aggregate.relationship_path,
+             aggregate.resource,
+             path_filters
            ) do
-      %{
-        aggregate
-        | query: Ash.Query.filter(%{aggregate.query | filter: filter}, ^additional_filter),
-          field: field,
-          join_filters:
-            aggregate.join_filters
-            |> Map.new(fn {path, join_filter} ->
-              {path, expand.(join_filter, Ash.Resource.Info.related(aggregate.resource, path))}
-            end)
-            |> add_join_filters(
-              aggregate.relationship_path,
-              aggregate.resource,
-              path_filters
-            )
-      }
-    else
-      {:error, error} ->
-        raise "Error processing aggregate authorization filter for #{inspect(aggregate)}: #{inspect(error)}"
+      {:ok,
+       %{
+         aggregate
+         | query: Ash.Query.filter(%{aggregate.query | filter: filter}, ^policy_filter),
+           field: field,
+           join_filters: join_filters
+       }}
+    end
+  end
+
+  # The read policy of the rows an aggregate reads, as a filter on them.
+  defp aggregate_policy_filter(aggregate, path_filters) do
+    key =
+      if Map.get(aggregate, :related?, true) do
+        aggregate.resource
+        |> last_relationship(aggregate.relationship_path)
+        |> Ash.Filter.relationship_filter_key(aggregate.query)
+      else
+        {aggregate.query.resource, aggregate.query.action.name}
+      end
+
+    case Map.fetch(path_filters, key) do
+      {:ok, filter} -> {:ok, filter}
+      :error -> {:error, missing_policy_filter(aggregate.query.resource)}
     end
   end
 
@@ -5056,18 +5088,29 @@ defmodule Ash.Actions.Read do
           source_context: agg.query.context
         )
 
-      case do_filter_with_related(related_resource, expr, path_filters) do
-        {:ok, expr} ->
-          {:ok,
-           %{
-             field
-             | module: Ash.Resource.Calculation.Expression,
-               opts: [expr: expr],
-               authorize?: calc.authorize?
-           }}
-
-        {:error, error} ->
-          {:error, error}
+      # Aggregates are authorized according to their `authorize?` option, whatever the
+      # calculation's is.
+      with {:ok, expr} <- do_filter_with_related(related_resource, expr, path_filters),
+           {:ok, expr} <-
+             authorize_expression_aggregates(
+               expr,
+               related_resource,
+               authorize?,
+               path_filters,
+               actor,
+               tenant,
+               tracer,
+               domain,
+               [agg.resource | parent_stack],
+               source_context
+             ) do
+        {:ok,
+         %{
+           field
+           | module: Ash.Resource.Calculation.Expression,
+             opts: [expr: expr],
+             authorize?: calc.authorize?
+         }}
       end
     else
       {:ok, calc}
@@ -5095,34 +5138,19 @@ defmodule Ash.Actions.Read do
     if authorize? && field.authorize? do
       related_resource = Ash.Resource.Info.related(agg.resource, agg.relationship_path)
 
-      field_path_filters =
-        case Ash.Filter.relationship_filters(
-               domain,
-               field.query,
-               actor,
-               tenant,
-               [field],
-               authorize?,
-               path_filters
-             ) do
-          {:ok, filters} -> filters
-          _ -> path_filters
-        end
-
-      {:ok,
-       authorize_aggregate(
-         field,
-         field_path_filters,
-         actor,
-         authorize?,
-         tenant,
-         tracer,
-         domain,
-         related_resource,
-         ref_path,
-         [agg.resource | parent_stack],
-         source_context
-       )}
+      authorize_aggregate(
+        field,
+        path_filters,
+        actor,
+        authorize?,
+        tenant,
+        tracer,
+        domain,
+        related_resource,
+        ref_path,
+        [agg.resource | parent_stack],
+        source_context
+      )
     else
       {:ok, field}
     end
@@ -5297,8 +5325,8 @@ defmodule Ash.Actions.Read do
              parent_stack: parent_stack_from_context(query.context),
              source_context: query.context
            ),
-         filter <-
-           update_aggregate_filters(
+         {:ok, filter} <-
+           authorize_expression_aggregates(
              filter,
              query.resource,
              opts[:authorize?],
@@ -5355,7 +5383,7 @@ defmodule Ash.Actions.Read do
              aggregate_refs,
              opts[:authorize?]
            ),
-         data_layer_calculations <-
+         {:ok, data_layer_calculations} <-
            authorize_calculation_expressions(
              data_layer_calculations,
              query.resource,
@@ -5368,7 +5396,7 @@ defmodule Ash.Actions.Read do
              parent_stack_from_context(query.context),
              query.context
            ),
-         query <-
+         {:ok, query} <-
            authorize_loaded_aggregates(
              query,
              relationship_path_filters,
@@ -5377,7 +5405,7 @@ defmodule Ash.Actions.Read do
              query.tenant,
              opts[:tracer]
            ),
-         query <-
+         {:ok, query} <-
            authorize_sorts(
              query,
              relationship_path_filters,

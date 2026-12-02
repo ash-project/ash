@@ -465,4 +465,79 @@ defmodule Ash.Test.Policy.ComplexTest do
       assert ["post by me"] = Ash.aggregate!(query, {:t, :list, field: :text}, opts).t
     end
   end
+
+  describe "a calculation used as an aggregate's field authorizes the aggregates in it" do
+    # `me` can see 2 of the 3 comments on their own post, the only post `me`
+    # wrote, so `count_of_comments` loaded on it is 2, and so is
+    # `count_of_comments_calc`, which is `expr(count_of_comments)`.
+    test "a loaded stacked aggregate over a resource calculation", %{me: me} do
+      opts = [actor: me, authorize?: true]
+      # Selecting `private_email` is forbidden, so the query selects only `id`.
+      query = User |> Ash.Query.filter(id == ^me.id) |> Ash.Query.select([:id])
+
+      over_aggregate =
+        query
+        |> Ash.Query.aggregate(:comments, :sum, :posts, field: :count_of_comments)
+        |> Ash.read_one!(opts)
+
+      over_calculation =
+        query
+        |> Ash.Query.aggregate(:comments, :sum, :posts, field: :count_of_comments_calc)
+        |> Ash.read_one!(opts)
+
+      assert over_aggregate.aggregates.comments == 2
+      assert over_calculation.aggregates.comments == 2
+    end
+
+    test "a loaded stacked aggregate over an expression holding an inline aggregate", %{me: me} do
+      opts = [actor: me, authorize?: true]
+      query = User |> Ash.Query.filter(id == ^me.id) |> Ash.Query.select([:id])
+
+      counts =
+        for text <- [
+              "comment by me on my own post",
+              "comment by a friend of a friend on my post"
+            ],
+            into: %{} do
+          {:ok, calculation} =
+            Ash.Query.Calculation.new(
+              :matching,
+              Ash.Resource.Calculation.Expression,
+              [expr: Ash.Expr.expr(count(comments, query: [filter: text == ^text]))],
+              :integer,
+              []
+            )
+
+          user =
+            query
+            |> Ash.Query.aggregate(:matching, :sum, :posts, field: calculation)
+            |> Ash.read_one!(opts)
+
+          {text, user.aggregates.matching}
+        end
+
+      assert counts == %{
+               "comment by me on my own post" => 1,
+               "comment by a friend of a friend on my post" => 0
+             }
+    end
+
+    test "a filter on a stacked aggregate over a resource calculation", %{me: me} do
+      opts = [actor: me, authorize?: true]
+      query = User |> Ash.Query.filter(id == ^me.id) |> Ash.Query.select([:id])
+
+      assert Ash.count!(Ash.Query.filter(query, sum(posts, field: :count_of_comments) == 2), opts) ==
+               1
+
+      assert Ash.count!(
+               Ash.Query.filter(query, sum(posts, field: :count_of_comments_calc) == 3),
+               opts
+             ) == 0
+
+      assert Ash.count!(
+               Ash.Query.filter(query, sum(posts, field: :count_of_comments_calc) == 2),
+               opts
+             ) == 1
+    end
+  end
 end

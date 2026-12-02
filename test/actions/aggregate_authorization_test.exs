@@ -1,0 +1,427 @@
+# SPDX-FileCopyrightText: 2019 ash contributors <https://github.com/ash-project/ash/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
+defmodule Ash.Test.Actions.AggregateAuthorizationTest do
+  @moduledoc false
+  use ExUnit.Case, async: true
+
+  require Ash.Query
+
+  alias __MODULE__.{Doc, Group, Note, Org, Secret}
+
+  defmodule Group do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    actions do
+      defaults [:read, create: [:name]]
+    end
+
+    policies do
+      policy always() do
+        authorize_if always()
+      end
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :name, :string, public?: true
+    end
+
+    relationships do
+      has_many :orgs, Ash.Test.Actions.AggregateAuthorizationTest.Org, public?: true
+    end
+
+    aggregates do
+      sum :total_secrets, :orgs, :secrets_count, public?: true
+    end
+  end
+
+  defmodule Org do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    actions do
+      defaults [:read, create: [:name, :group_id]]
+    end
+
+    policies do
+      policy always() do
+        authorize_if always()
+      end
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :name, :string, public?: true
+    end
+
+    relationships do
+      belongs_to :group, Ash.Test.Actions.AggregateAuthorizationTest.Group,
+        public?: true,
+        attribute_public?: true
+
+      has_many :secrets, Ash.Test.Actions.AggregateAuthorizationTest.Secret, public?: true
+      has_many :docs, Ash.Test.Actions.AggregateAuthorizationTest.Doc, public?: true
+    end
+
+    aggregates do
+      count :secrets_count, :secrets, public?: true
+
+      # Aggregates that read secrets on the way to something else, and with no relationship.
+      count :secret_parts_count, [:secrets, :parts], public?: true
+      count :all_secrets_count, Ash.Test.Actions.AggregateAuthorizationTest.Secret, public?: true
+
+      # The filter and the sort use aggregates over notes, which only their owner can read.
+      count :docs_with_notes, :docs, public?: true, filter: expr(notes_count > 0)
+    end
+  end
+
+  # A read check that passes an admin outright and otherwise can only be decided against the
+  # records, of which it keeps none.
+  defmodule KeepsNone do
+    @moduledoc false
+    use Ash.Policy.Check
+
+    def describe(_), do: "admins, or none of the records"
+    def strict_check(%{admin: true}, _authorizer, _opts), do: {:ok, true}
+    def strict_check(_actor, _authorizer, _opts), do: {:ok, :unknown}
+    def check(_actor, _records, _authorizer, _opts), do: []
+  end
+
+  # Read only through a runtime check that keeps no record: reading returns nothing, and
+  # loading an aggregate over it is forbidden.
+  defmodule Secret do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    actions do
+      defaults [:read, create: [:org_id]]
+    end
+
+    policies do
+      policy action_type(:read) do
+        access_type :runtime
+        authorize_if Ash.Test.Actions.AggregateAuthorizationTest.KeepsNone
+      end
+
+      policy action_type(:create) do
+        authorize_if always()
+      end
+    end
+
+    attributes do
+      uuid_primary_key :id
+    end
+
+    relationships do
+      belongs_to :org, Ash.Test.Actions.AggregateAuthorizationTest.Org,
+        public?: true,
+        attribute_public?: true
+
+      has_many :parts, Ash.Test.Actions.AggregateAuthorizationTest.Part, public?: true
+    end
+  end
+
+  # Anyone can read a doc. Its notes can only be read by their owner.
+  defmodule Doc do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    actions do
+      defaults [:read, create: [:title, :org_id]]
+    end
+
+    policies do
+      policy always() do
+        authorize_if always()
+      end
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :title, :string, public?: true
+    end
+
+    relationships do
+      belongs_to :org, Ash.Test.Actions.AggregateAuthorizationTest.Org,
+        public?: true,
+        attribute_public?: true
+
+      has_many :notes, Ash.Test.Actions.AggregateAuthorizationTest.Note, public?: true
+
+      has_many :notes_through_action, Ash.Test.Actions.AggregateAuthorizationTest.Note,
+        public?: true,
+        read_action: :relationship_read
+    end
+
+    aggregates do
+      count :notes_count, :notes, public?: true
+
+      # The aggregate reads with one action and its relationship with another.
+      count :notes_count_other_action, :notes_through_action do
+        public? true
+        read_action :aggregate_read
+      end
+
+      # The relationship in the middle of the path has a read action.
+      count :attachments_count, [:notes_through_action, :attachments], public?: true
+    end
+  end
+
+  defmodule Note do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    actions do
+      defaults [:read, create: [:body, :owner_id, :doc_id]]
+
+      read :relationship_read
+      read :aggregate_read
+    end
+
+    policies do
+      policy action_type(:read) do
+        authorize_if expr(owner_id == ^actor(:id))
+      end
+
+      policy action_type(:create) do
+        authorize_if always()
+      end
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :body, :string, public?: true
+      attribute :owner_id, :uuid, public?: true
+    end
+
+    relationships do
+      belongs_to :doc, Ash.Test.Actions.AggregateAuthorizationTest.Doc,
+        public?: true,
+        attribute_public?: true
+
+      has_many :attachments, Ash.Test.Actions.AggregateAuthorizationTest.Attachment, public?: true
+    end
+  end
+
+  defmodule Attachment do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    actions do
+      defaults [:read, create: [:note_id]]
+    end
+
+    policies do
+      policy always() do
+        authorize_if always()
+      end
+    end
+
+    attributes do
+      uuid_primary_key :id
+    end
+
+    relationships do
+      belongs_to :note, Ash.Test.Actions.AggregateAuthorizationTest.Note,
+        public?: true,
+        attribute_public?: true
+    end
+  end
+
+  defmodule Part do
+    @moduledoc false
+    use Ash.Resource, domain: Ash.Test.Domain, data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    actions do
+      defaults [:read, create: [:secret_id]]
+    end
+
+    attributes do
+      uuid_primary_key :id
+    end
+
+    relationships do
+      belongs_to :secret, Ash.Test.Actions.AggregateAuthorizationTest.Secret,
+        public?: true,
+        attribute_public?: true
+    end
+  end
+
+  setup do
+    owner = %{id: Ash.UUID.generate()}
+    other = %{id: Ash.UUID.generate()}
+
+    group = Ash.create!(Group, %{name: "group"}, authorize?: false)
+    org = Ash.create!(Org, %{name: "org", group_id: group.id}, authorize?: false)
+
+    for _ <- 1..3, do: Ash.create!(Secret, %{org_id: org.id}, authorize?: false)
+
+    doc = Ash.create!(Doc, %{title: "doc", org_id: org.id}, authorize?: false)
+
+    note =
+      Ash.create!(Note, %{body: "note", owner_id: owner.id, doc_id: doc.id}, authorize?: false)
+
+    Ash.create!(Attachment, %{note_id: note.id}, authorize?: false)
+
+    %{group: group, org: org, doc: doc, owner: owner, other: other}
+  end
+
+  describe "a field aggregate whose read policy cannot be a filter" do
+    test "is forbidden on a stacked aggregate, as loading it is", %{group: group, org: org} do
+      actor = %{id: 1}
+
+      assert {:ok, []} = Ash.read(Secret, actor: actor)
+
+      assert {:error, %Ash.Error.Forbidden{}} =
+               Org
+               |> Ash.Query.filter(id == ^org.id)
+               |> Ash.Query.load(:secrets_count)
+               |> Ash.read(actor: actor)
+
+      assert {:error, %Ash.Error.Forbidden{}} =
+               Group
+               |> Ash.Query.filter(id == ^group.id)
+               |> Ash.Query.load(:total_secrets)
+               |> Ash.read(actor: actor)
+    end
+
+    test "is forbidden when sorting or filtering on a stacked aggregate", %{group: group} do
+      actor = %{id: 1}
+      query = Ash.Query.filter(Group, id == ^group.id)
+
+      assert {:error, %Ash.Error.Forbidden{}} =
+               query |> Ash.Query.sort(total_secrets: :asc) |> Ash.read(actor: actor)
+
+      assert {:error, %Ash.Error.Forbidden{}} =
+               query |> Ash.Query.filter(total_secrets > 0) |> Ash.read(actor: actor)
+    end
+  end
+
+  describe "an aggregate that reads a resource whose read policy cannot be a filter" do
+    test "is forbidden when it reads the resource on the way to another", %{org: org} do
+      assert {:error, %Ash.Error.Forbidden{}} =
+               Org
+               |> Ash.Query.filter(id == ^org.id)
+               |> Ash.Query.load(:secret_parts_count)
+               |> Ash.read(actor: %{id: 1})
+    end
+
+    test "is forbidden when it reads the resource with no relationship", %{org: org} do
+      assert {:error, %Ash.Error.Forbidden{}} =
+               Org
+               |> Ash.Query.filter(id == ^org.id)
+               |> Ash.Query.load(:all_secrets_count)
+               |> Ash.read(actor: %{id: 1})
+    end
+  end
+
+  describe "an aggregate used in another aggregate's filter" do
+    test "counts only the related rows the actor can read", %{
+      org: org,
+      owner: owner,
+      other: other
+    } do
+      query = Org |> Ash.Query.filter(id == ^org.id) |> Ash.Query.load(:docs_with_notes)
+
+      assert %{docs_with_notes: 1} = Ash.read_one!(query, actor: owner)
+      assert %{docs_with_notes: 0} = Ash.read_one!(query, actor: other)
+    end
+
+    test "is authorized when the outer aggregate is filtered on", %{org: org, other: other} do
+      assert [] =
+               Org
+               |> Ash.Query.filter(id == ^org.id and docs_with_notes > 0)
+               |> Ash.read!(actor: other)
+    end
+
+    test "is authorized when the outer aggregate is built for the query", %{
+      org: org,
+      owner: owner,
+      other: other
+    } do
+      query =
+        Org
+        |> Ash.Query.filter(id == ^org.id)
+        |> Ash.Query.aggregate(:n, :count, :docs, query: [filter: Ash.Expr.expr(notes_count > 0)])
+
+      assert %{aggregates: %{n: 1}} = Ash.read_one!(query, actor: owner)
+      assert %{aggregates: %{n: 0}} = Ash.read_one!(query, actor: other)
+    end
+  end
+
+  describe "an aggregate whose read action is not its relationship's" do
+    test "counts only the related rows the actor can read", %{
+      doc: doc,
+      owner: owner,
+      other: other
+    } do
+      query =
+        Doc |> Ash.Query.filter(id == ^doc.id) |> Ash.Query.load(:notes_count_other_action)
+
+      assert %{notes_count_other_action: 1} = Ash.read_one!(query, actor: owner)
+      assert %{notes_count_other_action: 0} = Ash.read_one!(query, actor: other)
+    end
+  end
+
+  describe "an aggregate over a path whose first relationship has a read action" do
+    test "counts only the rows related through records the actor can read", %{
+      doc: doc,
+      owner: owner,
+      other: other
+    } do
+      query = Doc |> Ash.Query.filter(id == ^doc.id) |> Ash.Query.load(:attachments_count)
+
+      assert %{attachments_count: 1} = Ash.read_one!(query, actor: owner)
+      assert %{attachments_count: 0} = Ash.read_one!(query, actor: other)
+    end
+  end
+end
