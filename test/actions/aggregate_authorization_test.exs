@@ -115,6 +115,14 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
 
       # The filter and the sort use aggregates over notes, which only their owner can read.
       count :docs_with_notes, :docs, public?: true, filter: expr(notes_count > 0)
+
+      first :doc_with_most_notes, :docs, :title,
+        public?: true,
+        sort: [notes_count: :desc, title: :asc]
+
+      first :doc_with_best_notes_score, :docs, :title,
+        public?: true,
+        sort: [notes_score: :desc, title: :asc]
     end
   end
 
@@ -208,6 +216,10 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
       has_many :notes_through_action, Ash.Test.Actions.AggregateAuthorizationTest.Note,
         public?: true,
         read_action: :relationship_read
+    end
+
+    calculations do
+      calculate :notes_score, :integer, expr(notes_count * 2), public?: true
     end
 
     aggregates do
@@ -335,6 +347,8 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
 
     for _ <- 1..3, do: Ash.create!(Secret, %{org_id: org.id}, authorize?: false)
 
+    # Sorts before "doc" by title, and after it by notes for those who can read the note.
+    Ash.create!(Doc, %{title: "a doc without notes", org_id: org.id}, authorize?: false)
     doc = Ash.create!(Doc, %{title: "doc", org_id: org.id}, authorize?: false)
 
     note =
@@ -458,6 +472,38 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
 
       assert %{aggregates: %{n: 1}} = Ash.read_one!(query, actor: owner)
       assert %{aggregates: %{n: 0}} = Ash.read_one!(query, actor: other)
+    end
+  end
+
+  describe "an aggregate used in another aggregate's sort" do
+    test "sorts by the related rows the actor can read", %{org: org, owner: owner, other: other} do
+      query = Org |> Ash.Query.filter(id == ^org.id) |> Ash.Query.load(:doc_with_most_notes)
+
+      assert %{doc_with_most_notes: "doc"} = Ash.read_one!(query, actor: owner)
+      assert %{doc_with_most_notes: "a doc without notes"} = Ash.read_one!(query, actor: other)
+    end
+
+    test "is authorized when the outer aggregate is filtered on", %{org: org, other: other} do
+      assert [] =
+               Org
+               |> Ash.Query.filter(id == ^org.id and doc_with_most_notes == "doc")
+               |> Ash.read!(actor: other)
+    end
+
+    test "is authorized inside a calculation that is sorted on", %{
+      org: org,
+      owner: owner,
+      other: other
+    } do
+      query =
+        Org |> Ash.Query.filter(id == ^org.id) |> Ash.Query.load(:doc_with_best_notes_score)
+
+      assert %{doc_with_best_notes_score: "doc"} = Ash.read_one!(query, actor: owner)
+
+      assert %{doc_with_best_notes_score: "a doc without notes"} =
+               Ash.read_one!(query, actor: other)
+
+      assert %{doc_with_best_notes_score: "doc"} = Ash.read_one!(query, authorize?: false)
     end
   end
 

@@ -4653,14 +4653,17 @@ defmodule Ash.Actions.Read do
          tracer
        ) do
     Enum.reduce_while(query.aggregates, {:ok, query}, fn {name, aggregate}, {:ok, query} ->
-      case authorize_query_aggregate(
+      case authorize_aggregate_on(
              aggregate,
-             query,
+             query.resource,
              path_filters,
              actor,
              authorize?,
              tenant,
-             tracer
+             tracer,
+             query.domain,
+             parent_stack_from_context(query.context),
+             query.context
            ) do
         {:ok, aggregate} ->
           {:cont, {:ok, %{query | aggregates: Map.put(query.aggregates, name, aggregate)}}}
@@ -4671,15 +4674,19 @@ defmodule Ash.Actions.Read do
     end)
   end
 
-  # An aggregate that is loaded or sorted on is authorized according to its `authorize?` option.
-  defp authorize_query_aggregate(
+  # An aggregate on `resource` that is loaded or sorted on is authorized according to its
+  # `authorize?` option.
+  defp authorize_aggregate_on(
          aggregate,
-         query,
+         resource,
          path_filters,
          actor,
          authorize?,
          tenant,
-         tracer
+         tracer,
+         domain,
+         parent_stack,
+         source_context
        ) do
     if authorize? && aggregate.authorize? do
       authorize_aggregate(
@@ -4689,11 +4696,11 @@ defmodule Ash.Actions.Read do
         authorize?,
         tenant,
         tracer,
-        query.domain,
-        query.resource,
+        domain,
+        resource,
         [],
-        parent_stack_from_context(query.context),
-        query.context
+        parent_stack,
+        source_context
       )
     else
       {:ok,
@@ -4703,25 +4710,60 @@ defmodule Ash.Actions.Read do
          authorize?,
          tenant,
          tracer,
-         query.domain,
-         query.resource,
-         parent_stack: parent_stack_from_context(query.context),
-         source_context: query.context
+         domain,
+         resource,
+         parent_stack: parent_stack,
+         source_context: source_context
        )}
     end
   end
 
   defp authorize_sorts(query, path_filters, actor, authorize?, tenant, tracer) do
-    Enum.reduce_while(query.sort, {:ok, []}, fn
+    with {:ok, sort} <-
+           authorize_sort(
+             query.sort,
+             query.resource,
+             path_filters,
+             actor,
+             authorize?,
+             tenant,
+             tracer,
+             query.domain,
+             parent_stack_from_context(query.context),
+             query.context
+           ) do
+      {:ok, %{query | sort: sort}}
+    end
+  end
+
+  # Authorizes the aggregates that a sort on `resource` uses, directly or in a calculation.
+  defp authorize_sort(
+         sort,
+         resource,
+         path_filters,
+         actor,
+         authorize?,
+         tenant,
+         tracer,
+         domain,
+         parent_stack,
+         source_context
+       ) do
+    sort
+    |> List.wrap()
+    |> Enum.reduce_while({:ok, []}, fn
       {%Ash.Query.Aggregate{} = aggregate, direction}, {:ok, sort} ->
-        case authorize_query_aggregate(
+        case authorize_aggregate_on(
                aggregate,
-               query,
+               resource,
                path_filters,
                actor,
                authorize?,
                tenant,
-               tracer
+               tracer,
+               domain,
+               parent_stack,
+               source_context
              ) do
           {:ok, new_agg} -> {:cont, {:ok, [{new_agg, direction} | sort]}}
           {:error, error} -> {:halt, {:error, error}}
@@ -4734,15 +4776,15 @@ defmodule Ash.Actions.Read do
       {:ok, sort} ->
         case authorize_expression_aggregates(
                expression,
-               query.resource,
+               resource,
                authorize?,
                path_filters,
                actor,
                tenant,
                tracer,
-               query.domain,
-               parent_stack_from_context(query.context),
-               query.context
+               domain,
+               parent_stack,
+               source_context
              ) do
           {:ok, new_expr} ->
             {:cont, {:ok, [{%{calc | opts: [expr: new_expr]}, direction} | sort]}}
@@ -4755,11 +4797,8 @@ defmodule Ash.Actions.Read do
         {:cont, {:ok, [{other, direction} | sort]}}
     end)
     |> case do
-      {:ok, reversed_sort} ->
-        {:ok, %{query | sort: Enum.reverse(reversed_sort)}}
-
-      {:error, error} ->
-        {:error, error}
+      {:ok, reversed_sort} -> {:ok, Enum.reverse(reversed_sort)}
+      {:error, error} -> {:error, error}
     end
   end
 
@@ -4874,7 +4913,7 @@ defmodule Ash.Actions.Read do
 
     # The policy filters for what this aggregate reads are built here, where they are used, so
     # an aggregate is authorized the same way wherever it is reached from: a load, a filter, a
-    # sort, a calculation, `Ash.aggregate/3`, or another aggregate's field or filter.
+    # sort, a calculation, `Ash.aggregate/3`, or another aggregate's field, filter or sort.
     with {:ok, path_filters} <-
            Ash.Filter.relationship_filters(
              domain,
@@ -4897,6 +4936,23 @@ defmodule Ash.Actions.Read do
              authorize?,
              path_filters,
              actor,
+             tenant,
+             tracer,
+             domain,
+             related_parent_stack(aggregate, resource, parent_stack),
+             source_context
+           ),
+         # The sort names aggregates and calculations until it is hydrated, which only the
+         # aggregates loaded on a query have had done for them.
+         {:ok, %{sort: sort}} <-
+           hydrate_sort(aggregate.query, actor, authorize?, tenant, tracer, domain),
+         {:ok, sort} <-
+           authorize_sort(
+             sort,
+             aggregate.query.resource,
+             path_filters,
+             actor,
+             authorize?,
              tenant,
              tracer,
              domain,
@@ -4929,7 +4985,8 @@ defmodule Ash.Actions.Read do
       {:ok,
        %{
          aggregate
-         | query: Ash.Query.filter(%{aggregate.query | filter: filter}, ^policy_filter),
+         | query:
+             Ash.Query.filter(%{aggregate.query | filter: filter, sort: sort}, ^policy_filter),
            field: field,
            join_filters: join_filters
        }}
@@ -5002,7 +5059,11 @@ defmodule Ash.Actions.Read do
           {:ok,
            %{
              aggregate
-             | query: %{aggregate.query | filter: authorized.query.filter},
+             | query: %{
+                 aggregate.query
+                 | filter: authorized.query.filter,
+                   sort: authorized.query.sort
+               },
                field: authorized.field
            }}
 
