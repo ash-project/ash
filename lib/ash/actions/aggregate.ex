@@ -318,7 +318,10 @@ defmodule Ash.Actions.Aggregate do
                   source_context: query.context
                 )
 
-              {:cont, {:ok, [aggregate | aggregates]}}
+              case Ash.Actions.Read.authorize_requested_aggregate(aggregate, query, opts) do
+                {:ok, aggregate} -> {:cont, {:ok, [aggregate | aggregates]}}
+                {:error, error} -> {:halt, {:error, error}}
+              end
 
             true ->
               {:halt,

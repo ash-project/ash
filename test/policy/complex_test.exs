@@ -540,4 +540,109 @@ defmodule Ash.Test.Policy.ComplexTest do
              ) == 1
     end
   end
+
+  describe "Ash.aggregate authorizes an aggregate's field like a loaded aggregate" do
+    # `me` can see 2 of the 3 comments on their own post.
+    @visible_texts ["comment by me on my own post", "comment by my friend on my"]
+
+    test "an aggregate field counts only the related rows the actor can read", %{
+      me: me,
+      post_by_me: post_by_me
+    } do
+      opts = [actor: me, authorize?: true]
+      query = Ash.Query.filter(Post, id == ^post_by_me.id)
+
+      assert %{count_of_comments: 2} =
+               query |> Ash.Query.load(:count_of_comments) |> Ash.read_one!(opts)
+
+      assert Ash.aggregate!(query, {:n, :sum, field: :count_of_comments}, opts).n == 2
+      assert Ash.aggregate!(query, {:n, :max, field: :count_of_comments}, opts).n == 2
+      assert Ash.aggregate!(query, {:n, :list, field: :count_of_comments}, opts).n == [2]
+      assert Ash.sum!(query, :count_of_comments, opts) == 2
+    end
+
+    test "a query aggregate field returns no value from a row the actor cannot read", %{
+      me: me,
+      post_by_me: post_by_me
+    } do
+      opts = [actor: me, authorize?: true]
+      query = Ash.Query.filter(Post, id == ^post_by_me.id)
+
+      {:ok, texts} =
+        Ash.Query.Aggregate.new(Post, :comment_texts, :list, path: [:comments], field: :text)
+
+      assert query
+             |> Ash.aggregate!({:t, :list, field: texts}, opts)
+             |> Map.get(:t)
+             |> List.flatten()
+             |> Enum.sort() == @visible_texts
+    end
+
+    test "a calculation field authorizes the aggregates in it", %{
+      me: me,
+      post_by_me: post_by_me
+    } do
+      opts = [actor: me, authorize?: true]
+      query = Ash.Query.filter(Post, id == ^post_by_me.id)
+
+      assert Ash.aggregate!(query, {:n, :sum, field: :count_of_comments_calc}, opts).n == 2
+    end
+
+    test "with authorize?: false every row is counted", %{post_by_me: post_by_me} do
+      query = Ash.Query.filter(Post, id == ^post_by_me.id)
+
+      assert Ash.aggregate!(query, {:n, :sum, field: :count_of_comments}, authorize?: false).n ==
+               3
+    end
+  end
+
+  describe "Ash.aggregate authorizes an aggregate's query filter like the main query's" do
+    # `me` can see 2 of the 3 comments on their own post; the third is this one.
+    @hidden_text "comment by a friend of a friend on my post"
+
+    test "an aggregate referenced in the filter counts only the related rows the actor can read",
+         %{me: me, post_by_me: post_by_me} do
+      opts = [actor: me, authorize?: true]
+      query = Ash.Query.filter(Post, id == ^post_by_me.id)
+
+      assert Ash.count!(Ash.Query.filter(query, count_of_comments == 3), opts) == 0
+
+      assert Ash.aggregate!(
+               query,
+               {:n, :count, query: [filter: Ash.Expr.expr(count_of_comments == 3)]},
+               opts
+             ).n == 0
+
+      assert Ash.aggregate!(
+               query,
+               {:n, :count, query: [filter: Ash.Expr.expr(count_of_comments == 2)]},
+               opts
+             ).n == 1
+    end
+
+    test "an input reference through a relationship sees only the related rows the actor can read",
+         %{me: me, post_by_me: post_by_me} do
+      opts = [actor: me, authorize?: true]
+      query = Ash.Query.filter(Post, id == ^post_by_me.id)
+      matching = &Ash.Query.filter_input(Post, %{comments: %{text: &1}})
+
+      assert Ash.aggregate!(query, {:n, :count, query: matching.(@hidden_text)}, opts).n == 0
+
+      assert Ash.aggregate!(
+               query,
+               {:n, :count, query: matching.("comment by me on my own post")},
+               opts
+             ).n == 1
+    end
+
+    test "with authorize?: false the filter sees every row", %{post_by_me: post_by_me} do
+      query = Ash.Query.filter(Post, id == ^post_by_me.id)
+
+      assert Ash.aggregate!(
+               query,
+               {:n, :count, query: [filter: Ash.Expr.expr(count_of_comments == 3)]},
+               authorize?: false
+             ).n == 1
+    end
+  end
 end

@@ -57,11 +57,35 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
     end
 
     actions do
-      defaults [:read, create: [:name, :group_id]]
+      defaults [:read, create: [:name, :owner, :code, :group_id]]
+
+      read :by_owner do
+        argument :owner, :string, allow_nil?: false
+      end
+
+      read :by_context
     end
 
     policies do
-      policy always() do
+      policy action([:read, :create]) do
+        authorize_if always()
+      end
+
+      policy action(:by_owner) do
+        authorize_if expr(owner == ^arg(:owner))
+      end
+
+      policy action(:by_context) do
+        authorize_if expr(owner == ^context(:owner))
+      end
+    end
+
+    field_policies do
+      field_policy :code do
+        forbid_if always()
+      end
+
+      field_policy :* do
         authorize_if always()
       end
     end
@@ -69,6 +93,8 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
     attributes do
       uuid_primary_key :id
       attribute :name, :string, public?: true
+      attribute :owner, :string, public?: true
+      attribute :code, :string, public?: true
     end
 
     relationships do
@@ -301,7 +327,11 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
     other = %{id: Ash.UUID.generate()}
 
     group = Ash.create!(Group, %{name: "group"}, authorize?: false)
-    org = Ash.create!(Org, %{name: "org", group_id: group.id}, authorize?: false)
+
+    org =
+      Ash.create!(Org, %{name: "org", owner: "o", code: "c", group_id: group.id},
+        authorize?: false
+      )
 
     for _ <- 1..3, do: Ash.create!(Secret, %{org_id: org.id}, authorize?: false)
 
@@ -334,6 +364,20 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
                |> Ash.read(actor: actor)
     end
 
+    test "is forbidden on Ash.aggregate, as loading it is", %{group: group, org: org} do
+      actor = %{id: 1}
+
+      assert {:error, %Ash.Error.Forbidden{}} =
+               Org
+               |> Ash.Query.filter(id == ^org.id)
+               |> Ash.aggregate({:n, :sum, field: :secrets_count}, actor: actor)
+
+      assert {:error, %Ash.Error.Forbidden{}} =
+               Group
+               |> Ash.Query.filter(id == ^group.id)
+               |> Ash.sum(:total_secrets, actor: actor)
+    end
+
     test "is forbidden when sorting or filtering on a stacked aggregate", %{group: group} do
       actor = %{id: 1}
       query = Ash.Query.filter(Group, id == ^group.id)
@@ -362,6 +406,14 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
                |> Ash.Query.load(:all_secrets_count)
                |> Ash.read(actor: %{id: 1})
     end
+
+    test "is forbidden as the field of Ash.aggregate", %{org: org} do
+      query = Ash.Query.filter(Org, id == ^org.id)
+
+      for field <- [:secret_parts_count, :all_secrets_count] do
+        assert {:error, %Ash.Error.Forbidden{}} = Ash.sum(query, field, actor: %{id: 1})
+      end
+    end
   end
 
   describe "an aggregate used in another aggregate's filter" do
@@ -381,6 +433,17 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
                Org
                |> Ash.Query.filter(id == ^org.id and docs_with_notes > 0)
                |> Ash.read!(actor: other)
+    end
+
+    test "is authorized when the outer aggregate is the field of Ash.aggregate", %{
+      org: org,
+      owner: owner,
+      other: other
+    } do
+      query = Ash.Query.filter(Org, id == ^org.id)
+
+      assert Ash.sum!(query, :docs_with_notes, actor: owner) == 1
+      assert Ash.sum!(query, :docs_with_notes, actor: other) == 0
     end
 
     test "is authorized when the outer aggregate is built for the query", %{
@@ -422,6 +485,45 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
 
       assert %{attachments_count: 1} = Ash.read_one!(query, actor: owner)
       assert %{attachments_count: 0} = Ash.read_one!(query, actor: other)
+    end
+  end
+
+  describe "an aggregate's query filter is authorized like the main query's" do
+    test "a policy on the read action's arguments still sees them", %{org: org} do
+      query =
+        Org |> Ash.Query.filter(id == ^org.id) |> Ash.Query.for_read(:by_owner, %{owner: "o"})
+
+      assert Ash.count!(query, actor: %{id: 1}) == 1
+
+      assert Ash.aggregate!(
+               query,
+               {:n, :count, query: Ash.Query.filter_input(Org, %{name: "org"})},
+               actor: %{id: 1}
+             ).n == 1
+    end
+
+    test "a policy on the query's context still sees it", %{org: org} do
+      query =
+        Org
+        |> Ash.Query.filter(id == ^org.id)
+        |> Ash.Query.for_read(:by_context)
+        |> Ash.Query.set_context(%{owner: "o"})
+
+      assert Ash.count!(query, actor: %{id: 1}) == 1
+
+      assert Ash.aggregate!(
+               query,
+               {:n, :count, query: Ash.Query.filter_input(Org, %{name: "org"})},
+               actor: %{id: 1}
+             ).n == 1
+    end
+
+    test "an input reference to a forbidden field matches nothing", %{org: org} do
+      query = Ash.Query.filter(Org, id == ^org.id)
+      forbidden = Ash.Query.filter_input(Org, %{code: "c"})
+
+      assert Ash.count!(Ash.Query.filter_input(query, %{code: "c"}), actor: %{id: 1}) == 0
+      assert Ash.aggregate!(query, {:n, :count, query: forbidden}, actor: %{id: 1}).n == 0
     end
   end
 end

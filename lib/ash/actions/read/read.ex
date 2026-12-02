@@ -4863,21 +4863,25 @@ defmodule Ash.Actions.Read do
         domain,
         filter_resource,
         expand?: true,
-        parent_stack: [resource | parent_stack],
+        parent_stack: related_parent_stack(aggregate, resource, parent_stack),
         source_context: source_context
       )
     end
 
+    # An aggregate over the rows of the query it was requested on has no relationship path to
+    # authorize.
+    aggregates = if over_source?(aggregate), do: [], else: [aggregate]
+
     # The policy filters for what this aggregate reads are built here, where they are used, so
     # an aggregate is authorized the same way wherever it is reached from: a load, a filter, a
-    # sort, a calculation, or another aggregate's field, filter or sort.
+    # sort, a calculation, `Ash.aggregate/3`, or another aggregate's field or filter.
     with {:ok, path_filters} <-
            Ash.Filter.relationship_filters(
              domain,
              aggregate.query,
              actor,
              tenant,
-             [aggregate],
+             aggregates,
              authorize?,
              path_filters
            ),
@@ -4896,7 +4900,7 @@ defmodule Ash.Actions.Read do
              tenant,
              tracer,
              domain,
-             [resource | parent_stack],
+             related_parent_stack(aggregate, resource, parent_stack),
              source_context
            ),
          {:ok, field} <-
@@ -4932,27 +4936,88 @@ defmodule Ash.Actions.Read do
     end
   end
 
-  # The read policy of the rows an aggregate reads, as a filter on them.
+  # The read policy of the rows an aggregate reads, as a filter on them. An aggregate over the
+  # rows of the query it was requested on reads what that query's policy lets through.
   defp aggregate_policy_filter(aggregate, path_filters) do
-    key =
-      if Map.get(aggregate, :related?, true) do
-        aggregate.resource
-        |> last_relationship(aggregate.relationship_path)
-        |> Ash.Filter.relationship_filter_key(aggregate.query)
-      else
-        {aggregate.query.resource, aggregate.query.action.name}
-      end
+    if over_source?(aggregate) do
+      {:ok, true}
+    else
+      key =
+        if Map.get(aggregate, :related?, true) do
+          aggregate.resource
+          |> last_relationship(aggregate.relationship_path)
+          |> Ash.Filter.relationship_filter_key(aggregate.query)
+        else
+          {aggregate.query.resource, aggregate.query.action.name}
+        end
 
-    case Map.fetch(path_filters, key) do
-      {:ok, filter} -> {:ok, filter}
-      :error -> {:error, missing_policy_filter(aggregate.query.resource)}
+      case Map.fetch(path_filters, key) do
+        {:ok, filter} -> {:ok, filter}
+        :error -> {:error, missing_policy_filter(aggregate.query.resource)}
+      end
+    end
+  end
+
+  # An aggregate requested from `Ash.aggregate/3` has no relationship path: it aggregates the rows
+  # of the query it was requested on.
+  defp over_source?(aggregate) do
+    Map.get(aggregate, :related?, true) && aggregate.relationship_path in [nil, []]
+  end
+
+  # What `parent/1` refers to in the filter and the field of an aggregate on `resource`.
+  defp related_parent_stack(aggregate, resource, parent_stack) do
+    if over_source?(aggregate), do: parent_stack, else: [resource | parent_stack]
+  end
+
+  @doc false
+  # Authorizes an aggregate requested from `Ash.aggregate/3` the way an aggregate loaded on a read
+  # is. Its filter is on the rows of `query`, so it is checked with that query's action, arguments
+  # and context, and policies that use them see what they see for the query.
+  def authorize_requested_aggregate(aggregate, query, opts) do
+    if opts[:authorize?] && aggregate.authorize? do
+      aggregate_query =
+        %{
+          aggregate.query
+          | domain: query.domain,
+            action: aggregate.query.action || query.action,
+            arguments: Map.merge(query.arguments, aggregate.query.arguments),
+            context: Ash.Helpers.deep_merge_maps(query.context, aggregate.query.context)
+        }
+        |> Ash.Query.set_tenant(aggregate.query.tenant || query.tenant)
+
+      case authorize_aggregate(
+             %{aggregate | query: aggregate_query},
+             %{},
+             opts[:actor],
+             true,
+             query.tenant,
+             opts[:tracer],
+             query.domain,
+             query.resource,
+             [],
+             parent_stack_from_context(query.context),
+             query.context
+           ) do
+        {:ok, authorized} ->
+          {:ok,
+           %{
+             aggregate
+             | query: %{aggregate.query | filter: authorized.query.filter},
+               field: authorized.field
+           }}
+
+        {:error, error} ->
+          {:error, Ash.Error.set_path(error, aggregate.name)}
+      end
+    else
+      {:ok, aggregate}
     end
   end
 
   defp authorize_aggregate_input_refs(aggregate, actor) do
     if has_input_filter_refs?(aggregate.query.filter) do
       query =
-        if Map.get(aggregate, :related?, true) do
+        if Map.get(aggregate, :related?, true) && !over_source?(aggregate) do
           relationship = last_relationship(aggregate.resource, aggregate.relationship_path)
 
           Ash.Query.set_context(aggregate.query, %{
@@ -5101,7 +5166,7 @@ defmodule Ash.Actions.Read do
                tenant,
                tracer,
                domain,
-               [agg.resource | parent_stack],
+               related_parent_stack(agg, agg.resource, parent_stack),
                source_context
              ) do
         {:ok,
@@ -5148,7 +5213,7 @@ defmodule Ash.Actions.Read do
         domain,
         related_resource,
         ref_path,
-        [agg.resource | parent_stack],
+        related_parent_stack(agg, agg.resource, parent_stack),
         source_context
       )
     else
