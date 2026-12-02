@@ -5171,12 +5171,29 @@ defmodule Ash.Actions.Read do
              source_context
            ),
          {:ok, join_filters} <-
-           aggregate.join_filters
-           |> Map.new(fn {path, join_filter} ->
-             {path,
-              expand.(join_filter, Ash.Resource.Info.related(aggregate.resource, path), tenant)}
-           end)
-           |> add_join_filters(
+           Enum.reduce_while(aggregate.join_filters, {:ok, %{}}, fn {path, join_filter},
+                                                                    {:ok, join_filters} ->
+             related = Ash.Resource.Info.related(aggregate.resource, path)
+
+             case authorize_expression_aggregates(
+                    expand.(join_filter, related, tenant),
+                    related,
+                    authorize?,
+                    path_filters,
+                    actor,
+                    tenant,
+                    tracer,
+                    domain,
+                    related_parent_stack(aggregate, resource, parent_stack),
+                    source_context
+                  ) do
+               {:ok, join_filter} -> {:cont, {:ok, Map.put(join_filters, path, join_filter)}}
+               {:error, error} -> {:halt, {:error, error}}
+             end
+           end),
+         {:ok, join_filters} <-
+           add_join_filters(
+             join_filters,
              aggregate.relationship_path,
              aggregate.resource,
              path_filters

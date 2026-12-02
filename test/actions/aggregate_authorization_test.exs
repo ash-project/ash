@@ -42,6 +42,12 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
 
     aggregates do
       sum :total_secrets, :orgs, :secrets_count, public?: true
+
+      # The join filter uses an aggregate over notes, which only their owner can read.
+      count :docs_of_orgs_with_notes, [:orgs, :docs] do
+        public? true
+        join_filter :orgs, expr(docs_with_notes > 0)
+      end
     end
   end
 
@@ -708,6 +714,20 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
 
       assert Ash.aggregate!(query, aggregate, actor: owner).n == 1
       assert Ash.aggregate!(query, aggregate, actor: other).n == 0
+    end
+  end
+
+  describe "an aggregate used in another aggregate's join filter" do
+    test "joins only through the related rows the actor can read", %{
+      group: group,
+      owner: owner,
+      other: other
+    } do
+      query =
+        Group |> Ash.Query.filter(id == ^group.id) |> Ash.Query.load(:docs_of_orgs_with_notes)
+
+      assert %{docs_of_orgs_with_notes: 2} = Ash.read_one!(query, actor: owner)
+      assert %{docs_of_orgs_with_notes: 0} = Ash.read_one!(query, actor: other)
     end
   end
 
