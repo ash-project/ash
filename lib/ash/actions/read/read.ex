@@ -2919,13 +2919,8 @@ defmodule Ash.Actions.Read do
   defp handle_aggregate_multitenancy(query) do
     query.aggregates
     |> Enum.reduce_while({:ok, %{}}, fn {key, aggregate}, {:ok, acc} ->
-      with aggregate_query <-
-             apply_aggregate_tenant(aggregate.query, query.tenant, aggregate.multitenancy),
-           :ok <- validate_aggregate_multitenancy(aggregate),
-           {:ok, %{valid?: true} = q} <- handle_multitenancy(aggregate_query) do
-        {:cont, {:ok, Map.put(acc, key, %{aggregate | query: q})}}
-      else
-        {:ok, q} -> {:halt, {:error, Ash.Error.set_path(q.errors, aggregate.name)}}
+      case aggregate_query_for_tenant(aggregate, query.tenant, query) do
+        {:ok, q} -> {:cont, {:ok, Map.put(acc, key, %{aggregate | query: q})}}
         {:error, error} -> {:halt, {:error, Ash.Error.set_path(error, aggregate.name)}}
       end
     end)
@@ -2942,6 +2937,77 @@ defmodule Ash.Actions.Read do
         {:error, error}
     end
   end
+
+  # The query of an aggregate once its tenant is applied and required. An aggregate needs the
+  # tenant of what it reads whether it is loaded or is another aggregate's field.
+  defp aggregate_query_for_tenant(aggregate, tenant, source_query) do
+    aggregate_query = apply_aggregate_tenant(aggregate.query, tenant, aggregate.multitenancy)
+
+    with :ok <- validate_aggregate_multitenancy(aggregate),
+         {:ok, %{valid?: true} = aggregate_query} <- handle_multitenancy(aggregate_query),
+         :ok <- require_field_tenant(aggregate, aggregate_query, source_query) do
+      {:ok, aggregate_query}
+    else
+      {:ok, %Ash.Query{errors: errors}} -> {:error, errors}
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  @doc false
+  # An aggregate requested from `Ash.aggregate/3` is not one of its query's aggregates, so
+  # `handle_multitenancy/1` does not see it.
+  def require_requested_aggregate_tenants(aggregate, query) do
+    aggregate_query =
+      apply_aggregate_tenant(aggregate.query, query.tenant, aggregate.multitenancy)
+
+    case require_field_tenant(aggregate, aggregate_query, query) do
+      :ok -> :ok
+      {:error, error} -> {:error, Ash.Error.set_path(error, aggregate.name)}
+    end
+  end
+
+  # An aggregate whose field is an aggregate reads that aggregate's resource too, so it needs
+  # that resource's tenant, as loading the field aggregate does. The field is followed from
+  # aggregate to aggregate, each with the tenant of the aggregate it is the field of. Nothing is
+  # required when the read or the aggregate bypasses multitenancy for what it reads.
+  defp require_field_tenant(aggregate, aggregate_query, source_query) do
+    if bypass_all?([source_query, aggregate_query]) do
+      :ok
+    else
+      with {:ok, %Ash.Query.Aggregate{} = field} <-
+             field_aggregate(aggregate_query, aggregate.field),
+           {:ok, _field_query} <-
+             aggregate_query_for_tenant(field, aggregate_query.tenant, source_query) do
+        :ok
+      else
+        {:ok, nil} -> :ok
+        {:error, error} -> {:error, error}
+      end
+    end
+  end
+
+  # Whether one of `queries` bypasses multitenancy for everything that it reads.
+  defp bypass_all?(queries) do
+    Enum.any?(queries, &(get_shared_multitenancy(&1) == :bypass_all))
+  end
+
+  # The aggregate that a field of `query`'s resource is, if it is one.
+  defp field_aggregate(_query, %Ash.Query.Aggregate{} = field), do: {:ok, field}
+
+  defp field_aggregate(query, name) when is_atom(name) and not is_nil(name) do
+    case Ash.Resource.Info.aggregate(query.resource, name) do
+      nil ->
+        {:ok, nil}
+
+      resource_aggregate ->
+        resource_aggregate_to_query_aggregate(query.resource, resource_aggregate,
+          tenant: query.tenant,
+          authorize?: false
+        )
+    end
+  end
+
+  defp field_aggregate(_query, _field), do: {:ok, nil}
 
   defp apply_aggregate_tenant(aggregate_query, fallback_tenant, :bypass) do
     aggregate_query
@@ -5414,6 +5480,9 @@ defmodule Ash.Actions.Read do
             Map.new(resource_aggregate.join_filters, &{&1.relationship_path, &1.filter})
         ] ++ aggregate_opts
       )
+    else
+      %Ash.Query{errors: errors} -> {:error, errors}
+      {:error, error} -> {:error, error}
     end
   end
 
