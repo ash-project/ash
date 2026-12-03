@@ -300,7 +300,7 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
     end
 
     actions do
-      defaults [:read, create: [:title, :org_id]]
+      defaults [:read, :destroy, create: [:title, :org_id], update: [:title]]
     end
 
     policies do
@@ -893,6 +893,55 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
 
       assert [%{calculations: %{notes: 1}}] = Ash.read!(query, actor: owner)
       assert [%{calculations: %{notes: 0}}] = Ash.read!(query, actor: other)
+    end
+  end
+
+  describe "an aggregate that an atomic bulk update or destroy sorts on" do
+    setup %{org: org} do
+      query =
+        Doc
+        |> Ash.Query.filter(org_id == ^org.id)
+        |> Ash.Query.sort(notes_count: :desc, title: :asc)
+        |> Ash.Query.limit(1)
+
+      %{query: query}
+    end
+
+    test "chooses the row to update by the related rows the actor can read", %{
+      query: query,
+      doc: doc,
+      owner: owner,
+      other: other
+    } do
+      update = fn actor ->
+        Ash.bulk_update!(query, :update, %{title: "updated"},
+          actor: actor,
+          strategy: :atomic,
+          return_records?: true
+        )
+      end
+
+      # The actor who cannot read the note is given the doc that sorts first by title.
+      assert %Ash.BulkResult{records: [%{id: id}]} = update.(other)
+      assert id != doc.id
+
+      assert %Ash.BulkResult{records: [%{id: id}]} = update.(owner)
+      assert id == doc.id
+    end
+
+    test "chooses the row to destroy by the related rows the actor can read", %{
+      query: query,
+      doc: doc,
+      other: other
+    } do
+      assert %Ash.BulkResult{records: [%{id: id}]} =
+               Ash.bulk_destroy!(query, :destroy, %{},
+                 actor: other,
+                 strategy: :atomic,
+                 return_records?: true
+               )
+
+      assert id != doc.id
     end
   end
 

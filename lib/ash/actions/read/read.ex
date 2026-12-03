@@ -5940,6 +5940,25 @@ defmodule Ash.Actions.Read do
   end
 
   @doc false
+  # An atomic bulk update or destroy runs its query without reading it, so its sort has not
+  # been hydrated as a read hydrates one. It is hydrated here, so that the aggregates it names
+  # are there to be authorized.
+  def authorize_related_for_bulk(query, pre_authorization_query, opts) do
+    with {:ok, query} <-
+           hydrate_sort(
+             query,
+             opts[:actor],
+             opts[:authorize?],
+             query.tenant,
+             opts[:tracer],
+             query.domain
+           ),
+         {:ok, query, _, _} <- authorize_related(query, pre_authorization_query, [], opts) do
+      {:ok, query}
+    end
+  end
+
+  @doc false
   def prepare_for_aggregate(query, pre_authorization_query, opts) do
     # An in-memory data layer evaluates the filter as it is handed to it, so
     # `now()`, `ago()` and the other relative time functions are anchored to `as_of` here.
