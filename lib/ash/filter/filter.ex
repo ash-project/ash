@@ -489,6 +489,22 @@ defmodule Ash.Filter do
   defp unstable_storage_step(%Ash.Query.Exists{expr: expr}, acc),
     do: {:skip, reduce(expr, acc, &unstable_storage_step/2)}
 
+  defp unstable_storage_step(
+         %Ash.Query.UpsertConflict{attribute: name, resource: resource},
+         {refs, cache} = acc
+       )
+       when not is_nil(resource) do
+    case Ash.Resource.Info.attribute(resource, name) do
+      %Ash.Resource.Attribute{type: type, constraints: constraints} = attribute ->
+        if Ash.Type.storage_stability(type, constraints) == :stable,
+          do: {:skip, acc},
+          else: {:skip, {[%Ref{attribute: attribute, resource: resource} | refs], cache}}
+
+      nil ->
+        {:skip, acc}
+    end
+  end
+
   defp unstable_storage_step(_expression, acc), do: {:cont, acc}
 
   defp nil_check_target?(%Ref{attribute: %Calculation{}}), do: false
