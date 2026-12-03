@@ -1306,11 +1306,6 @@ defmodule Ash.Can do
     end
   end
 
-  # A filter is checked by the data layer, so nothing needs to be selected for it. A check that
-  # is run against the records is given them whole.
-  defp select_for_authorization(%{authorize_results: []} = query), do: Ash.Query.select(query, [])
-  defp select_for_authorization(query), do: query
-
   defp run_changeset_query(
          %Ash.Changeset{data: data, resource: resource, tenant: tenant} = changeset,
          actor,
@@ -1340,7 +1335,7 @@ defmodule Ash.Can do
       query
       |> Ash.Query.do_filter(pkey_value)
       |> Ash.Query.set_tenant(tenant)
-      |> select_for_authorization()
+      |> select_for_authorize_results()
       |> Ash.Actions.Read.add_calc_context_to_query(
         actor,
         true,
@@ -1394,6 +1389,15 @@ defmodule Ash.Can do
       end
     end
   end
+
+  # The records this query returns are only counted, unless a check is run
+  # against them with `check/4`. That check reads their attributes, so it must
+  # get the whole record and not just the primary key.
+  defp select_for_authorize_results(%{authorize_results: []} = query) do
+    Ash.Query.select(query, [])
+  end
+
+  defp select_for_authorize_results(query), do: query
 
   defp defer_changeset_authorization?(changeset, query, opts) do
     cond do
@@ -1546,7 +1550,7 @@ defmodule Ash.Can do
           else
             query
             |> Ash.Query.do_filter(Ash.pkey_filter(data, pkey))
-            |> select_for_authorization()
+            |> select_for_authorize_results()
             |> Ash.Query.set_tenant(tenant)
             |> Ash.Actions.Read.add_calc_context_to_query(
               actor,

@@ -2022,21 +2022,9 @@ defmodule Ash.Policy.Authorizer do
           true
 
         _ ->
-          scenario_applies_to_record?(authorizer, clause, requirement, record)
+          record_fact(authorizer, clause, record) == {:ok, requirement}
       end
     end)
-  end
-
-  defp scenario_applies_to_record?(authorizer, clause, requirement, record) do
-    case Map.fetch(authorizer.data_facts, clause) do
-      {:ok, ids_that_match} ->
-        pkey = Map.take(record, Ash.Resource.Info.primary_key(authorizer.resource))
-
-        MapSet.member?(ids_that_match, pkey) == requirement
-
-      _ ->
-        false
-    end
   end
 
   defp scenario_impossible?(scenario, authorizer, record) do
@@ -2046,20 +2034,26 @@ defmodule Ash.Policy.Authorizer do
           true
 
         _ ->
-          scenario_impossible_by_data?(authorizer, clause, requirement, record)
+          case record_fact(authorizer, clause, record) do
+            {:ok, value} -> value != requirement
+            :error -> false
+          end
       end
     end)
   end
 
-  defp scenario_impossible_by_data?(authorizer, clause, requirement, record) do
+  # `data_facts` holds, per check run with `check/4`, the primary keys of the
+  # records that check is true for. A record missing from that set is one the
+  # check is false for.
+  defp record_fact(authorizer, clause, record) do
     case Map.fetch(authorizer.data_facts, clause) do
       {:ok, ids_that_match} ->
         pkey = Map.take(record, Ash.Resource.Info.primary_key(authorizer.resource))
 
-        MapSet.member?(ids_that_match, pkey) != requirement
+        {:ok, MapSet.member?(ids_that_match, pkey)}
 
-      _ ->
-        false
+      :error ->
+        :error
     end
   end
 

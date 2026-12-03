@@ -136,6 +136,50 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
     end
   end
 
+  # Two filter policies next to a policy that needs a runtime check.
+  defmodule TwoFiltersAndRuntime do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Policy.RuntimeCheckRecordFilteringTest.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private?(true)
+    end
+
+    attributes do
+      uuid_primary_key(:id)
+      attribute(:allowed, :boolean, allow_nil?: false, public?: true)
+      attribute(:visible, :boolean, allow_nil?: false, public?: true)
+      attribute(:published, :boolean, allow_nil?: false, public?: true)
+    end
+
+    actions do
+      default_accept(:*)
+      defaults([:read, create: :*])
+    end
+
+    policies do
+      policy action_type(:create) do
+        authorize_if(always())
+      end
+
+      policy action_type(:read) do
+        authorize_if(expr(visible == true))
+      end
+
+      policy action_type(:read) do
+        authorize_if(expr(published == true))
+      end
+
+      policy action_type(:read) do
+        access_type(:runtime)
+        authorize_if(AllowedOnlyCheck)
+      end
+    end
+  end
+
   defmodule Domain do
     @moduledoc false
     use Ash.Domain
@@ -144,6 +188,7 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
       resource(Record)
       resource(ForbidIfRecord)
       resource(TwoFiltersRecord)
+      resource(TwoFiltersAndRuntime)
     end
   end
 
@@ -181,6 +226,21 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
     create.(%{allowed: false})
 
     assert {:ok, records} = Ash.read(TwoFiltersRecord, authorize?: true)
+    assert Enum.map(records, & &1.id) == [allowed.id]
+  end
+
+  @tag timeout: 10_000
+  test "two filter policies next to a runtime check apply both filters and the check" do
+    create = fn attrs ->
+      TwoFiltersAndRuntime |> Ash.Changeset.for_create(:create, attrs) |> Ash.create!()
+    end
+
+    allowed = create.(%{allowed: true, visible: true, published: true})
+    create.(%{allowed: false, visible: true, published: true})
+    create.(%{allowed: true, visible: false, published: true})
+    create.(%{allowed: true, visible: true, published: false})
+
+    assert {:ok, records} = Ash.read(TwoFiltersAndRuntime, authorize?: true)
     assert Enum.map(records, & &1.id) == [allowed.id]
   end
 end
