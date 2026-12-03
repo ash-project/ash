@@ -503,6 +503,19 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
     end
   end
 
+  defmodule CommentBodies do
+    @moduledoc false
+    use Ash.Resource.Calculation
+
+    @impl true
+    def load(_query, _opts, _context), do: [comments: [:body]]
+
+    @impl true
+    def calculate(records, _opts, _context) do
+      {:ok, Enum.map(records, &(&1.comments |> Enum.map(fn c -> c.body end) |> Enum.sort()))}
+    end
+  end
+
   defmodule Post do
     @moduledoc false
     use Ash.Resource,
@@ -593,6 +606,20 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
       calculate :trusted_loaded_author_name, :string, AuthorName do
         public? true
       end
+
+      calculate :loaded_comment_bodies, {:array, :string}, CommentBodies do
+        public? true
+        authorize? true
+      end
+
+      calculate :loaded_author_byline,
+                :string,
+                fn posts, _ ->
+                  Enum.map(posts, &(&1.loaded_author_name && "by #{&1.loaded_author_name}"))
+                end do
+        public? true
+        load [:loaded_author_name]
+      end
     end
 
     policies do
@@ -673,6 +700,17 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
   end
 
   defp titles(posts), do: Enum.map(posts, & &1.title)
+
+  # How many reads of `resource` the traced action ran, its loads included.
+  defp reads_of(resource) do
+    name = "domain:#{Ash.Resource.Info.short_name(resource)}.read"
+
+    Ash.Tracer.Simple.gather_spans()
+    |> spans()
+    |> Enum.count(&(&1.type == :action and &1.name == name))
+  end
+
+  defp spans(spans), do: Enum.flat_map(spans, &[&1 | spans(&1.spans)])
 
   describe "sort_input on a related field" do
     setup :create_posts
@@ -910,15 +948,55 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
       assert ["c", "b", "a"] = Enum.map(posts, & &1.trusted_loaded_author_name)
     end
 
-    test "authorized loads are kept apart from the query's own loads" do
+    test "authorized loads share the query's own load of the relationship" do
       posts =
         Post
         |> Ash.Query.sort(:title)
         |> Ash.Query.load([:loaded_author_name, :author])
-        |> Ash.read!(authorize?: true)
+        |> Ash.read!(authorize?: true, tracer: Ash.Tracer.Simple)
 
       assert [nil, "b", nil] = Enum.map(posts, & &1.loaded_author_name)
       assert [nil, "b", nil] = Enum.map(posts, &(&1.author && &1.author.name))
+      assert reads_of(Author) == 1
+    end
+
+    test "authorized loads share the query's own load when loaded through another calculation" do
+      posts =
+        Post
+        |> Ash.Query.sort(:title)
+        |> Ash.Query.load([:loaded_author_byline, :author])
+        |> Ash.read!(authorize?: true, tracer: Ash.Tracer.Simple)
+
+      assert [nil, "by b", nil] = Enum.map(posts, & &1.loaded_author_byline)
+      assert [nil, "b", nil] = Enum.map(posts, &(&1.author && &1.author.name))
+      assert reads_of(Author) == 1
+    end
+
+    test "unauthorized loads keep their own read beside the query's own load" do
+      posts =
+        Post
+        |> Ash.Query.sort(:title)
+        |> Ash.Query.load([:trusted_loaded_author_name, :author])
+        |> Ash.read!(authorize?: true, tracer: Ash.Tracer.Simple)
+
+      assert ["c", "b", "a"] = Enum.map(posts, & &1.trusted_loaded_author_name)
+      assert [nil, "b", nil] = Enum.map(posts, &(&1.author && &1.author.name))
+      assert reads_of(Author) == 2
+    end
+
+    test "authorized loads do not share a limited load of the relationship", %{post_2: post_2} do
+      Ash.create!(Comment, %{body: "also shown", visible: true, post_id: post_2.id},
+        authorize?: false
+      )
+
+      posts =
+        Post
+        |> Ash.Query.sort(:title)
+        |> Ash.Query.load([:loaded_comment_bodies, comments: Ash.Query.limit(Comment, 1)])
+        |> Ash.read!(authorize?: true)
+
+      assert [[], ["also shown", "shown"], []] = Enum.map(posts, & &1.loaded_comment_bodies)
+      assert [0, 1, 0] = Enum.map(posts, &length(&1.comments))
     end
 
     test "relationships they load are not authorized when the query is not authorized" do

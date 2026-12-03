@@ -1651,8 +1651,20 @@ defmodule Ash.Actions.Read.Calculations do
         else
           current_load = query.load[relationship.name]
 
-          if current_load && !authorize? do
-            if compatible_relationships?(current_load, further) do
+          # The dependency joins the query's own load of the relationship when that load reads
+          # what the dependency would: both unauthorized, or both authorized for the same actor
+          # because the calculation is `authorize?: true`. A trusted calculation in an
+          # authorized query reads on its own, and sees records the actor cannot.
+          share_load? =
+            current_load &&
+              if authorize? do
+                authorize_relationships? && same_authorized_read?(current_load, further)
+              else
+                compatible_relationships?(current_load, further)
+              end
+
+          cond do
+            share_load? ->
               %{
                 query
                 | load:
@@ -1670,11 +1682,13 @@ defmodule Ash.Actions.Read.Calculations do
                         initial_data,
                         strict_loads?,
                         reuse_values?,
-                        authorize?
+                        authorize?,
+                        authorize_relationships?
                       )
                     )
               }
-            else
+
+            current_load || authorize? ->
               add_new_relationship_calc(
                 relationship,
                 query,
@@ -1690,27 +1704,9 @@ defmodule Ash.Actions.Read.Calculations do
                 further,
                 authorize_relationships?
               )
-            end
-          else
-            if authorize? do
-              add_new_relationship_calc(
-                relationship,
-                query,
-                domain,
-                calc_name,
-                dep_source,
-                calc_load,
-                calc_path,
-                strict_loads?,
-                relationship_path,
-                initial_data,
-                reuse_values?,
-                further,
-                authorize_relationships?
-              )
-            else
+
+            true ->
               Ash.Query.load(query, [{relationship.name, further}], strict?: strict_loads?)
-            end
           end
         end
 
@@ -2143,6 +2139,35 @@ defmodule Ash.Actions.Read.Calculations do
     left.resource == right.resource and
       left.filter == right.filter and
       left.sort == right.sort
+  end
+
+  # What decides which records a related read returns, beyond its filter, sort and context.
+  @read_options [
+    :action,
+    :arguments,
+    :tenant,
+    :as_of,
+    :distinct,
+    :distinct_sort,
+    :limit,
+    :offset,
+    :page
+  ]
+
+  # Two authorized reads by the same actor return the same records only if they are the same
+  # read: unlike `compatible_relationships?/2`, a limit, offset, action or context counts.
+  defp same_authorized_read?(left, right) do
+    compatible_relationships?(left, right) and
+      Map.take(left, @read_options) == Map.take(right, @read_options) and
+      read_context(left) == read_context(right)
+  end
+
+  # A load's context, less the fields calculations sharing the load have asked it for.
+  defp read_context(%{context: context}) do
+    case Map.delete(context[:private] || %{}, :depended_on_fields) do
+      private when map_size(private) == 0 -> Map.delete(context, :private)
+      private -> Map.put(context, :private, private)
+    end
   end
 
   defp merge_load_through(
