@@ -4,137 +4,433 @@ SPDX-FileCopyrightText: 2019 ash contributors <https://github.com/ash-project/as
 SPDX-License-Identifier: MIT
 -->
 
-<!-- livebook:{"persist_outputs":true} -->
-
 # Encrypt Attributes
 
 ```elixir
-Mix.install([{:ash, "~> 3.0"}, {:ash_cloak, "~> 0.1.0"}, {:cloak, "~> 1.1"}],
-  consolidate_protocols: false
-)
-
-Application.put_env(:my_app, MyApp.Vault,
-  ciphers: [
-    default: {
-      Cloak.Ciphers.AES.GCM,
-      tag: "AES.GCM.V1",
-      key: Base.decode64!("ETpvtowVAL7JmcxfqJ+XVQWzKrt1ynAkC0vT7AxfyNU="),
-      iv_length: 12
-    }
-  ]
-)
-
-defmodule MyApp.Vault do
-  use Cloak.Vault, otp_app: :my_app
-end
-
-MyApp.Vault.start_link()
+Mix.install([{:ash, "~> 3.0"}], consolidate_protocols: false)
 ```
 
 ## Introduction
 
-When dealing with PII(Personally Identifiable Information) or other sensitive data, we often want to encrypt this data, and control access to the decrypted values.
+Personally identifiable information (PII) and other sensitive data must often
+be encrypted in the database.
 
-To do this in `Ash`, we do that with `AshCloak`. See the getting started guide in `AshCloak` for installation instructions.
+Ash has two types for this:
+
+* `Ash.Type.Encrypted` (`:encrypted`) encrypts a value before Ash writes it
+  to the data layer, and decrypts it when Ash reads it.
+* `Ash.Type.HMAC` (`:hmac`) stores a keyed hash of a value, so you can look
+  up records by an encrypted value.
+
+The types use `Ecto.Encrypted` and `Ecto.HMAC`. Read their documentation for
+the key format, key rotation, and the security implications.
+
+## Keys
+
+The types get their keys from a function, so you can load them from your
+configuration or a secret store at runtime. The first encryption key
+encrypts new values. All keys can decrypt values, so you can rotate keys.
+
+Read the keys from your runtime configuration. Do not read them at compile
+time, for example with `Application.compile_env/2`. Keys that are read at
+compile time are stored in your compiled code and in your releases, and you
+must compile again to rotate them.
+
+<!-- livebook:{"force_markdown":true} -->
+
+```elixir
+# config/runtime.exs
+config :my_app, MyApp.Keys,
+  encryption_keys: [
+    %{
+      tag: "v1",
+      cipher: :aes_256_gcm,
+      key: Base.decode64!(System.fetch_env!("ENCRYPTION_KEY_V1"))
+    }
+  ],
+  hmac_key: %{
+    algorithm: :sha256,
+    key: Base.decode64!(System.fetch_env!("HMAC_KEY"))
+  }
+```
+
+```elixir
+defmodule MyApp.Keys do
+  def encryption_keys do
+    Application.fetch_env!(:my_app, __MODULE__)[:encryption_keys]
+  end
+
+  def hmac_key do
+    Application.fetch_env!(:my_app, __MODULE__)[:hmac_key]
+  end
+end
+```
+
+In this guide, random keys take the place of your runtime configuration:
+
+```elixir
+Application.put_env(:my_app, MyApp.Keys,
+  encryption_keys: [
+    %{tag: "v1", cipher: :aes_256_gcm, key: :crypto.strong_rand_bytes(32)}
+  ],
+  hmac_key: %{algorithm: :sha256, key: :crypto.strong_rand_bytes(32)}
+)
+```
 
 ## Encrypting attributes
 
-1. If you have not yet, follow the getting started guide for `AshCloak` and `Cloak`
-2. Add the `AshCloak` extension to your resource
-3. Configure the attributes that should be encrypted
-4. Add any other additional desired configuration (provided by `AshCloak`)
+Use the `:encrypted` type, and set `sensitive? true`, so the decrypted value
+does not show up in logs and error reports.
 
-## Examples
+Encrypting the same value twice gives different results, so the data layer
+cannot compare encrypted values. Set `filterable? false` and
+`sortable? false`, so nobody filters or sorts on encrypted attributes.
 
-<!-- livebook:{"disable_formatting":true} -->
+Expression calculations cannot use the decrypted values of encrypted
+attributes. Data layers that run them in the database, such as
+`AshPostgres`, only see the ciphertext. To calculate with the decrypted value, use a module calculation
+that loads the attribute. See `Ash.Type.Encrypted`.
+
+By default, the values are strings. To encrypt other values, set
+`inner_type`. If the inner type stores strings or binaries, its native value
+is encrypted. Otherwise, the JSON of its embedded value is encrypted.
+
+To look up records by an encrypted value, store the HMAC of the value in a
+separate attribute, and set both attributes in your actions.
 
 ```elixir
-defmodule User do
+defmodule MyApp.User do
   use Ash.Resource,
-    domain: Domain,
-    data_layer: Ash.DataLayer.Ets,
-    extensions: [AshCloak]
-
-  cloak do
-    vault MyApp.Vault
-    attributes [:ssn]
-  end
+    domain: MyApp.Domain,
+    data_layer: Ash.DataLayer.Ets
 
   attributes do
     uuid_primary_key :id
-    attribute :ssn, :string, allow_nil?: false
+
+    attribute :ssn, :encrypted do
+      constraints keys: {MyApp.Keys, :encryption_keys, []}
+      public? true
+      sensitive? true
+      filterable? false
+      sortable? false
+    end
+
+    attribute :ssn_lookup, :hmac do
+      constraints key: {MyApp.Keys, :hmac_key, []}
+      sensitive? true
+    end
+
+    attribute :date_of_birth, :encrypted do
+      constraints keys: {MyApp.Keys, :encryption_keys, []}, inner_type: :date
+      public? true
+      sensitive? true
+      filterable? false
+      sortable? false
+    end
   end
 
   actions do
-    defaults [:read, create: [:ssn], update: [:ssn]]
+    defaults [:read]
+
+    create :create do
+      accept [:date_of_birth]
+      argument :ssn, :string, allow_nil?: false, sensitive?: true
+
+      change set_attribute(:ssn, arg(:ssn))
+      change set_attribute(:ssn_lookup, arg(:ssn))
+    end
+
+    read :by_ssn do
+      argument :ssn, :string, allow_nil?: false, sensitive?: true
+      get? true
+      filter expr(ssn_lookup == ^arg(:ssn))
+    end
   end
 end
 
-defmodule Domain do
-  use Ash.Domain,
-    validate_config_inclusion?: false
+defmodule MyApp.Domain do
+  use Ash.Domain, validate_config_inclusion?: false
 
   resources do
-    resource User do
-      define(:create_user, action: :create, args: [:ssn])
-      define(:update_user, action: :update, args: [:ssn])
-      define(:list_users, action: :read)
+    resource MyApp.User do
+      define :create_user, action: :create, args: [:ssn]
+      define :get_user_by_ssn, action: :by_ssn, args: [:ssn]
     end
   end
 end
 ```
 
-<!-- livebook:{"output":true} -->
-
-```
-{:module, Domain, <<70, 79, 82, 49, 0, 1, 255, ...>>,
- [
-   Ash.Domain.Dsl.Resources.Resource,
-   Ash.Domain.Dsl.Resources.Options,
-   Ash.Domain.Dsl,
-   %{opts: [], entities: [...]},
-   Ash.Domain.Dsl,
-   Ash.Domain.Dsl.Resources.Options,
-   ...
- ]}
-```
-
-## Data is encrypted when modified and is *not displayed* when inspecting.
+The record holds the decrypted values. The data layer holds only the
+ciphertext and the HMAC.
 
 ```elixir
-user = Domain.create_user!("111-11-1111")
-```
-
-<!-- livebook:{"output":true} -->
-
-```
-#User<
-  __meta__: #Ecto.Schema.Metadata<:loaded>,
-  id: "bc5284fe-294a-485e-8585-06130a4bca4e",
-  aggregates: %{},
-  calculations: %{},
-  ...
->
+user = MyApp.Domain.create_user!("111-11-1111", %{date_of_birth: ~D[1990-05-17]})
+{user.ssn, user.date_of_birth}
 ```
 
 ```elixir
-# AshCloak turned ssn into a calculation
-user.ssn
+MyApp.Domain.get_user_by_ssn!("111-11-1111").id == user.id
 ```
 
-<!-- livebook:{"output":true} -->
+To make lookups ignore differences such as dashes and spaces, use an inner
+type that normalizes the value. See `Ash.Type.HMAC`.
 
-```
-#Ash.NotLoaded<:calculation, field: :ssn>
+## Decrypting on demand
+
+To decrypt values only when you need them, set `decrypt?: false`. When Ash
+reads the attribute, it holds an `Ash.Encrypted` struct, and
+`Ash.Encrypted.decrypt/1` decrypts it.
+
+```elixir
+defmodule MyApp.Note do
+  use Ash.Resource,
+    domain: MyApp.NoteDomain,
+    data_layer: Ash.DataLayer.Ets
+
+  attributes do
+    uuid_primary_key :id
+
+    attribute :body, :encrypted do
+      constraints keys: {MyApp.Keys, :encryption_keys, []}, decrypt?: false
+      sensitive? true
+      filterable? false
+      sortable? false
+    end
+  end
+
+  actions do
+    defaults [:read, create: [:body]]
+  end
+end
+
+defmodule MyApp.NoteDomain do
+  use Ash.Domain, validate_config_inclusion?: false
+
+  resources do
+    resource MyApp.Note
+  end
+end
 ```
 
 ```elixir
-# Load the value to decrypt it on-demand
-Ash.load!(user, :ssn).ssn
+MyApp.Note
+|> Ash.Changeset.for_create(:create, %{body: "secret"})
+|> Ash.create!()
+
+[note] = Ash.read!(MyApp.Note)
+
+note.body
+# => #Ash.Encrypted<...>
+
+Ash.Encrypted.decrypt(note.body)
+# => {:ok, "secret"}
 ```
 
-<!-- livebook:{"output":true} -->
+Do not make these attributes public. The struct holds the ciphertext, and an
+API could expose it.
 
+## Versioning with AshPaperTrail
+
+`AshPaperTrail` stores the values of encrypted attributes in the `changes` of
+each version, as Base64 encoded ciphertext. The shape of `changes` depends on
+the `change_tracking_mode`.
+
+`AshPaperTrail` encrypts each value again when it records a version. So the
+ciphertexts in versions differ from each other and from the ciphertext in the
+record, even when the value is the same. Do not compare ciphertexts. To read
+a value, use `Ash.Type.cast_from_embedded/3` with the type and constraints of
+the attribute. To write it again with the current key, use
+`Ash.Type.dump_to_embedded/3`.
+
+To keep encrypted values out of versions, set `sensitive? true` on the
+attributes, and set `sensitive_attributes` to `:redact` or `:ignore` in
+`AshPaperTrail`.
+
+## Rotating keys
+
+`Ash.Type.Encrypted` encrypts new values with the first key, and can decrypt
+values with all keys. To rotate a key, add the new key, write every value
+again, and remove the old key.
+
+### 1. Add the new key
+
+Add the new key at the start of the list, so it encrypts new values. Keep
+the old key, so Ash can still decrypt the old values:
+
+<!-- livebook:{"force_markdown":true} -->
+
+```elixir
+# config/runtime.exs
+config :my_app, MyApp.Keys,
+  encryption_keys: [
+    %{
+      tag: "v2",
+      cipher: :aes_256_gcm,
+      key: Base.decode64!(System.fetch_env!("ENCRYPTION_KEY_V2"))
+    },
+    %{
+      tag: "v1",
+      cipher: :aes_256_gcm,
+      key: Base.decode64!(System.fetch_env!("ENCRYPTION_KEY_V1"))
+    }
+  ]
 ```
-"111-11-1111"
+
+Deploy. Ash now encrypts new values with the new key.
+
+### 2. Write every value again
+
+Write every value again. Ash decrypts each value with the old key, and
+encrypts it with the new key. Add an action for it, which keeps `updated_at`:
+
+<!-- livebook:{"force_markdown":true} -->
+
+```elixir
+update :rewrite_ssn do
+  require_atomic? false
+  accept [:ssn]
+  change atomic_update(:updated_at, expr(updated_at))
+end
 ```
+
+Then run it for every record, for example in a script:
+
+<!-- livebook:{"force_markdown":true} -->
+
+```elixir
+MyApp.User
+|> Ash.Query.select([:ssn])
+|> Ash.stream!(authorize?: false)
+|> Enum.each(fn user ->
+  user
+  |> Ash.Changeset.new()
+  |> Ash.Changeset.set_context(%{ash_paper_trail_disabled?: true})
+  |> Ash.Changeset.atomic_update(:ssn, user.ssn)
+  |> Ash.update!(action: :rewrite_ssn, authorize?: false)
+end)
+```
+
+The script does not consider writes that other processes make to the
+database while it runs. Handling them is up to you.
+
+If you use `AshPaperTrail`, the `ash_paper_trail_disabled?` context keeps the
+script from creating a version for each record.
+
+The action still runs the global changes, validations and notifiers of the
+resource. If that does not fit, write your own script.
+
+### 3. Write other copies again
+
+Other places can hold copies of encrypted values, for example the versions
+that `AshPaperTrail` records. Write them again too, before you remove the old
+key. Otherwise you cannot read them anymore, and a leaked old key still
+decrypts them. See [Versioning with AshPaperTrail](#versioning-with-ashpapertrail).
+
+### 4. Remove the old key
+
+When all values use the new key, remove the old key, and deploy again.
+
+`Ash.Type.HMAC` uses only one key. If you change it, the stored hashes do
+not match new hashes, and lookups fail. Calculate every hash again from the
+decrypted values.
+
+## Migrating from AshCloak
+
+`Ash.Type.Encrypted` stores values in a different format than `AshCloak`.
+To migrate, let Ash read the old format with the `read_compatibility`
+constraint, run a rotation, and remove the constraint again.
+
+`Ash.Type.Encrypted` also decrypts values at different times:
+
+* `AshCloak` decrypts a value only when you load its calculation, unless the
+  attribute is in `decrypt_by_default`. Ash decrypts an `:encrypted`
+  attribute each time it reads it. To decrypt values only when you need
+  them, set `decrypt?: false`, or set `select_by_default? false` on the
+  attribute.
+* `AshCloak` calls `on_decrypt` each time it decrypts a value, for example
+  to write an audit log. `Ash.Type.Encrypted` has no such hook. With
+  `decrypt?: false`, call your own code where you call
+  `Ash.Encrypted.decrypt/1`.
+
+### 1. Read the old format
+
+Copy this module into your application, and check that it fits your
+configuration. It reads values that `AshCloak` encrypted. It uses the vault
+of `AshCloak`, so keep `Cloak` as a dependency until the migration is
+complete. It also uses `Plug.Crypto`, which Phoenix applications already
+include.
+
+<!-- livebook:{"force_markdown":true} -->
+
+```elixir
+defmodule MyApp.AshCloakCompatibility do
+  @behaviour Ash.Type.Encrypted.ReadCompatibility
+
+  @impl true
+  def decrypt(stored, opts, constraints) do
+    vault = Keyword.fetch!(opts, :vault)
+
+    with {:ok, ciphertext} <- decode64(stored, Keyword.get(opts, :base64?, true)),
+         {:ok, plaintext} <- vault.decrypt(ciphertext),
+         {:ok, term} <- binary_to_term(plaintext) do
+      load(term, constraints)
+    else
+      _ -> :error
+    end
+  end
+
+  defp decode64(stored, true), do: Base.decode64(stored)
+  defp decode64(stored, false), do: {:ok, stored}
+
+  defp binary_to_term(binary) do
+    {:ok, Plug.Crypto.non_executable_binary_to_term(binary, [:safe])}
+  rescue
+    ArgumentError -> :error
+  end
+
+  defp load({:__ash_cloak__, dumped}, constraints) do
+    Ash.Type.cast_from_embedded(
+      constraints[:inner_type],
+      dumped,
+      constraints[:inner_constraints]
+    )
+  end
+
+  defp load(value, _constraints), do: {:ok, value}
+end
+```
+
+Replace the `AshCloak` attribute with an `:encrypted` attribute. Use the
+column of `AshCloak` as `source`, set `inner_type` to the type of the old
+attribute, and set `read_compatibility` to the module. In embedded
+resources, `AshCloak` does not Base64 encode values, so also give the module
+`base64?: false` there.
+
+<!-- livebook:{"force_markdown":true} -->
+
+```elixir
+attribute :ssn, :encrypted do
+  source :encrypted_ssn
+  constraints keys: {MyApp.Keys, :encryption_keys, []},
+              read_compatibility: {MyApp.AshCloakCompatibility, vault: MyApp.Vault}
+  sensitive? true
+  filterable? false
+  sortable? false
+end
+```
+
+Do not use a tag of a `Cloak` cipher as the tag of a key. Values of `Cloak`
+start with the tag of their cipher, like values of `Ash.Type.Encrypted`. With
+the same tag, Ash cannot tell them apart.
+
+Deploy. Ash now reads old and new values, and writes only new values.
+
+### 2. Run a rotation
+
+Run a rotation, as described in [Rotating keys](#rotating-keys). It writes
+every value again in the format of `Ash.Type.Encrypted`.
+
+### 3. Remove the compatibility
+
+When all values are in the new format, remove `read_compatibility`, the
+module, and `Cloak`, and deploy again.
