@@ -305,6 +305,7 @@ defmodule Ash.MixProject do
           Ash.UUID,
           Ash.UUIDv7,
           Ash.Encrypted,
+          Ash.HMAC,
           Ash.NotLoaded,
           Ash.ForbiddenField,
           Ash.Changeset.ManagedRelationshipHelpers,
