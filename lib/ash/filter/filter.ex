@@ -467,11 +467,9 @@ defmodule Ash.Filter do
       |> resolve_get_path_types()
       |> list_refs(false, false, true)
       |> Enum.filter(fn
-        %{
-          attribute: %Ash.Resource.Attribute{type: type, constraints: constraints},
-          nil_check?: false
-        } ->
-          Ash.Type.storage_stability(type, constraints) != :stable
+        %{attribute: %struct{type: type, constraints: constraints}, nil_check?: false}
+        when struct in [Ash.Resource.Attribute, Ash.Query.Aggregate] and not is_nil(type) ->
+          Ash.Type.storage_stability(type, constraints || []) != :stable
 
         _ ->
           false
