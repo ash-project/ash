@@ -1857,7 +1857,7 @@ defmodule Ash.Actions.Read do
 
   # Every step from the sort as given to the hydrated sort keeps one entry per
   # entry, so a refused entry is checked again as given on its own. If the two
-  # don't line up, every entry as given is checked again instead.
+  # don't line up, there's no entry as given to check, so the refusal stands.
   defp validate_hydrated_sort_key(query, as_given, key, actor, tracer) do
     hydrated = List.wrap(Map.get(query, key))
     given = List.wrap(Map.get(as_given, key))
@@ -1869,8 +1869,8 @@ defmodule Ash.Actions.Read do
 
     Enum.reduce_while(pairs, :ok, fn {entry, given_entry}, :ok ->
       case {validate_hydrated_sort_entry(query, entry), given_entry} do
-        {{:error, %Ash.Error.Query.UnsortableField{}}, :unaligned} ->
-          {:halt, validate_sort_entries(as_given, given, actor, tracer)}
+        {{:error, %Ash.Error.Query.UnsortableField{}} = error, :unaligned} ->
+          {:halt, error}
 
         {{:error, %Ash.Error.Query.UnsortableField{}}, given_entry} ->
           case validate_sort_entries(as_given, [given_entry], actor, tracer) do
