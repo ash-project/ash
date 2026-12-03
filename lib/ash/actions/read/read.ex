@@ -5304,26 +5304,18 @@ defmodule Ash.Actions.Read do
              source_context
            ),
          {:ok, join_filters} <-
-           Enum.reduce_while(aggregate.join_filters, {:ok, %{}}, fn {path, join_filter},
-                                                                    {:ok, join_filters} ->
-             related = Ash.Resource.Info.related(aggregate.resource, path)
-
-             case authorize_expression_aggregates(
-                    expand.(join_filter, related, tenant),
-                    related,
-                    authorize?,
-                    path_filters,
-                    actor,
-                    tenant,
-                    tracer,
-                    domain,
-                    related_parent_stack(aggregate, resource, parent_stack),
-                    source_context
-                  ) do
-               {:ok, join_filter} -> {:cont, {:ok, Map.put(join_filters, path, join_filter)}}
-               {:error, error} -> {:halt, {:error, error}}
-             end
-           end),
+           authorize_join_filters(
+             aggregate,
+             expand,
+             path_filters,
+             actor,
+             authorize?,
+             tenant,
+             tracer,
+             domain,
+             related_parent_stack(aggregate, resource, parent_stack),
+             source_context
+           ),
          {:ok, join_filters} <-
            add_join_filters(
              join_filters,
@@ -5340,6 +5332,42 @@ defmodule Ash.Actions.Read do
            join_filters: join_filters
        }}
     end
+  end
+
+  # Authorizes the aggregates in an aggregate's join filters. A join filter is a filter on the
+  # resource at its path from the aggregate's resource.
+  defp authorize_join_filters(
+         aggregate,
+         expand,
+         path_filters,
+         actor,
+         authorize?,
+         tenant,
+         tracer,
+         domain,
+         parent_stack,
+         source_context
+       ) do
+    Enum.reduce_while(aggregate.join_filters, {:ok, %{}}, fn {path, join_filter},
+                                                             {:ok, join_filters} ->
+      related = Ash.Resource.Info.related(aggregate.resource, path)
+
+      case authorize_expression_aggregates(
+             expand.(join_filter, related, tenant),
+             related,
+             authorize?,
+             path_filters,
+             actor,
+             tenant,
+             tracer,
+             domain,
+             parent_stack,
+             source_context
+           ) do
+        {:ok, join_filter} -> {:cont, {:ok, Map.put(join_filters, path, join_filter)}}
+        {:error, error} -> {:halt, {:error, error}}
+      end
+    end)
   end
 
   # The read policy of the rows an aggregate reads, as a filter on them. An aggregate over the
