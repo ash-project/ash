@@ -4683,7 +4683,7 @@ defmodule Ash.Query do
   end
 
   defp combination_queries(query) do
-    base_query = Ash.Query.new(query.resource)
+    base_query = Ash.Query.new(query.resource, domain: query.domain)
 
     Enum.reduce_while(
       query.combination_of,

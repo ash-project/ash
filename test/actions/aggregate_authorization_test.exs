@@ -6,6 +6,7 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
   @moduledoc false
   use ExUnit.Case, async: true
 
+  require Ash.Expr
   require Ash.Query
 
   alias __MODULE__.{Doc, Group, Memo, Mixed, Note, Org, Owned, Secret}
@@ -769,6 +770,21 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
 
       assert [%{title: "doc"}] = Ash.read!(query, actor: owner)
       assert [%{title: "a doc without notes"}] = Ash.read!(query, actor: other)
+    end
+  end
+
+  describe "an aggregate used in a combination" do
+    test "sorts the combination when nothing is authorized", %{org: org} do
+      query =
+        Ash.Query.combination_of(Doc, [
+          Ash.Query.Combination.base(
+            filter: Ash.Expr.expr(org_id == ^org.id),
+            sort: [notes_count: :desc, title: :asc],
+            limit: 1
+          )
+        ])
+
+      assert [%{title: "doc"}] = Ash.read!(query, authorize?: false)
     end
   end
 
