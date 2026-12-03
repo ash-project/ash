@@ -36,16 +36,10 @@ defmodule Ash.Type.Registry do
     union: Ash.Type.Union,
     module: Ash.Type.Module,
     vector: Ash.Type.Vector,
-    range: Ash.Type.Range
+    range: Ash.Type.Range,
+    encrypted: Ash.Type.Encrypted,
+    hmac: Ash.Type.HMAC
   ]
-
-  if Code.ensure_loaded?(Ecto.Encrypted) do
-    @builtin_short_names @builtin_short_names ++ [encrypted: Ash.Type.Encrypted]
-  end
-
-  if Code.ensure_loaded?(Ecto.HMAC) do
-    @builtin_short_names @builtin_short_names ++ [hmac: Ash.Type.HMAC]
-  end
 
   @builtin_types Keyword.values(@builtin_short_names)
 
