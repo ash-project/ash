@@ -27,18 +27,15 @@ defmodule Ash.Actions.Helpers.Bulk do
           | {:ok_hooks_done, Ash.Resource.Record.t(), Ash.Changeset.t()}
           | {:error_hooks_done, term(), Ash.Changeset.t()}
 
-  # Adds the read policies of the related records a bulk query's filter looks at.
-  # A read of the query does this for relationship references from
+  # Adds the read policies of the related records a bulk query's filter, sort and
+  # combinations look at. A read of the query does this for relationship references from
   # `Ash.Query.filter_input/2` and for aggregates, so an atomic update or destroy
   # must too, or which rows it changes tells the actor about related records
   # they cannot read. `pre_authorization_query` is the query before its own
   # read policy was added.
   def authorize_related(query, pre_authorization_query, opts) do
     if opts[:authorize?] && opts[:authorize_query?] do
-      case Ash.Actions.Read.authorize_related(query, pre_authorization_query, [], opts) do
-        {:ok, query, _data_layer_calculations, _relationship_path_filters} -> {:ok, query}
-        {:error, error} -> {:error, error}
-      end
+      Ash.Actions.Read.authorize_related_for_bulk(query, pre_authorization_query, opts)
     else
       {:ok, query}
     end

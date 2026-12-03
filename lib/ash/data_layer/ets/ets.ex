@@ -1011,9 +1011,12 @@ defmodule Ash.DataLayer.Ets do
             uniq?: uniq?,
             include_nil?: include_nil?,
             default_value: default_value,
-            context: context
+            context: context,
+            authorize?: authorize?
           },
           {:ok, acc} ->
+            context = aggregate_context(context, query)
+
             results
             |> filter_matches(
               Map.get(query || %{}, :filter),
@@ -1025,7 +1028,15 @@ defmodule Ash.DataLayer.Ets do
               {:ok, matches} ->
                 field = field || Enum.at(Ash.Resource.Info.primary_key(resource), 0)
 
-                case load_aggregate_field(matches, field, resource, domain, context, as_of) do
+                case load_aggregate_field(
+                       matches,
+                       field,
+                       resource,
+                       domain,
+                       context,
+                       as_of,
+                       authorize?
+                     ) do
                   {:ok, matches} ->
                     value =
                       aggregate_value(matches, kind, field, uniq?, include_nil?, default_value)
@@ -1053,22 +1064,66 @@ defmodule Ash.DataLayer.Ets do
     end
   end
 
+  # An aggregate's context has the tenant of the read. An aggregate that was given a tenant has it
+  # on its query, and is read in that tenant: its relationship path, its field, and what its
+  # filter and sort refer to.
+  defp aggregate_context(context, %{tenant: tenant}) when not is_nil(tenant) do
+    Map.put(context, :tenant, tenant)
+  end
+
+  defp aggregate_context(context, _query), do: context
+
   # Records come straight from the table, so calculation and aggregate fields
   # have to be loaded before their values can be aggregated. They carry no `as_of`
   # of their own, so the load is given the one the query was read at.
-  defp load_aggregate_field(records, field, resource, domain, context, as_of) do
+  defp load_aggregate_field(records, field, resource, domain, context, as_of, authorize?) do
     if is_atom(field) and not is_nil(Ash.Resource.Info.attribute(resource, field)) do
       {:ok, records}
     else
+      # The field is loaded as an internal read. A field that is loaded as the actor is
+      # authorized, with the field as it is: an aggregate is not given the field policy of its
+      # field. Any other field was authorized before it got here and is loaded without
+      # authorization, which a domain that always authorizes refuses unless the read is internal.
       Ash.load(records, field,
         domain: domain,
         tenant: context[:tenant],
         actor: context[:actor],
         as_of: as_of,
-        authorize?: false
+        authorize?: load_field_as_actor?(field, resource, context, authorize?),
+        context: %{private: %{internal?: true}}
       )
     end
   end
+
+  # Loads the field of an aggregate over a relationship when it is one that is loaded as the
+  # actor. Any other field was loaded with the related records.
+  defp load_field_as_actor(records, field, resource, domain, context, authorize?) do
+    if load_field_as_actor?(field, resource, context, authorize?) do
+      load_aggregate_field(records, field, resource, domain, context, nil, authorize?)
+    else
+      {:ok, records}
+    end
+  end
+
+  # An aggregate or an expression calculation that is an aggregate's field is authorized before
+  # it gets here, so it is loaded as it is. A calculation with no expression loads what it needs
+  # itself, so it is loaded as the actor when its aggregate is authorized.
+  defp load_field_as_actor?(field, resource, context, authorize?) do
+    !!(authorize? && context[:authorize?]) && module_calculation?(field, resource)
+  end
+
+  defp module_calculation?(%Ash.Query.Calculation{module: module}, _resource) do
+    !Ash.Resource.Calculation.has_expression?(module)
+  end
+
+  defp module_calculation?(name, resource) when is_atom(name) and not is_nil(name) do
+    case Ash.Resource.Info.calculation(resource, name) do
+      %{calculation: {module, _opts}} -> !Ash.Resource.Calculation.has_expression?(module)
+      _ -> false
+    end
+  end
+
+  defp module_calculation?(_field, _resource), do: false
 
   @doc false
   @impl true
@@ -1610,10 +1665,22 @@ defmodule Ash.DataLayer.Ets do
             context: context,
             default_value: default_value,
             join_filters: join_filters,
-            related?: related?
+            related?: related?,
+            authorize?: authorize?
           } = _aggregate,
           {:ok, record} ->
             if related? do
+              context = aggregate_context(context, query)
+
+              # A field that is loaded as the actor is loaded once the related records have been
+              # read. Any other field is loaded with them.
+              field_load =
+                if load_field_as_actor?(field, query.resource, context, authorize?) do
+                  []
+                else
+                  relationship_path_to_load(relationship_path, field)
+                end
+
               with {:ok, loaded_record} <-
                      Ash.load(
                        record,
@@ -1626,7 +1693,7 @@ defmodule Ash.DataLayer.Ets do
                            })
                          )
                        )
-                       |> Ash.Query.load(relationship_path_to_load(relationship_path, field))
+                       |> Ash.Query.load(field_load)
                        |> Ash.Query.set_context(%{private: %{internal?: true}}),
                        domain: domain,
                        tenant: context[:tenant],
@@ -1655,6 +1722,15 @@ defmodule Ash.DataLayer.Ets do
                        domain: domain,
                        tenant: context[:tenant],
                        rekey?: false
+                     ),
+                   {:ok, sorted} <-
+                     load_field_as_actor(
+                       sorted,
+                       field,
+                       query.resource,
+                       domain,
+                       context,
+                       authorize?
                      ) do
                 field = field || Enum.at(Ash.Resource.Info.primary_key(query.resource), 0)
 

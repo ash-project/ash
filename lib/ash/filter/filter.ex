@@ -969,7 +969,6 @@ defmodule Ash.Filter do
         _ref ->
           false
       end)
-      |> expand_aggregates()
 
     if return_refs? do
       refs
@@ -977,17 +976,6 @@ defmodule Ash.Filter do
       Enum.map(refs, & &1.attribute)
     end
     |> Enum.uniq()
-  end
-
-  defp expand_aggregates(aggregates) do
-    aggregates
-    |> Enum.flat_map(fn
-      %{field: %Ash.Query.Aggregate{} = inner_aggregate} = aggregate ->
-        [aggregate, inner_aggregate | expand_aggregates(aggregate)]
-
-      other ->
-        [other]
-    end)
   end
 
   def put_at_path(value, []), do: value
@@ -1228,18 +1216,20 @@ defmodule Ash.Filter do
          base_related_query \\ nil,
          _aggregate? \\ false
        ) do
-    case relationship_query(
-           last_relationship,
-           domain,
-           actor,
-           tenant,
-           base_related_query,
-           %{shared: shared}
-         ) do
-      %{errors: []} = related_query ->
-        if filters[{last_relationship.source, last_relationship.name, related_query.action.name}] do
-          {:cont, {:ok, filters}}
-        else
+    key = relationship_filter_key(last_relationship, base_related_query)
+
+    if filters[key] do
+      {:cont, {:ok, filters}}
+    else
+      case relationship_query(
+             last_relationship,
+             domain,
+             actor,
+             tenant,
+             base_related_query,
+             %{shared: shared}
+           ) do
+        %{errors: []} = related_query ->
           related_query
           |> Ash.Query.set_context(%{
             accessing_from: %{
@@ -1266,31 +1256,56 @@ defmodule Ash.Filter do
                   authorized_related_query.filter
                 end
 
-              {:cont,
-               {:ok,
-                Map.put(
-                  filters,
-                  {last_relationship.source, last_relationship.name, related_query.action.name},
-                  related_filter
-                )}}
+              {:cont, {:ok, Map.put(filters, key, related_filter)}}
 
             {:ok, false, _error} ->
               {:cont,
                {:ok,
-                Map.put(
-                  filters,
-                  {last_relationship.source, last_relationship.name, related_query.action.name},
-                  %Ash.Filter{expression: false, resource: related_query.resource}
-                )}}
+                Map.put(filters, key, %Ash.Filter{
+                  expression: false,
+                  resource: related_query.resource
+                })}}
 
             {:error, error} ->
               {:halt, {:error, error}}
           end
-        end
 
-      %{errors: errors} ->
-        {:halt, {:error, errors}}
+        %{errors: errors} ->
+          {:halt, {:error, errors}}
+      end
     end
+  end
+
+  @doc false
+  # The key of a relationship's authorization filter in the result of `relationship_filters/7`.
+  #
+  # The filter is the read policy of the action the related records are read with. An aggregate
+  # reads the last relationship of its path with the action of its query, so that query is given
+  # for it. Any other relationship is read with its `read_action`, or the primary read.
+  def relationship_filter_key(relationship, aggregate_query \\ nil) do
+    {relationship.source, relationship.name,
+     relationship_read_action(relationship, aggregate_query)}
+  end
+
+  defp relationship_read_action(relationship, aggregate_query) do
+    (aggregate_query && aggregate_query.action && aggregate_query.action.name) ||
+      relationship_default_read_action(relationship)
+  end
+
+  defp relationship_default_read_action(relationship) do
+    relationship.read_action ||
+      Ash.Resource.Info.primary_action!(relationship.destination, :read).name
+  end
+
+  @doc false
+  # The key of an unrelated aggregate's authorization filter in the result of
+  # `relationship_filters/7`.
+  #
+  # The filter is the read policy of the action of the aggregate's query, on the resource of that
+  # query. That is the resource the aggregate reads: `aggregate.resource` is the resource of the
+  # query that uses the aggregate when it was found in an expression.
+  def unrelated_aggregate_filter_key(aggregate_query) do
+    {aggregate_query.resource, aggregate_query.action.name}
   end
 
   defp add_aggregate_path_authorization(
@@ -1339,45 +1354,39 @@ defmodule Ash.Filter do
             query.context[:shared],
             actor,
             tenant,
-            refs,
-            Ash.Query.for_read(
-              last_relationship.destination,
-              Ash.Resource.Info.primary_action(last_relationship.destination, :read).name,
-              %{},
-              actor: actor,
-              tenant: tenant,
-              authorize?: authorize?,
-              context: shared
-            ),
-            true
+            refs
           )
         end)
       else
         # The result is shared by every unrelated aggregate over this resource and action, so it
         # can only hold the authorization filter, not this aggregate's own filter.
-        case Ash.can(Map.put(aggregate_query, :filter, nil), actor,
-               run_queries?: false,
-               pre_flight?: false,
-               alter_source?: true,
-               no_check?: true,
-               return_forbidden_error?: true,
-               maybe_is: false
-             ) do
-          {:ok, true, authorized_query} ->
-            if is_nil(authorized_query.filter) do
-              {:ok, filters}
-            else
-              filter_key = {aggregate.resource, aggregate.query.action.name}
-              {:ok, Map.put(filters, filter_key, authorized_query.filter)}
-            end
+        resource = aggregate_query.resource
+        filter_key = unrelated_aggregate_filter_key(aggregate_query)
 
-          {:ok, false, _error} ->
-            filter_key = {aggregate.resource, aggregate.query.action.name}
-            false_filter = %Ash.Filter{expression: false, resource: aggregate.resource}
-            {:ok, Map.put(filters, filter_key, false_filter)}
+        if filters[filter_key] do
+          {:ok, filters}
+        else
+          case Ash.can(Map.put(aggregate_query, :filter, nil), actor,
+                 run_queries?: false,
+                 pre_flight?: false,
+                 alter_source?: true,
+                 no_check?: true,
+                 return_forbidden_error?: true,
+                 maybe_is: false
+               ) do
+            {:ok, true, authorized_query} ->
+              filter =
+                authorized_query.filter || %Ash.Filter{expression: true, resource: resource}
 
-          {:error, error} ->
-            {:error, error}
+              {:ok, Map.put(filters, filter_key, filter)}
+
+            {:ok, false, _error} ->
+              false_filter = %Ash.Filter{expression: false, resource: resource}
+              {:ok, Map.put(filters, filter_key, false_filter)}
+
+            {:error, error} ->
+              {:error, error}
+          end
         end
       end
       |> case do
@@ -1408,7 +1417,7 @@ defmodule Ash.Filter do
                 )
 
               {:error, error} ->
-                {:error, error}
+                {:halt, {:error, error}}
             end
           else
             case relationship_filters(
@@ -1429,9 +1438,13 @@ defmodule Ash.Filter do
           end
 
         {:error, error} ->
-          {:error, error}
+          {:halt, {:error, error}}
       end
     end)
+  end
+
+  defp add_aggregate_path_authorization({:error, error}, _, _, _, _, _, _, _, _) do
+    {:error, error}
   end
 
   defp add_unrelated_exists_authorization(
@@ -1599,10 +1612,11 @@ defmodule Ash.Filter do
          tenant
        ) do
     last_relationship = last_relationship(resource, path)
+    key = relationship_filter_key(last_relationship)
 
     case relationship_query(last_relationship, domain, actor, tenant, nil) do
       %{errors: []} = related_query ->
-        if filters[{last_relationship.source, last_relationship.name, related_query.action.name}] do
+        if filters[key] do
           {:ok, filters}
         else
           case Ash.can(related_query, actor,
@@ -1621,20 +1635,14 @@ defmodule Ash.Filter do
                   authorized_related_query.filter
                 end
 
-              {:ok,
-               Map.put(
-                 filters,
-                 {last_relationship.source, last_relationship.name, related_query.action.name},
-                 related_filter
-               )}
+              {:ok, Map.put(filters, key, related_filter)}
 
             {:ok, false, _error} ->
               {:ok,
-               Map.put(
-                 filters,
-                 {last_relationship.source, last_relationship.name, related_query.action.name},
-                 %Ash.Filter{expression: false, resource: related_query.resource}
-               )}
+               Map.put(filters, key, %Ash.Filter{
+                 expression: false,
+                 resource: related_query.resource
+               })}
 
             {:error, error} ->
               {:error, error}
@@ -1650,9 +1658,7 @@ defmodule Ash.Filter do
     base_query = base || Ash.Query.new(relationship.destination)
     domain = relationship.domain || domain
 
-    action =
-      relationship.read_action || (base_query.action && base_query.action.name) ||
-        Ash.Resource.Info.primary_action!(relationship.destination, :read).name
+    action = relationship_read_action(relationship, base)
 
     query =
       relationship.destination
@@ -1676,12 +1682,20 @@ defmodule Ash.Filter do
     end
   end
 
-  # The base query's arguments are for its own action, so they only apply when that action is read
+  # The base query's arguments and the relationship's are each for their own action, so they
+  # only apply when that action is the one that is read
   defp relationship_query_arguments(relationship, base_query, action) do
+    relationship_arguments =
+      if relationship_default_read_action(relationship) == action do
+        relationship_read_action_arguments(relationship)
+      else
+        %{}
+      end
+
     if base_query.action && base_query.action.name == action do
-      Map.merge(base_query.arguments || %{}, relationship_read_action_arguments(relationship))
+      Map.merge(base_query.arguments || %{}, relationship_arguments)
     else
-      relationship_read_action_arguments(relationship)
+      relationship_arguments
     end
   end
 
@@ -2112,6 +2126,33 @@ defmodule Ash.Filter do
         else
           {ref, cache}
         end
+
+      list when is_list(list) ->
+        Enum.map_reduce(
+          list,
+          cache,
+          &do_update_aggregates(&1, resource, mapper, nested_path, parent_paths, &2)
+        )
+
+      map when is_map(map) and not is_struct(map) ->
+        {keys, values} = Enum.unzip(map)
+
+        {keys, cache} =
+          do_update_aggregates(keys, resource, mapper, nested_path, parent_paths, cache)
+
+        {values, cache} =
+          do_update_aggregates(values, resource, mapper, nested_path, parent_paths, cache)
+
+        {Map.new(Enum.zip(keys, values)), cache}
+
+      %Ash.CustomExpression{expression: expression, simple_expression: simple} = custom ->
+        {expression, cache} =
+          do_update_aggregates(expression, resource, mapper, nested_path, parent_paths, cache)
+
+        {simple, cache} =
+          do_update_aggregates(simple, resource, mapper, nested_path, parent_paths, cache)
+
+        {%{custom | expression: expression, simple_expression: simple}, cache}
 
       other ->
         {other, cache}

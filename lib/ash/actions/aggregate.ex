@@ -238,6 +238,8 @@ defmodule Ash.Actions.Aggregate do
 
   defp referenced_field_name(_), do: nil
 
+  # A check that is decided against the records never runs here, where no records are read, so
+  # a read policy that needs one forbids the aggregate, as it does an aggregate loaded on a read.
   defp authorize_query(query, opts, agg_authorize?) do
     if agg_authorize? && Ash.Actions.Helpers.authorizers?(query) do
       case Ash.can(query, opts[:actor],
@@ -245,7 +247,8 @@ defmodule Ash.Actions.Aggregate do
              pre_flight?: false,
              maybe_is: false,
              run_queries?: false,
-             alter_source?: true
+             alter_source?: true,
+             no_check?: true
            ) do
         {:ok, true} ->
           {:ok, query}
@@ -318,7 +321,13 @@ defmodule Ash.Actions.Aggregate do
                   source_context: query.context
                 )
 
-              {:cont, {:ok, [aggregate | aggregates]}}
+              with :ok <- Ash.Actions.Read.require_requested_aggregate_tenants(aggregate, query),
+                   {:ok, aggregate} <-
+                     Ash.Actions.Read.authorize_requested_aggregate(aggregate, query, opts) do
+                {:cont, {:ok, [aggregate | aggregates]}}
+              else
+                {:error, error} -> {:halt, {:error, error}}
+              end
 
             true ->
               {:halt,
