@@ -40,6 +40,11 @@ defmodule Ash.Type.EncryptedTest do
 
     actions do
       defaults [:read, create: [:ssn, :note, :born_on, :ssns]]
+
+      update :require_note do
+        require_atomic? false
+        validate attribute_equals(:note, "hello")
+      end
     end
 
     attributes do
@@ -403,6 +408,27 @@ defmodule Ash.Type.EncryptedTest do
   test "rejects functions on values that are not decrypted" do
     assert_raise Ash.Error.Unknown, ~r/`string_length` cannot be applied to `note`/, fn ->
       Person |> Ash.Query.load(:note_length) |> Ash.read!()
+    end
+  end
+
+  test "cannot compare values that are not decrypted" do
+    encrypted = %Ash.Encrypted{ciphertext: "x", constraints: []}
+
+    assert_raise ArgumentError, ~r/Cannot compare a value that is not decrypted/, fn ->
+      Comp.equal?(encrypted, "x")
+    end
+
+    assert_raise ArgumentError, ~r/Cannot compare a value that is not decrypted/, fn ->
+      Comp.equal?("x", encrypted)
+    end
+  end
+
+  test "validations fail instead of comparing values that are not decrypted" do
+    person =
+      Person |> Ash.Changeset.for_create(:create, %{note: "hello"}) |> Ash.create!()
+
+    assert_raise Ash.Error.Unknown, ~r/Cannot compare a value that is not decrypted/, fn ->
+      person |> Ash.Changeset.for_update(:require_note, %{}) |> Ash.update!()
     end
   end
 
