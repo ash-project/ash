@@ -3694,6 +3694,10 @@ defmodule Ash.Actions.Read do
         resource,
         opts
       ) do
+    # The aggregate is read in its tenant, which is its own when it was given one. So is what is
+    # inside of it: its field, and the aggregates and calculations in its filter and sort.
+    inner_tenant = agg.query.tenant || tenant
+
     query =
       if is_nil(agg.query.__validated_for_action__) && agg.relationship_path != [] do
         read_action =
@@ -3712,7 +3716,7 @@ defmodule Ash.Actions.Read do
         |> Ash.Query.for_read(read_action, agg.read_action_arguments || %{},
           domain: domain,
           actor: actor,
-          tenant: tenant,
+          tenant: inner_tenant,
           authorize?: agg.authorize? && authorize?
         )
       else
@@ -3760,10 +3764,6 @@ defmodule Ash.Actions.Read do
       else
         agg.field
       end
-
-    # What is inside of the aggregate is read in the aggregate's tenant, which is its own when
-    # it was given one: its field, and the aggregates and calculations in its filter and sort.
-    inner_tenant = agg.query.tenant || tenant
 
     field =
       case field do
@@ -5077,9 +5077,13 @@ defmodule Ash.Actions.Read do
         source_context: source_context
       )
 
+    # What is inside of the aggregate is read in the aggregate's tenant, so that is the tenant
+    # its field, filter and sort are expanded and authorized with.
+    inner_tenant = aggregate.query.tenant || tenant
+
     # Calculations are expanded here rather than by the data layer, so that their expressions
     # are authorized before the data layer decides what it needs to join.
-    expand = fn filter, filter_resource ->
+    expand = fn filter, filter_resource, tenant ->
       add_calc_context_to_filter(
         filter,
         actor,
@@ -5115,7 +5119,7 @@ defmodule Ash.Actions.Read do
          {:ok, aggregate} <- authorize_aggregate_input_refs(aggregate, actor),
          {:ok, filter} <-
            filter_with_related(aggregate.query, authorize?, path_filters),
-         filter = expand.(filter, aggregate.query.resource),
+         filter = expand.(filter, aggregate.query.resource, inner_tenant),
          {:ok, filter} <-
            authorize_expression_aggregates(
              filter,
@@ -5123,7 +5127,7 @@ defmodule Ash.Actions.Read do
              authorize?,
              path_filters,
              actor,
-             tenant,
+             inner_tenant,
              tracer,
              domain,
              related_parent_stack(aggregate, resource, parent_stack),
@@ -5132,7 +5136,7 @@ defmodule Ash.Actions.Read do
          # The sort names aggregates and calculations until it is hydrated, which only the
          # aggregates loaded on a query have had done for them.
          {:ok, %{sort: sort}} <-
-           hydrate_sort(aggregate.query, actor, authorize?, tenant, tracer, domain),
+           hydrate_sort(aggregate.query, actor, authorize?, inner_tenant, tracer, domain),
          {:ok, sort} <-
            authorize_sort(
              sort,
@@ -5140,7 +5144,7 @@ defmodule Ash.Actions.Read do
              path_filters,
              actor,
              authorize?,
-             tenant,
+             inner_tenant,
              tracer,
              domain,
              related_parent_stack(aggregate, resource, parent_stack),
@@ -5152,7 +5156,7 @@ defmodule Ash.Actions.Read do
              path_filters,
              actor,
              authorize?,
-             tenant,
+             inner_tenant,
              tracer,
              domain,
              ref_path,
@@ -5162,7 +5166,8 @@ defmodule Ash.Actions.Read do
          {:ok, join_filters} <-
            aggregate.join_filters
            |> Map.new(fn {path, join_filter} ->
-             {path, expand.(join_filter, Ash.Resource.Info.related(aggregate.resource, path))}
+             {path,
+              expand.(join_filter, Ash.Resource.Info.related(aggregate.resource, path), tenant)}
            end)
            |> add_join_filters(
              aggregate.relationship_path,

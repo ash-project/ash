@@ -441,6 +441,61 @@ defmodule Ash.Test.Actions.AggregateFieldTenantTest do
     end
   end
 
+  describe "an aggregate that is given a tenant" do
+    # A second org in the group, with two notes in its tenant: the first org has one note in its
+    # tenant, so every aggregate below has a different value in each tenant.
+    setup %{group: group, org: org} do
+      other_org = Ash.create!(Org, %{name: "other org", group_id: group.id})
+
+      for body <- ["first", "second"] do
+        Ash.create!(Note, %{body: body, org_id: other_org.id}, tenant: other_org.id)
+      end
+
+      %{
+        by_org: Ash.Query.filter(Org, id == ^org.id),
+        by_group: Ash.Query.filter(Group, id == ^group.id),
+        tenant: org.id,
+        other_tenant: other_org.id
+      }
+    end
+
+    test "has its field read in its tenant when the read has another tenant", context do
+      %{by_group: by_group, tenant: tenant, other_tenant: other_tenant} = context
+
+      for field <- [:notes_count, :notes_calc] do
+        assert {:ok, [%{aggregates: %{n: 1}}]} =
+                 by_group
+                 |> Ash.Query.aggregate(:n, :sum, :orgs, field: field, tenant: tenant)
+                 |> Ash.read(tenant: other_tenant)
+      end
+    end
+
+    test "has its filter read in its tenant", context do
+      %{by_group: by_group, tenant: tenant, other_tenant: other_tenant} = context
+
+      for filter <- [Ash.Expr.expr(notes_count == 1), Ash.Expr.expr(notes_calc == 1)],
+          opts <- [[], [tenant: other_tenant]] do
+        assert {:ok, [%{aggregates: %{n: 1}}]} =
+                 by_group
+                 |> Ash.Query.aggregate(:n, :count, :orgs,
+                   query: [filter: filter],
+                   tenant: tenant
+                 )
+                 |> Ash.read(opts)
+      end
+    end
+
+    test "has its field read in its tenant by Ash.aggregate", context do
+      %{group: group, tenant: tenant, other_tenant: other_tenant} = context
+      query = Ash.Query.filter(Org, group_id == ^group.id)
+
+      for field <- [:notes_count, :notes_calc], opts <- [[], [tenant: other_tenant]] do
+        assert {:ok, %{n: 1}} =
+                 Ash.aggregate(query, {:n, :sum, field: field, tenant: tenant}, opts)
+      end
+    end
+  end
+
   test "no tenant is required of a field aggregate under a read that bypasses multitenancy", %{
     group: group
   } do
