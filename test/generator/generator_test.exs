@@ -1023,7 +1023,9 @@ defmodule Ash.Test.GeneratorTest do
           Ash.Type.Tuple,
           Ash.Type.Union,
           # requires an `inner_type` constraint, so it can't be generated with `[]`
-          Ash.Type.Range
+          Ash.Type.Range,
+          # requires a `keys` constraint, so it can't be generated with `[]`
+          Ash.Type.Encrypted
         ] do
       for type <- [{:array, type}, type] do
         constraints =
