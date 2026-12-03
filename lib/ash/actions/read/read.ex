@@ -502,6 +502,7 @@ defmodule Ash.Actions.Read do
                    ) do
               data
               |> Helpers.restrict_field_access(query)
+              |> Ash.Resource.Encryption.Decrypt.decrypt(query)
               |> add_read_metadata(new_query)
               |> attach_fields(opts[:initial_data], initial_query, query, missing_pkeys?)
               |> cleanup_field_auth(query)
@@ -1186,6 +1187,7 @@ defmodule Ash.Actions.Read do
       records =
         records
         |> Helpers.restrict_field_access(query)
+        |> Ash.Resource.Encryption.Decrypt.decrypt(query)
         |> add_read_metadata(query)
         |> attach_fields(nil, initial_query, query, false)
         |> cleanup_field_auth(query)
@@ -1232,7 +1234,9 @@ defmodule Ash.Actions.Read do
         query =
           Ash.Query.set_context(query, %{private: %{cleaning_up_field_auth?: true}})
 
-        Helpers.restrict_field_access(records, query)
+        records
+        |> Helpers.restrict_field_access(query)
+        |> Ash.Resource.Encryption.Decrypt.decrypt(query)
       end
 
     records =

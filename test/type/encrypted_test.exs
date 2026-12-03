@@ -137,6 +137,37 @@ defmodule Ash.Type.EncryptedTest do
     assert {:error, _} = Ash.Type.apply_constraints(:encrypted, 11, constraints)
   end
 
+  test "returns Ash.Encrypted structs with decrypt?: false" do
+    constraints = constraints(:encrypted, keys: {Keys, :v1, []}, decrypt?: false)
+    {:ok, dumped} = Ash.Type.dump_to_native(:encrypted, "secret", constraints)
+
+    assert {:ok, %Ash.Encrypted{ciphertext: ^dumped} = encrypted} =
+             Ash.Type.cast_stored(:encrypted, dumped, constraints)
+
+    assert {:ok, "secret"} = Ash.Encrypted.decrypt(encrypted)
+    assert {:ok, ^encrypted} = Ash.Type.cast_input(:encrypted, encrypted, constraints)
+    assert {:ok, ^encrypted} = Ash.Type.apply_constraints(:encrypted, encrypted, constraints)
+    assert Ash.Type.matches_type?(:encrypted, encrypted, constraints)
+    assert {:ok, ^dumped} = Ash.Type.dump_to_native(:encrypted, encrypted, constraints)
+    assert inspect(encrypted) == "#Ash.Encrypted<...>"
+
+    {:ok, embedded} = Ash.Type.dump_to_embedded(:encrypted, encrypted, constraints)
+
+    assert {:ok, %Ash.Encrypted{ciphertext: ^dumped}} =
+             Ash.Type.cast_from_embedded(:encrypted, embedded, constraints)
+  end
+
+  test "decrypts Ash.Encrypted structs with the inner type" do
+    {:ok, constraints} = Ash.Type.init(EncryptedDate, decrypt?: false)
+    {:ok, dumped} = Ash.Type.dump_to_native(EncryptedDate, ~D[2026-12-03], constraints)
+
+    assert {:ok, %Ash.Encrypted{} = encrypted} =
+             Ash.Type.cast_stored(EncryptedDate, dumped, constraints)
+
+    assert {:ok, ^encrypted} = Ash.Type.cast_input(EncryptedDate, encrypted, constraints)
+    assert {:ok, ~D[2026-12-03]} = Ash.Encrypted.decrypt(encrypted)
+  end
+
   test "new types can set the keys and the inner type" do
     {:ok, constraints} = Ash.Type.init(EncryptedDate, [])
 

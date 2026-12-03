@@ -26,6 +26,15 @@ defmodule Ash.Type.Encrypted do
       type: :keyword_list,
       default: [],
       doc: "The constraints of `inner_type`."
+    ],
+    decrypt?: [
+      type: :boolean,
+      default: true,
+      doc: """
+      Whether to decrypt values read from the data layer. If `false`, the
+      attribute holds an `Ash.Encrypted` struct, which `Ash.Encrypted.decrypt/1`
+      decrypts.
+      """
     ]
   ]
 
@@ -85,10 +94,10 @@ defmodule Ash.Type.Encrypted do
 
   use Ash.Type
 
-  @typedoc "A decrypted value."
-  @type t(value) :: value
+  @typedoc "A decrypted value, or an `Ash.Encrypted` with `decrypt?: false`."
+  @type t(value) :: value | Ash.Encrypted.t()
 
-  @typedoc "A decrypted binary."
+  @typedoc "A decrypted binary, or an `Ash.Encrypted` with `decrypt?: false`."
   @type t :: t(binary())
 
   @impl Ash.Type
@@ -107,6 +116,8 @@ defmodule Ash.Type.Encrypted do
   end
 
   @impl Ash.Type
+  def matches_type?(%Ash.Encrypted{}, _), do: true
+
   def matches_type?(value, constraints) do
     {type, inner_constraints} = inner_type(constraints)
     Ash.Type.matches_type?(type, value, inner_constraints)
@@ -114,6 +125,7 @@ defmodule Ash.Type.Encrypted do
 
   @impl Ash.Type
   def cast_input(nil, _), do: {:ok, nil}
+  def cast_input(%Ash.Encrypted{} = value, _), do: {:ok, value}
 
   def cast_input(value, constraints) do
     {type, inner_constraints} = inner_type(constraints)
@@ -122,6 +134,7 @@ defmodule Ash.Type.Encrypted do
 
   @impl Ash.Type
   def apply_constraints(nil, _), do: {:ok, nil}
+  def apply_constraints(%Ash.Encrypted{} = value, _), do: {:ok, value}
 
   def apply_constraints(value, constraints) do
     {type, inner_constraints} = inner_type(constraints)
@@ -132,8 +145,10 @@ defmodule Ash.Type.Encrypted do
   def cast_stored(nil, _), do: {:ok, nil}
 
   def cast_stored(value, constraints) when is_binary(value) do
-    with {:ok, binary} <- Ecto.Encrypted.decrypt(keys(constraints), value) do
-      decode_inner_type(binary, constraints)
+    if Keyword.get(constraints, :decrypt?, true) do
+      decrypt(value, constraints)
+    else
+      {:ok, %Ash.Encrypted{ciphertext: value, constraints: constraints}}
     end
   end
 
@@ -141,6 +156,7 @@ defmodule Ash.Type.Encrypted do
 
   @impl Ash.Type
   def dump_to_native(nil, _), do: {:ok, nil}
+  def dump_to_native(%Ash.Encrypted{ciphertext: ciphertext}, _), do: {:ok, ciphertext}
 
   def dump_to_native(value, constraints) do
     with {:ok, binary} <- encode_inner_type(value, constraints) do
@@ -167,6 +183,13 @@ defmodule Ash.Type.Encrypted do
   end
 
   def cast_from_embedded(_, _), do: :error
+
+  @doc false
+  def decrypt(ciphertext, constraints) do
+    with {:ok, binary} <- Ecto.Encrypted.decrypt(keys(constraints), ciphertext) do
+      decode_inner_type(binary, constraints)
+    end
+  end
 
   @doc false
   def init_inner_type(constraints) do

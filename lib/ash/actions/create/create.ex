@@ -606,6 +606,7 @@ defmodule Ash.Actions.Create do
         |> Helpers.notify(changeset, opts)
         |> Helpers.select(changeset)
         |> Helpers.restrict_field_access(changeset)
+        |> Ash.Resource.Encryption.Decrypt.decrypt(changeset)
 
       {:error, error} ->
         {:error, error}

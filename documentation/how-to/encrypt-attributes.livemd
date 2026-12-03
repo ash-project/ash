@@ -4,137 +4,227 @@ SPDX-FileCopyrightText: 2019 ash contributors <https://github.com/ash-project/as
 SPDX-License-Identifier: MIT
 -->
 
-<!-- livebook:{"persist_outputs":true} -->
-
 # Encrypt Attributes
 
 ```elixir
-Mix.install([{:ash, "~> 3.0"}, {:ash_cloak, "~> 0.1.0"}, {:cloak, "~> 1.1"}],
-  consolidate_protocols: false
-)
-
-Application.put_env(:my_app, MyApp.Vault,
-  ciphers: [
-    default: {
-      Cloak.Ciphers.AES.GCM,
-      tag: "AES.GCM.V1",
-      key: Base.decode64!("ETpvtowVAL7JmcxfqJ+XVQWzKrt1ynAkC0vT7AxfyNU="),
-      iv_length: 12
-    }
-  ]
-)
-
-defmodule MyApp.Vault do
-  use Cloak.Vault, otp_app: :my_app
-end
-
-MyApp.Vault.start_link()
+Mix.install([{:ash, "~> 3.0"}], consolidate_protocols: false)
 ```
 
 ## Introduction
 
-When dealing with PII(Personally Identifiable Information) or other sensitive data, we often want to encrypt this data, and control access to the decrypted values.
+Personally identifiable information (PII) and other sensitive data must often
+be encrypted in the database. You also want to control who can see the
+decrypted values, and you may want to know when somebody reads them.
 
-To do this in `Ash`, we do that with `AshCloak`. See the getting started guide in `AshCloak` for installation instructions.
+Ash has three tools for this:
+
+* `Ash.Type.Encrypted` (`:encrypted`) encrypts a value before Ash writes it
+  to the data layer, and decrypts it when Ash reads it.
+* `Ash.Type.HMAC` (`:hmac`) stores a keyed hash of a value, so you can look
+  up records by an encrypted value.
+* The `Ash.Resource.Encryption` extension decrypts values after field
+  policies, and runs a callback before it decrypts them.
+
+The types use `Ecto.Encrypted` and `Ecto.HMAC`. Read their documentation for
+the key format, key rotation, and the security implications.
+
+## Keys
+
+The types get their keys from a function, so you can load them from your
+configuration or a secret store at runtime. The first encryption key
+encrypts new values. All keys can decrypt values, so you can rotate keys.
+
+```elixir
+defmodule MyApp.Keys do
+  @encryption_key :crypto.strong_rand_bytes(32)
+  @hmac_key :crypto.strong_rand_bytes(32)
+
+  def encryption_keys do
+    [%{tag: "v1", cipher: :aes_256_gcm, key: @encryption_key}]
+  end
+
+  def hmac_key do
+    %{algorithm: :sha256, key: @hmac_key}
+  end
+end
+```
+
+In a real application, do not generate the keys at compile time. Read them
+from your runtime configuration.
 
 ## Encrypting attributes
 
-1. If you have not yet, follow the getting started guide for `AshCloak` and `Cloak`
-2. Add the `AshCloak` extension to your resource
-3. Configure the attributes that should be encrypted
-4. Add any other additional desired configuration (provided by `AshCloak`)
+Use the `:encrypted` type, and set `sensitive? true`, so the decrypted value
+does not show up in logs and error reports.
 
-## Examples
+By default, the values are strings. To encrypt other values, set
+`inner_type`. If the inner type stores strings or binaries, its native value
+is encrypted. Otherwise, the JSON of its embedded value is encrypted.
 
-<!-- livebook:{"disable_formatting":true} -->
+To look up records by an encrypted value, store the HMAC of the value in a
+separate attribute, and set both attributes in your actions.
 
 ```elixir
-defmodule User do
+defmodule MyApp.User do
   use Ash.Resource,
-    domain: Domain,
-    data_layer: Ash.DataLayer.Ets,
-    extensions: [AshCloak]
-
-  cloak do
-    vault MyApp.Vault
-    attributes [:ssn]
-  end
+    domain: MyApp.Domain,
+    data_layer: Ash.DataLayer.Ets
 
   attributes do
     uuid_primary_key :id
-    attribute :ssn, :string, allow_nil?: false
+
+    attribute :ssn, :encrypted do
+      constraints keys: {MyApp.Keys, :encryption_keys, []}
+      public? true
+      sensitive? true
+    end
+
+    attribute :ssn_lookup, :hmac do
+      constraints key: {MyApp.Keys, :hmac_key, []}
+      sensitive? true
+    end
+
+    attribute :date_of_birth, :encrypted do
+      constraints keys: {MyApp.Keys, :encryption_keys, []}, inner_type: :date
+      public? true
+      sensitive? true
+    end
   end
 
   actions do
-    defaults [:read, create: [:ssn], update: [:ssn]]
+    defaults [:read]
+
+    create :create do
+      accept [:date_of_birth]
+      argument :ssn, :string, allow_nil?: false, sensitive?: true
+
+      change set_attribute(:ssn, arg(:ssn))
+      change set_attribute(:ssn_lookup, arg(:ssn))
+    end
+
+    read :by_ssn do
+      argument :ssn, :string, allow_nil?: false, sensitive?: true
+      get? true
+      filter expr(ssn_lookup == ^arg(:ssn))
+    end
   end
 end
 
-defmodule Domain do
-  use Ash.Domain,
-    validate_config_inclusion?: false
+defmodule MyApp.Domain do
+  use Ash.Domain, validate_config_inclusion?: false
 
   resources do
-    resource User do
-      define(:create_user, action: :create, args: [:ssn])
-      define(:update_user, action: :update, args: [:ssn])
-      define(:list_users, action: :read)
+    resource MyApp.User do
+      define :create_user, action: :create, args: [:ssn]
+      define :get_user_by_ssn, action: :by_ssn, args: [:ssn]
     end
   end
 end
 ```
 
-<!-- livebook:{"output":true} -->
-
-```
-{:module, Domain, <<70, 79, 82, 49, 0, 1, 255, ...>>,
- [
-   Ash.Domain.Dsl.Resources.Resource,
-   Ash.Domain.Dsl.Resources.Options,
-   Ash.Domain.Dsl,
-   %{opts: [], entities: [...]},
-   Ash.Domain.Dsl,
-   Ash.Domain.Dsl.Resources.Options,
-   ...
- ]}
-```
-
-## Data is encrypted when modified and is *not displayed* when inspecting.
+The record holds the decrypted values. The data layer holds only the
+ciphertext and the HMAC.
 
 ```elixir
-user = Domain.create_user!("111-11-1111")
-```
-
-<!-- livebook:{"output":true} -->
-
-```
-#User<
-  __meta__: #Ecto.Schema.Metadata<:loaded>,
-  id: "bc5284fe-294a-485e-8585-06130a4bca4e",
-  aggregates: %{},
-  calculations: %{},
-  ...
->
+user = MyApp.Domain.create_user!("111-11-1111", %{date_of_birth: ~D[1990-05-17]})
+{user.ssn, user.date_of_birth}
 ```
 
 ```elixir
-# AshCloak turned ssn into a calculation
-user.ssn
+MyApp.Domain.get_user_by_ssn!("111-11-1111").id == user.id
 ```
 
-<!-- livebook:{"output":true} -->
+To make lookups ignore differences such as dashes and spaces, use an inner
+type that normalizes the value. See `Ash.Type.HMAC`.
 
-```
-#Ash.NotLoaded<:calculation, field: :ssn>
+## Controlling decryption
+
+By default, `:encrypted` attributes are decrypted when Ash reads them. The
+`Ash.Resource.Encryption` extension lets you control when values are
+decrypted, and runs a callback before Ash decrypts them. Use the callback to
+write an audit log, or to forbid the values.
+
+The callback gets the records, the name of the attribute, the options of the
+callback, and a context with the actor, the tenant and the other options of
+the action. It runs once for each attribute and batch of records. It returns
+`:ok` to decrypt the values, or `:forbidden` to replace them with
+`%Ash.ForbiddenField{}`.
+
+```elixir
+defmodule MyApp.AuditDecryption do
+  use Ash.Resource.Encryption.OnDecrypt
+
+  @impl true
+  def on_decrypt(records, attribute, _opts, context) do
+    IO.puts(
+      "#{inspect(context.actor)} reads #{attribute} of #{length(records)} record(s)"
+    )
+
+    case context.actor do
+      %{role: :doctor} -> :ok
+      _ -> :forbidden
+    end
+  end
+end
+
+defmodule MyApp.Patient do
+  use Ash.Resource,
+    domain: MyApp.PatientDomain,
+    data_layer: Ash.DataLayer.Ets,
+    extensions: [Ash.Resource.Encryption]
+
+  encryption do
+    on_decrypt MyApp.AuditDecryption
+
+    attribute :diagnosis
+  end
+
+  attributes do
+    uuid_primary_key :id
+    attribute :name, :string, public?: true
+
+    attribute :diagnosis, :encrypted do
+      constraints keys: {MyApp.Keys, :encryption_keys, []}
+      public? true
+      sensitive? true
+    end
+  end
+
+  actions do
+    defaults [:read, create: [:name, :diagnosis]]
+  end
+end
+
+defmodule MyApp.PatientDomain do
+  use Ash.Domain, validate_config_inclusion?: false
+
+  resources do
+    resource MyApp.Patient
+  end
+end
 ```
 
 ```elixir
-# Load the value to decrypt it on-demand
-Ash.load!(user, :ssn).ssn
+doctor = %{id: 1, role: :doctor}
+receptionist = %{id: 2, role: :receptionist}
+
+MyApp.Patient
+|> Ash.Changeset.for_create(:create, %{name: "Alice", diagnosis: "flu"}, actor: doctor)
+|> Ash.create!()
+
+Ash.read!(MyApp.Patient, actor: doctor) |> Enum.map(& &1.diagnosis)
 ```
 
-<!-- livebook:{"output":true} -->
+```elixir
+Ash.read!(MyApp.Patient, actor: receptionist) |> Enum.map(& &1.diagnosis)
+```
 
-```
-"111-11-1111"
-```
+To decrypt values only when they are needed, set `select_by_default? false`
+on the attribute, and select or load it when you need it.
+
+Ash also decrypts the values that calculations load, and calls the callback
+for them.
+
+## Migrating from AshCloak
+
+TODO

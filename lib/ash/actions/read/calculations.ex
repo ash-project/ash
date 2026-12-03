@@ -369,6 +369,13 @@ defmodule Ash.Actions.Read.Calculations do
       """
     end
 
+    records =
+      Ash.Resource.Encryption.Decrypt.decrypt_fields(
+        records,
+        ash_query,
+        Enum.flat_map(do_now, &(List.wrap(&1.select) ++ List.wrap(&1.required_loads)))
+      )
+
     {newly_done, remaining} =
       do_now
       |> do_run_calcs(ash_query, records)

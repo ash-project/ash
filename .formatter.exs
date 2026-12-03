@@ -236,6 +236,7 @@ spark_locals_without_parens = [
   on: 1,
   on: 2,
   on: 3,
+  on_decrypt: 1,
   only_when_valid?: 1,
   page: 1,
   paginate_by_default?: 1,

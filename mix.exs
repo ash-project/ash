@@ -59,6 +59,8 @@ defmodule Ash.MixProject do
          search_data: Spark.Docs.search_data_for(Ash.Notifier.PubSub)},
         {"documentation/dsls/DSL-Ash.Policy.Authorizer.md",
          search_data: Spark.Docs.search_data_for(Ash.Policy.Authorizer)},
+        {"documentation/dsls/DSL-Ash.Resource.Encryption.md",
+         search_data: Spark.Docs.search_data_for(Ash.Resource.Encryption)},
         {"documentation/dsls/DSL-Ash.DataLayer.Ets.md",
          search_data: Spark.Docs.search_data_for(Ash.DataLayer.Ets)},
         {"documentation/dsls/DSL-Ash.DataLayer.Mnesia.md",
@@ -222,7 +224,9 @@ defmodule Ash.MixProject do
           Ash.Signals,
           Ash.Signals.Delivery,
           Ash.Signals.Delivery.Context,
-          Ash.Signals.Delivery.Inline
+          Ash.Signals.Delivery.Inline,
+          Ash.Resource.Encryption.OnDecrypt,
+          Ash.Resource.Encryption.OnDecrypt.Context
         ],
         Queries: [
           Ash.Query,
@@ -254,6 +258,7 @@ defmodule Ash.MixProject do
           Ash.DataLayer.Simple,
           Ash.Notifier.PubSub,
           Ash.Policy.Authorizer,
+          Ash.Resource.Encryption,
           Ash.Reactor
         ],
         Introspection: [
@@ -265,6 +270,7 @@ defmodule Ash.MixProject do
           Ash.DataLayer.Ets.Info,
           Ash.DataLayer.Mnesia.Info,
           Ash.Notifier.PubSub.Info,
+          Ash.Resource.Encryption.Info,
           Ash.TypedStruct.Info
         ],
         Visualizations: [
@@ -304,6 +310,8 @@ defmodule Ash.MixProject do
           Ash.Range,
           Ash.UUID,
           Ash.UUIDv7,
+          Ash.Encrypted,
+          Ash.HMAC,
           Ash.NotLoaded,
           Ash.ForbiddenField,
           Ash.Changeset.ManagedRelationshipHelpers,
@@ -358,6 +366,7 @@ defmodule Ash.MixProject do
           Ash.Signals.Field,
           Ash.Mix.Tasks.Helpers,
           Ash.Policy.FieldPolicy,
+          Ash.Resource.Encryption.Attribute,
           Ash.Policy.Policy,
           Ash.Notifier.PubSub.Publication
         ],
@@ -460,9 +469,9 @@ defmodule Ash.MixProject do
       ],
       format: "format --migrate",
       "spark.formatter":
-        "spark.formatter --extensions Ash.Resource.Dsl,Ash.Domain.Dsl,Ash.Signals.Dsl,Ash.TypedStruct.Dsl,Ash.DataLayer.Ets,Ash.DataLayer.Mnesia,Ash.Notifier.PubSub,Ash.Policy.Authorizer,Ash.Reactor",
+        "spark.formatter --extensions Ash.Resource.Dsl,Ash.Domain.Dsl,Ash.Signals.Dsl,Ash.TypedStruct.Dsl,Ash.DataLayer.Ets,Ash.DataLayer.Mnesia,Ash.Notifier.PubSub,Ash.Policy.Authorizer,Ash.Resource.Encryption,Ash.Reactor",
       "spark.cheat_sheets":
-        "spark.cheat_sheets --extensions Ash.Resource.Dsl,Ash.Domain.Dsl,Ash.Signals.Dsl,Ash.TypedStruct.Dsl,Ash.DataLayer.Ets,Ash.DataLayer.Mnesia,Ash.Notifier.PubSub,Ash.Policy.Authorizer,Ash.Reactor"
+        "spark.cheat_sheets --extensions Ash.Resource.Dsl,Ash.Domain.Dsl,Ash.Signals.Dsl,Ash.TypedStruct.Dsl,Ash.DataLayer.Ets,Ash.DataLayer.Mnesia,Ash.Notifier.PubSub,Ash.Policy.Authorizer,Ash.Resource.Encryption,Ash.Reactor"
     ]
   end
 end
