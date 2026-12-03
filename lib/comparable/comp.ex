@@ -428,16 +428,17 @@ if !Code.ensure_loaded?(Comp) do
     end
 
     defp resolve_dispatch(left_type, right_type) do
-      [Comparable, Type, left_type, To, right_type]
-      |> Module.safe_concat()
-      |> fall_back_unless_implemented()
-    rescue
-      ArgumentError ->
-        any_to_any()
+      Enum.find_value(
+        [{left_type, right_type}, {left_type, Any}, {Any, right_type}],
+        fn {left_type, right_type} -> implemented_dispatch(left_type, right_type) end
+      ) || any_to_any()
     end
 
-    defp fall_back_unless_implemented(lr_type) do
-      if Comparable.impl_for(%{__struct__: lr_type}), do: lr_type, else: any_to_any()
+    defp implemented_dispatch(left_type, right_type) do
+      lr_type = Module.safe_concat([Comparable, Type, left_type, To, right_type])
+      if Comparable.impl_for(%{__struct__: lr_type}), do: lr_type
+    rescue
+      ArgumentError -> nil
     end
 
     defp any_to_any do
