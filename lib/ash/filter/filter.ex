@@ -458,9 +458,10 @@ defmodule Ash.Filter do
   @spec references_unstable_storage?(term()) :: boolean()
   def references_unstable_storage?(expression), do: unstable_storage_refs(expression) != []
 
+  @doc false
   # Expands calculations and looks into unrelated `exists`, because their
   # expressions end up in the data layer too.
-  defp unstable_storage_refs(expression) do
+  def unstable_storage_refs(expression) do
     refs =
       expression
       |> list_refs(false, false, true)
