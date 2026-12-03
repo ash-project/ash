@@ -8,6 +8,71 @@ SPDX-License-Identifier: MIT
 
 <!-- changelog -->
 
+## [v3.39.1](https://github.com/ash-project/ash/compare/v3.39.0...v3.39.1) (2026-12-03)
+
+
+
+
+### Improvements:
+
+* Implement filters for on_lookup relationship management (#3113) by Melissard02 [(#3113)](https://github.com/ash-project/ash/pull/3113)
+
+### Bug Fixes:
+
+* [security] authorize the aggregates in the combinations of an atomic bulk update or destroy ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Paul Schoenfelder
+
+* [security] authorize the aggregates an atomic bulk update or destroy sorts on ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Paul Schoenfelder
+
+* [security] aggregate a calculation with ETS in a domain that always authorizes ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Paul Schoenfelder
+
+* [security] require the tenant of the aggregates in a combination ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Paul Schoenfelder
+
+* [security] authorize the aggregates in a combination ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Paul Schoenfelder
+
+* [security] give the query of a combination the domain of its read ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Paul Schoenfelder
+
+* [security] require the tenant of the aggregates a query is distinct on ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Glenn Rempe
+
+* [security] keep a field policy off a calculation that ETS loads for an aggregate ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Glenn Rempe
+
+* [security] authorize the aggregates in an aggregate's join filters ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Glenn Rempe
+
+* [security] key an unrelated aggregate's policy filter by the resource it reads ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Glenn Rempe
+
+* [security] authorize the aggregates in a read's distinct and distinct_sort ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Glenn Rempe
+
+* [security] authorize the aggregates inside a list, a map or a custom expression ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Glenn Rempe
+
+* [security] read an aggregate in its tenant in the ETS data layer ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Paul Schoenfelder
+
+* [security] keep an aggregate's tenant when the read has another tenant ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Paul Schoenfelder
+
+* [security] read what is inside an aggregate in the aggregate's tenant ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Paul Schoenfelder
+
+* [security] require the tenant of the aggregates a calculation uses ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Paul Schoenfelder
+
+* [security] give the actor to an aggregate that is built to require its tenant ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Paul Schoenfelder
+
+* [security] load a calculation with no expression as the actor when ETS aggregates it ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Paul Schoenfelder
+
+* [security] require the tenant of the aggregates a query filters or sorts on ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Paul Schoenfelder
+
+* [security] require the tenant of an aggregate's field aggregate ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Paul Schoenfelder
+
+* [security] give a page no count when the read policy needs a runtime check ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Paul Schoenfelder
+
+* [security] forbid an aggregate over a resource whose read policy needs a runtime check ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Paul Schoenfelder
+
+* [security] authorize the aggregates in an aggregate's sort ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Paul Schoenfelder
+
+* [security] authorize the aggregates requested from Ash.aggregate ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Paul Schoenfelder
+
+* [security] build an aggregate's policy filters where the aggregate is authorized ([CVE-2026-140867](https://cna.erlef.org/cves/CVE-2026-140867.html), [GHSA-x7q7-6hpv-55jq](https://github.com/ash-project/ash/security/advisories/GHSA-x7q7-6hpv-55jq)) by Paul Schoenfelder
+
+* don't refuse a sort because of a field only its policies refer to (#3160) by grempe [(#3160)](https://github.com/ash-project/ash/pull/3160)
+
+* name the sorted calculation in an `UnsortableField` error, not a field inside it (#3155) by grempe [(#3155)](https://github.com/ash-project/ash/pull/3155)
+
 ## [v3.39.0](https://github.com/ash-project/ash/compare/v3.38.1...v3.39.0) (2026-12-03)
 
 
