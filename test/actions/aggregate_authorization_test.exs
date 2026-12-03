@@ -945,6 +945,74 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
     end
   end
 
+  describe "an aggregate in a combination of an atomic bulk update or destroy" do
+    test "is authorized in the combination's filter", %{doc: doc, owner: owner, other: other} do
+      for filter <- [
+            Ash.Expr.expr(notes_count == 1),
+            Ash.Expr.expr(count(notes) == 1),
+            Ash.Expr.expr(notes_score == 2)
+          ] do
+        query =
+          Doc
+          |> Ash.Query.filter(id == ^doc.id)
+          |> Ash.Query.combination_of([Ash.Query.Combination.base(filter: filter)])
+
+        update =
+          &Ash.bulk_update!(query, :update, %{title: "updated"},
+            actor: &1,
+            strategy: :atomic,
+            return_records?: true
+          )
+
+        assert %Ash.BulkResult{records: []} = update.(other)
+        assert %Ash.BulkResult{records: [_]} = update.(owner)
+      end
+    end
+
+    test "is authorized in the combination's sort", %{org: org, doc: doc, other: other} do
+      for sort <- [
+            [notes_count: :desc, title: :asc],
+            [notes_score: :desc, title: :asc],
+            [{"notes_count", :desc}, {"title", :asc}]
+          ] do
+        query =
+          Ash.Query.combination_of(Doc, [
+            Ash.Query.Combination.base(
+              filter: Ash.Expr.expr(org_id == ^org.id),
+              sort: sort,
+              limit: 1
+            )
+          ])
+
+        # The actor who cannot read the note is given the doc that sorts first by title.
+        assert %Ash.BulkResult{records: [%{id: id}]} =
+                 Ash.bulk_update!(query, :update, %{title: "a doc that is updated"},
+                   actor: other,
+                   strategy: :atomic,
+                   return_records?: true
+                 )
+
+        assert id != doc.id
+      end
+    end
+
+    test "is authorized when the rows are destroyed", %{doc: doc, other: other} do
+      query =
+        Doc
+        |> Ash.Query.filter(id == ^doc.id)
+        |> Ash.Query.combination_of([
+          Ash.Query.Combination.base(filter: Ash.Expr.expr(notes_count == 1))
+        ])
+
+      assert %Ash.BulkResult{records: []} =
+               Ash.bulk_destroy!(query, :destroy, %{},
+                 actor: other,
+                 strategy: :atomic,
+                 return_records?: true
+               )
+    end
+  end
+
   describe "two aggregates with no relationship in one expression" do
     # Postgres counts the notes the policy of a memo lets through, whoever owns them. ETS applies
     # the policy of a note as well, so there the mistake only shows as a count that is too low.

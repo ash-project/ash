@@ -5940,9 +5940,9 @@ defmodule Ash.Actions.Read do
   end
 
   @doc false
-  # An atomic bulk update or destroy runs its query without reading it, so its sort has not
-  # been hydrated as a read hydrates one. It is hydrated here, so that the aggregates it names
-  # are there to be authorized.
+  # An atomic bulk update or destroy runs its query without reading it, so its sort and its
+  # combinations have not been hydrated as a read hydrates them. They are hydrated here, so
+  # that the aggregates they use are there to be authorized.
   def authorize_related_for_bulk(query, pre_authorization_query, opts) do
     with {:ok, query} <-
            hydrate_sort(
@@ -5952,6 +5952,19 @@ defmodule Ash.Actions.Read do
              query.tenant,
              opts[:tracer],
              query.domain
+           ),
+         {:ok, query} <-
+           hydrate_combinations(
+             query,
+             opts[:actor],
+             opts[:authorize?],
+             query.tenant,
+             opts[:tracer],
+             query.domain,
+             query.resource,
+             expand?: true,
+             parent_stack: parent_stack_from_context(query.context),
+             source_context: query.context
            ),
          {:ok, query, _, _} <- authorize_related(query, pre_authorization_query, [], opts) do
       {:ok, query}

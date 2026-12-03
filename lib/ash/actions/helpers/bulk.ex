@@ -27,8 +27,8 @@ defmodule Ash.Actions.Helpers.Bulk do
           | {:ok_hooks_done, Ash.Resource.Record.t(), Ash.Changeset.t()}
           | {:error_hooks_done, term(), Ash.Changeset.t()}
 
-  # Adds the read policies of the related records a bulk query's filter and sort
-  # look at. A read of the query does this for relationship references from
+  # Adds the read policies of the related records a bulk query's filter, sort and
+  # combinations look at. A read of the query does this for relationship references from
   # `Ash.Query.filter_input/2` and for aggregates, so an atomic update or destroy
   # must too, or which rows it changes tells the actor about related records
   # they cannot read. `pre_authorization_query` is the query before its own
