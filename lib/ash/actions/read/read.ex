@@ -4262,15 +4262,12 @@ defmodule Ash.Actions.Read do
       if opts[:before] || opts[:after] do
         reversed =
           if opts[:before] do
-            reversed_sort = Ash.Sort.reverse(limited.sort)
-            max_index = Enum.count(reversed_sort) - 1
-
-            inverted_sort_input_indices = Enum.map(query.sort_input_indices, &(max_index - &1))
-
+            # Reversing a sort flips the direction of each entry and keeps
+            # their order, so the same entries are still input.
             limited
             |> Ash.Query.unset(:sort)
-            |> Map.put(:sort, reversed_sort)
-            |> Map.put(:sort_input_indices, inverted_sort_input_indices)
+            |> Map.put(:sort, Ash.Sort.reverse(limited.sort))
+            |> Map.put(:sort_input_indices, limited.sort_input_indices)
           else
             limited
           end

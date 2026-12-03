@@ -533,6 +533,16 @@ defmodule Ash.Test.Sort.SortTest do
                errors: [%Ash.Error.Query.InvalidSort{sort: %{"field" => "title"}}]
              } = Ash.Query.sort_input(Post, [%{"field" => "title"}])
     end
+
+    test "prepending several sorts keeps track of which entries are input" do
+      query = Ash.Query.sort_input(Post, "title")
+
+      assert %{sort: [contents: :asc, id: :asc, title: :asc], sort_input_indices: [2]} =
+               Ash.Query.sort(query, [:contents, :id], prepend?: true)
+
+      assert %{sort: [contents: :asc, id: :asc, title: :asc], sort_input_indices: [0, 1, 2]} =
+               Ash.Query.sort_input(query, ["contents", "id"], prepend?: true)
+    end
   end
 
   describe "sorting on calculations whose expression/2 reads context.source_context" do
@@ -1111,6 +1121,18 @@ defmodule Ash.Test.Sort.SortTest do
                |> Ash.Query.sort_input("author.name")
                |> Ash.Query.distinct(:title)
                |> sorted_titles()
+    end
+
+    test "still applies a field's policies to an input sort after several sorts are prepended" do
+      assert ["z", "y"] ==
+               PolicyAuthor
+               |> Ash.Query.sort_input("nickname")
+               |> Ash.Query.sort(
+                 [Ash.Sort.expr_sort(1, :integer), Ash.Sort.expr_sort(2, :integer)],
+                 prepend?: true
+               )
+               |> Ash.read!(actor: %{id: "actor"})
+               |> Enum.map(& &1.name)
     end
 
     test "without authorization, sorts on every record's value" do
