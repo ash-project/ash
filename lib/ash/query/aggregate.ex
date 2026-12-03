@@ -570,25 +570,19 @@ defmodule Ash.Query.Aggregate do
     if Ash.Resource.Calculation.has_expression?(calculation.module) do
       calculation.module
       |> Ash.Resource.Calculation.expression(calculation.opts, calculation.context)
-      |> Ash.Filter.hydrate_refs(%{resource: resource, public?: false})
+      |> Ash.Filter.unstable_storage_refs(resource)
       |> case do
-        {:ok, expression} ->
-          case Ash.Filter.unstable_storage_refs(expression) do
-            [] ->
-              :ok
-
-            [ref | _] ->
-              {:error,
-               Ash.Error.Query.InvalidQuery.exception(
-                 field: calculation.name,
-                 message:
-                   "aggregates cannot use #{calculation.name}, because it references " <>
-                     "#{ref.attribute.name}, whose storage is unstable"
-               )}
-          end
-
-        {:error, _} ->
+        [] ->
           :ok
+
+        [ref | _] ->
+          {:error,
+           Ash.Error.Query.InvalidQuery.exception(
+             field: calculation.name,
+             message:
+               "aggregates cannot use #{calculation.name}, because it references " <>
+                 "#{ref.attribute.name}, whose storage is unstable"
+           )}
       end
     else
       :ok

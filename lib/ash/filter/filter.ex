@@ -511,13 +511,39 @@ defmodule Ash.Filter do
     if Ash.Resource.Calculation.has_expression?(calculation.module) do
       calculation.module
       |> Ash.Resource.Calculation.expression(calculation.opts, calculation.context)
-      |> hydrate_refs(%{resource: resource, relationship_path: [], public?: false})
-      |> case do
-        {:ok, expression} -> unstable_storage_refs(expression)
-        _ -> []
-      end
+      |> unstable_storage_refs(resource)
     else
       []
+    end
+  end
+
+  @doc false
+  # Hydrates the expression first. If that fails, looks the referenced
+  # attributes up by name, so that a failure never hides unstable storage.
+  def unstable_storage_refs(expression, resource) do
+    case hydrate_refs(expression, %{resource: resource, relationship_path: [], public?: false}) do
+      {:ok, expression} ->
+        unstable_storage_refs(expression)
+
+      _ ->
+        expression
+        |> list_refs()
+        |> Enum.flat_map(fn
+          %Ref{attribute: name, relationship_path: path} = ref
+          when is_atom(name) or is_binary(name) ->
+            related = Ash.Resource.Info.related(resource, path)
+            attribute = related && Ash.Resource.Info.attribute(related, name)
+
+            if attribute &&
+                 Ash.Type.storage_stability(attribute.type, attribute.constraints) != :stable do
+              [%{ref | attribute: attribute, resource: related}]
+            else
+              []
+            end
+
+          _ ->
+            []
+        end)
     end
   end
 
