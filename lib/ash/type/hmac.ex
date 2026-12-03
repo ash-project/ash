@@ -45,8 +45,6 @@ defmodule Ash.Type.HMAC do
     attribute :ssn, :encrypted do
       constraints keys: {MyApp.Keys, :encryption_keys, []}
       sensitive? true
-      filterable? false
-      sortable? false
     end
 
     attribute :ssn_lookup, :hmac do
