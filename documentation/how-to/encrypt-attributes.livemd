@@ -83,13 +83,11 @@ Use the `:encrypted` type, and set `sensitive? true`, so the decrypted value
 does not show up in logs and error reports.
 
 Encrypting the same value twice gives different results, so the data layer
-cannot compare encrypted values. Set `filterable? false` and
-`sortable? false`, so nobody filters or sorts on encrypted attributes.
-
-Expression calculations cannot use the decrypted values of encrypted
-attributes. Data layers that run them in the database, such as
-`AshPostgres`, only see the ciphertext. To calculate with the decrypted value, use a module calculation
-that loads the attribute. See `Ash.Type.Encrypted`.
+cannot compare encrypted values. You cannot sort on encrypted attributes,
+and filters can use them only in `is_nil` checks. Expression calculations
+that use them run in Elixir, on the decrypted values. See
+`Ash.Type.Encrypted` for the details, including aggregates and atomic
+updates.
 
 By default, the values are strings. To encrypt other values, set
 `inner_type`. If the inner type stores strings or binaries, its native value
@@ -111,8 +109,6 @@ defmodule MyApp.User do
       constraints keys: {MyApp.Keys, :encryption_keys, []}
       public? true
       sensitive? true
-      filterable? false
-      sortable? false
     end
 
     attribute :ssn_lookup, :hmac do
@@ -124,8 +120,6 @@ defmodule MyApp.User do
       constraints keys: {MyApp.Keys, :encryption_keys, []}, inner_type: :date
       public? true
       sensitive? true
-      filterable? false
-      sortable? false
     end
   end
 
@@ -193,8 +187,6 @@ defmodule MyApp.Note do
     attribute :body, :encrypted do
       constraints keys: {MyApp.Keys, :encryption_keys, []}, decrypt?: false
       sensitive? true
-      filterable? false
-      sortable? false
     end
   end
 
@@ -414,8 +406,6 @@ attribute :ssn, :encrypted do
   constraints keys: {MyApp.Keys, :encryption_keys, []},
               read_compatibility: {MyApp.AshCloakCompatibility, vault: MyApp.Vault}
   sensitive? true
-  filterable? false
-  sortable? false
 end
 ```
 
