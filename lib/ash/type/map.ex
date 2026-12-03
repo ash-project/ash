@@ -102,6 +102,10 @@ defmodule Ash.Type.Map do
   def init(constraints), do: Ash.Type.CompositeTypeHelpers.init_fields(constraints)
 
   @impl true
+  def storage_stability(constraints),
+    do: Ash.Type.CompositeTypeHelpers.storage_stability(constraints)
+
+  @impl true
   def matches_type?(v, _constraints) do
     is_map(v)
   end

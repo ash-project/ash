@@ -464,6 +464,7 @@ defmodule Ash.Filter do
   def unstable_storage_refs(expression) do
     refs =
       expression
+      |> resolve_get_path_types()
       |> list_refs(false, false, true)
       |> Enum.filter(fn
         %{
@@ -498,6 +499,84 @@ defmodule Ash.Filter do
       end)
 
     Enum.uniq(refs ++ nested_refs)
+  end
+
+  # `profile[:name]` only reads one field of `profile`. Gives the reference the
+  # type of that field, so that a stable field of a container with unstable
+  # storage can still be used. Keeps the reference when the type of the field
+  # is unknown.
+  @doc false
+  def resolve_get_path_types(expression) do
+    map(expression, fn
+      %Ash.Query.Function.GetPath{
+        arguments: [%Ref{attribute: %Ash.Resource.Attribute{} = attribute} = ref, path]
+      } = get_path
+      when is_list(path) ->
+        case type_at_path(attribute.type, attribute.constraints, path) do
+          {:ok, type, constraints} ->
+            # A container with an unstable value is not sortable, but its
+            # stable fields can still be sorted on.
+            sortable? =
+              attribute.sortable? or
+                (Ash.Type.storage_stability(attribute.type, attribute.constraints) != :stable and
+                   Ash.Type.storage_stability(type, constraints) == :stable)
+
+            %{
+              ref
+              | attribute: %{
+                  attribute
+                  | type: type,
+                    constraints: constraints,
+                    sortable?: sortable?
+                }
+            }
+
+          :error ->
+            get_path
+        end
+
+      other ->
+        other
+    end)
+  end
+
+  defp type_at_path(type, constraints, []), do: {:ok, type, constraints}
+
+  defp type_at_path({:array, type}, constraints, [index | rest]) when is_integer(index),
+    do: type_at_path(type, constraints[:items] || [], rest)
+
+  defp type_at_path(type, constraints, [key | rest] = path) do
+    type = Ash.Type.get_type(type)
+
+    cond do
+      not is_atom(type) ->
+        :error
+
+      Ash.Type.storage_stability(type, constraints) == :stable ->
+        {:ok, type, constraints}
+
+      Ash.Type.NewType.new_type?(type) ->
+        type_at_path(
+          Ash.Type.NewType.subtype_of(type),
+          Ash.Type.NewType.constraints(type, constraints),
+          path
+        )
+
+      Ash.Type.embedded_type?(type) ->
+        case Ash.Resource.Info.attribute(type, key) do
+          %{type: type, constraints: constraints} -> type_at_path(type, constraints, rest)
+          nil -> :error
+        end
+
+      Keyword.has_key?(constraints, :fields) ->
+        case Enum.find(constraints[:fields], fn {name, _} -> to_string(name) == to_string(key) end) do
+          {_name, config} -> type_at_path(config[:type], config[:constraints] || [], rest)
+          nil -> :error
+        end
+
+      true ->
+        :error
+    end
   end
 
   # This handles manually added calculations and aggregates

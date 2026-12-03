@@ -2091,12 +2091,30 @@ defmodule Ash.Type do
           Ash.Type.NewType.constraints(type, constraints)
         )
 
-      Code.ensure_loaded?(type) and function_exported?(type, :storage_stability, 1) ->
+      match?({:module, _}, Code.ensure_compiled(type)) and
+          function_exported?(type, :storage_stability, 1) ->
         type.storage_stability(constraints)
 
       true ->
         :stable
     end
+  end
+
+  @doc """
+  Returns the least stable of the given storage stabilities.
+
+  Types that contain other values, such as maps and unions, are as stable as
+  their least stable value. See `c:storage_stability/1`.
+  """
+  @spec least_stable_storage(Enumerable.t(storage_stability())) :: storage_stability()
+  def least_stable_storage(stabilities) do
+    Enum.reduce(stabilities, :stable, fn
+      :opaque, _ -> :opaque
+      _, :opaque -> :opaque
+      :runtime, _ -> :runtime
+      _, :runtime -> :runtime
+      :stable, :stable -> :stable
+    end)
   end
 
   @doc """

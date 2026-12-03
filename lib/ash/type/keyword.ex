@@ -142,6 +142,10 @@ defmodule Ash.Type.Keyword do
   def init(constraints), do: Ash.Type.CompositeTypeHelpers.init_fields(constraints)
 
   @impl true
+  def storage_stability(constraints),
+    do: Ash.Type.CompositeTypeHelpers.storage_stability(constraints)
+
+  @impl true
   def cast_input("", _), do: {:ok, nil}
 
   def cast_input(nil, _), do: {:ok, nil}
