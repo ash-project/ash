@@ -394,32 +394,18 @@ defmodule Ash.Filter do
           ]
 
         ref ->
-          field = ref.attribute
-
-          # This handles manually added calculations and aggregates
-          case Map.fetch(field, :filterable?) do
-            :error ->
-              []
-
-            {:ok, true} ->
-              []
-
-            {:ok, false} ->
-              [Ash.Error.Query.InvalidFilterReference.exception(field: field.name)]
-
-            {:ok, :simple_equality} ->
-              if ref.simple_equality? do
-                []
-              else
-                [
-                  Ash.Error.Query.InvalidFilterReference.exception(
-                    field: field.name,
-                    simple_equality?: true
-                  )
-                ]
-              end
-          end
+          filterable_errors(ref)
       end)
+
+    unstable_storage_errors =
+      expression
+      |> unstable_storage_refs()
+      |> Enum.map(
+        &Ash.Error.Query.InvalidFilterReference.exception(
+          field: &1.attribute.name,
+          nil_check?: true
+        )
+      )
 
     multiple_filter_errors =
       refs
@@ -444,12 +430,123 @@ defmodule Ash.Filter do
           ]
       end)
 
-    case Enum.concat(errors, multiple_filter_errors) do
+    case Enum.concat([errors, multiple_filter_errors, unstable_storage_errors]) do
       [] ->
         :ok
 
       errors ->
         {:error, Enum.uniq(errors)}
+    end
+  end
+
+  @doc """
+  Whether an expression references attributes with unstable storage outside
+  of `is_nil` checks. The data layer cannot evaluate these expressions.
+
+  See `c:Ash.Type.storage_stability/1`.
+  """
+  @spec references_unstable_storage?(term()) :: boolean()
+  def references_unstable_storage?(expression), do: unstable_storage_refs(expression) != []
+
+  # Walks the expression once. Expands calculations and looks into unrelated
+  # `exists`, because their expressions end up in the data layer too.
+  defp unstable_storage_refs(expression) do
+    {refs, _cache} = do_unstable_storage_refs(expression, %{})
+    Enum.uniq(refs)
+  end
+
+  defp do_unstable_storage_refs(expression, cache) do
+    {refs, cache} = reduce(expression, {[], cache}, &unstable_storage_step/2)
+    {Enum.reverse(refs), cache}
+  end
+
+  defp unstable_storage_step(%Ash.Query.Operator.IsNil{left: left, right: right}, acc) do
+    if nil_check_target?(left) do
+      {:skip, reduce(right, acc, &unstable_storage_step/2)}
+    else
+      {:cont, acc}
+    end
+  end
+
+  defp unstable_storage_step(
+         %Ref{attribute: %Calculation{} = calculation, resource: resource},
+         {refs, cache}
+       ) do
+    {nested, cache} = calculation_unstable_storage_refs(calculation, resource, cache)
+    {:skip, {Enum.reverse(nested, refs), cache}}
+  end
+
+  defp unstable_storage_step(
+         %Ref{attribute: %Ash.Resource.Attribute{type: type, constraints: constraints}} = ref,
+         {refs, cache} = acc
+       ) do
+    if Ash.Type.storage_stability(type, constraints) == :stable,
+      do: {:skip, acc},
+      else: {:skip, {[ref | refs], cache}}
+  end
+
+  defp unstable_storage_step(%Ash.Query.Exists{expr: expr}, acc),
+    do: {:skip, reduce(expr, acc, &unstable_storage_step/2)}
+
+  defp unstable_storage_step(_expression, acc), do: {:cont, acc}
+
+  defp nil_check_target?(%Ref{attribute: %Calculation{}}), do: false
+  defp nil_check_target?(%Ref{}), do: true
+  defp nil_check_target?(_), do: false
+
+  # A calculation can be referenced from many places. `cache` holds the result
+  # for each calculation, found with `===` like in `calculation_refs/4`.
+  defp calculation_unstable_storage_refs(calculation, resource, cache) do
+    if Ash.Resource.Calculation.has_expression?(calculation.module) do
+      bucket = {resource, calculation.name}
+      key = {resource, calculation}
+      entries = Map.get(cache, bucket, [])
+
+      case Enum.find(entries, fn {entry_key, _} -> entry_key === key end) do
+        {_, refs} ->
+          {refs, cache}
+
+        nil ->
+          {refs, cache} =
+            calculation.module
+            |> Ash.Resource.Calculation.expression(calculation.opts, calculation.context)
+            |> hydrate_refs(%{resource: resource, relationship_path: [], public?: false})
+            |> case do
+              {:ok, expression} -> do_unstable_storage_refs(expression, cache)
+              _ -> {[], cache}
+            end
+
+          refs = Enum.uniq(refs)
+          {refs, Map.update(cache, bucket, [{key, refs}], &[{key, refs} | &1])}
+      end
+    else
+      {[], cache}
+    end
+  end
+
+  # This handles manually added calculations and aggregates
+  defp filterable_errors(%{attribute: field} = ref) do
+    case Map.fetch(field, :filterable?) do
+      :error ->
+        []
+
+      {:ok, true} ->
+        []
+
+      {:ok, false} ->
+        [Ash.Error.Query.InvalidFilterReference.exception(field: field.name)]
+
+      {:ok, :simple_equality} ->
+        if ref.simple_equality? do
+          []
+        else
+          [
+            Ash.Error.Query.InvalidFilterReference.exception(
+              field: field.name,
+              simple_equality?: true
+            )
+          ]
+        end
     end
   end
 

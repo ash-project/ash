@@ -373,7 +373,6 @@ defmodule Ash.Type.EncryptedTest do
       end)
 
     assert output =~ "Unsafe.ssn: set `sensitive? true`"
-    assert output =~ "Unsafe.ssn: set `filterable? false`"
     assert output =~ "Unsafe.ssn: do not make the attribute public"
     refute output =~ "Unsafe.born_on"
   end
