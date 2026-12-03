@@ -354,6 +354,51 @@ defmodule Ash.Test.Type.StorageStabilityTest do
     end
   end
 
+  test "identities cannot use attributes with unstable storage" do
+    output =
+      ExUnit.CaptureIO.capture_io(:stderr, fn ->
+        defmodule UnstableIdentity do
+          @moduledoc false
+          use Ash.Resource,
+            domain: Ash.Test.Type.StorageStabilityTest.Domain,
+            validate_domain_inclusion?: false,
+            data_layer: Ash.DataLayer.Ets
+
+          attributes do
+            uuid_primary_key :id
+            attribute :secret, Ash.Test.Type.StorageStabilityTest.Scrambled, public?: true
+          end
+
+          identities do
+            identity :unique_secret, [:secret]
+          end
+        end
+      end)
+
+    assert output =~ "Identity keys must have stable storage, but :secret does not"
+  end
+
+  test "primary keys cannot have unstable storage" do
+    output =
+      ExUnit.CaptureIO.capture_io(:stderr, fn ->
+        defmodule UnstablePrimaryKey do
+          @moduledoc false
+          use Ash.Resource,
+            domain: Ash.Test.Type.StorageStabilityTest.Domain,
+            validate_domain_inclusion?: false,
+            data_layer: Ash.DataLayer.Ets
+
+          attributes do
+            attribute :id, Ash.Test.Type.StorageStabilityTest.Scrambled,
+              primary_key?: true,
+              allow_nil?: false
+          end
+        end
+      end)
+
+    assert output =~ "Primary keys must have stable storage, but :id does not"
+  end
+
   test "upserts cannot compute values from incoming values with unstable storage" do
     changeset =
       Thing
@@ -364,6 +409,31 @@ defmodule Ash.Test.Type.StorageStabilityTest do
 
     assert Exception.message(Ash.Error.to_error_class(changeset.errors)) =~
              "because its storage is unstable"
+  end
+
+  test "multitenancy cannot use attributes with unstable storage" do
+    output =
+      ExUnit.CaptureIO.capture_io(:stderr, fn ->
+        defmodule UnstableTenant do
+          @moduledoc false
+          use Ash.Resource,
+            domain: Ash.Test.Type.StorageStabilityTest.Domain,
+            validate_domain_inclusion?: false,
+            data_layer: Ash.DataLayer.Ets
+
+          multitenancy do
+            strategy :attribute
+            attribute :tenant
+          end
+
+          attributes do
+            uuid_primary_key :id
+            attribute :tenant, Ash.Test.Type.StorageStabilityTest.Scrambled, public?: true
+          end
+        end
+      end)
+
+    assert output =~ "Attribute tenant used in multitenancy configuration has unstable storage"
   end
 
   test "the manifest offers only is_nil for attributes with unstable storage" do
