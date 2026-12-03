@@ -1321,7 +1321,7 @@ defmodule Ash.Actions.Update.Bulk do
   defp enforce_min_bulk_strategy(opts, resource, action) do
     action =
       if is_atom(action) do
-        Ash.Resource.Info.action(resource, action, :update)
+        Ash.Resource.Info.action(resource, action)
       else
         action
       end
