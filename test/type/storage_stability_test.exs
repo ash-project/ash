@@ -219,6 +219,16 @@ defmodule Ash.Test.Type.StorageStabilityTest do
     assert_raise Ash.Error.Invalid, fn ->
       Thing |> Ash.Query.sort(:secret) |> Ash.read!()
     end
+
+    assert_raise Ash.Error.Invalid, fn ->
+      Thing |> Ash.Query.distinct(:name) |> Ash.Query.distinct_sort(secret: :asc) |> Ash.read!()
+    end
+
+    assert [] =
+             Thing
+             |> Ash.Query.distinct(:name)
+             |> Ash.Query.distinct_sort(name: :desc)
+             |> Ash.read!()
   end
 
   describe "filters" do
