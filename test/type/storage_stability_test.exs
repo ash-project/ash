@@ -74,6 +74,10 @@ defmodule Ash.Test.Type.StorageStabilityTest do
       attribute :hidden, Scrambled, constraints: [stability: :opaque], public?: true
       attribute :plain, Scrambled, constraints: [stability: :stable], public?: true
     end
+
+    calculations do
+      calculate :secret_copy, :string, expr(secret), public?: true
+    end
   end
 
   defmodule Domain do
@@ -107,5 +111,68 @@ defmodule Ash.Test.Type.StorageStabilityTest do
     assert_raise Ash.Error.Invalid, fn ->
       Thing |> Ash.Query.sort(:secret) |> Ash.read!()
     end
+  end
+
+  describe "filters" do
+    setup do
+      Thing |> Ash.Changeset.for_create(:create, %{secret: "a", hidden: "b"}) |> Ash.create!()
+      Thing |> Ash.Changeset.for_create(:create, %{}) |> Ash.create!()
+      :ok
+    end
+
+    test "allow attributes with unstable storage in is_nil checks" do
+      assert [%{secret: "a"}] = Thing |> Ash.Query.filter(not is_nil(secret)) |> Ash.read!()
+      assert [%{secret: nil}] = Thing |> Ash.Query.filter(is_nil(secret)) |> Ash.read!()
+      assert [%{hidden: "b"}] = Thing |> Ash.Query.filter(not is_nil(hidden)) |> Ash.read!()
+    end
+
+    test "reject other references to attributes with unstable storage" do
+      error =
+        assert_raise Ash.Error.Invalid, fn ->
+          Thing |> Ash.Query.filter(secret == "a") |> Ash.read!()
+        end
+
+      assert Exception.message(error) =~ "except in is_nil checks"
+
+      assert_raise Ash.Error.Invalid, fn ->
+        Thing |> Ash.Query.filter(is_nil(secret) or secret == "a") |> Ash.read!()
+      end
+
+      assert_raise Ash.Error.Invalid, fn ->
+        Thing |> Ash.Query.filter(hidden == "b") |> Ash.read!()
+      end
+
+      assert [] = Thing |> Ash.Query.filter(plain == "x") |> Ash.read!()
+    end
+
+    test "reject references through calculations" do
+      error =
+        assert_raise Ash.Error.Invalid, fn ->
+          Thing |> Ash.Query.filter(secret_copy == "a") |> Ash.read!()
+        end
+
+      assert Exception.message(error) =~ "secret cannot be referenced in filters"
+    end
+
+    test "reject references in unrelated exists" do
+      error =
+        assert_raise Ash.Error.Invalid, fn ->
+          Thing |> Ash.Query.filter(exists(Thing, secret == "a")) |> Ash.read!()
+        end
+
+      assert Exception.message(error) =~ "secret cannot be referenced in filters"
+    end
+  end
+
+  test "the manifest offers only is_nil for attributes with unstable storage" do
+    {filter_caps, _} = Ash.Info.Manifest.Generator.CapabilitiesBuilder.build()
+    resource = Ash.Info.Manifest.Generator.ResourceBuilder.build(Thing, [], filter_caps)
+
+    secret = resource.fields[:secret]
+    assert secret.filterable?
+    refute secret.sortable?
+    assert Enum.map(secret.filter_operators, & &1.name) == [:is_nil]
+    assert secret.filter_functions == []
+    assert Enum.any?(resource.fields[:plain].filter_operators, &(&1.name == :==))
   end
 end
