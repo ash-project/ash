@@ -97,6 +97,7 @@ defmodule Ash.Actions.Destroy.Bulk do
         opts =
           opts
           |> set_strategy(query.resource)
+          |> select(query.resource)
           |> enforce_min_bulk_strategy(query.resource, action)
 
         opts =
