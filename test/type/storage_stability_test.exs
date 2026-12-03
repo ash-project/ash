@@ -57,6 +57,7 @@ defmodule Ash.Test.Type.StorageStabilityTest do
       attribute :secret, Scrambled, public?: true
       attribute :hidden, Scrambled, constraints: [stability: :opaque], public?: true
       attribute :plain, Scrambled, constraints: [stability: :stable], public?: true
+      attribute :holder_id, :uuid, public?: true
     end
 
     calculations do
@@ -66,12 +67,54 @@ defmodule Ash.Test.Type.StorageStabilityTest do
     end
   end
 
+  defmodule Holder do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Type.StorageStabilityTest.Domain,
+      data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    actions do
+      defaults [:read, create: :*]
+    end
+
+    attributes do
+      uuid_primary_key :id
+    end
+
+    relationships do
+      has_many :things, Ash.Test.Type.StorageStabilityTest.Thing, public?: true
+    end
+
+    aggregates do
+      count :secret_count, :things, field: :secret
+      first :first_secret, :things, :secret
+      list :secrets, :things, :secret
+      exists :has_secret, :things, filter: expr(not is_nil(secret))
+      max :max_secret, :things, :secret
+      count :unique_secret_count, :things, field: :secret, uniq?: true
+      list :secret_copies, :things, :secret_copy
+    end
+  end
+
+  defmodule CountingAggregate do
+    @moduledoc false
+    use Ash.Resource.Aggregate.CustomAggregate
+
+    @impl true
+    def min_supported_storage_stability(_opts), do: :runtime
+  end
+
   defmodule Domain do
     @moduledoc false
     use Ash.Domain, validate_config_inclusion?: false
 
     resources do
       resource Thing
+      resource Holder
     end
   end
 
@@ -176,6 +219,56 @@ defmodule Ash.Test.Type.StorageStabilityTest do
     test "allow attributes with opaque storage in is_nil checks" do
       assert [%{hidden_present?: true}] =
                Thing |> Ash.Query.load(:hidden_present?) |> Ash.read!()
+    end
+  end
+
+  describe "aggregates" do
+    setup do
+      holder = Holder |> Ash.Changeset.for_create(:create, %{}) |> Ash.create!()
+
+      Thing
+      |> Ash.Changeset.for_create(:create, %{secret: "a", holder_id: holder.id})
+      |> Ash.create!()
+
+      %{holder: holder}
+    end
+
+    test "count, return and check the existence of values with unstable storage", %{
+      holder: holder
+    } do
+      assert %{secret_count: 1, first_secret: "a", secrets: ["a"], has_secret: true} =
+               Ash.load!(holder, [:secret_count, :first_secret, :secrets, :has_secret])
+    end
+
+    test "cannot compare values with unstable storage", %{holder: holder} do
+      for aggregate <- [:max_secret, :unique_secret_count] do
+        error =
+          assert_raise Ash.Error.Invalid, fn -> Ash.load!(holder, aggregate) end
+
+        assert Exception.message(error) =~ "because its storage is not stable"
+      end
+    end
+
+    test "cannot use expression calculations on values with unstable storage", %{
+      holder: holder
+    } do
+      error = assert_raise Ash.Error.Invalid, fn -> Ash.load!(holder, :secret_copies) end
+      assert Exception.message(error) =~ "references secret, whose storage is unstable"
+    end
+
+    test "report the least stable storage they support" do
+      assert Ash.Query.Aggregate.min_supported_storage_stability(:list, false) == :opaque
+      assert Ash.Query.Aggregate.min_supported_storage_stability(:list, true) == :stable
+      assert Ash.Query.Aggregate.min_supported_storage_stability(:max, false) == :stable
+
+      assert Ash.Query.Aggregate.min_supported_storage_stability(
+               :custom,
+               false,
+               {CountingAggregate, []}
+             ) == :runtime
+
+      assert Ash.Query.Aggregate.min_supported_storage_stability(:custom, false, {Thing, []}) ==
+               :stable
     end
   end
 
