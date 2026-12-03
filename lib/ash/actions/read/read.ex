@@ -5513,6 +5513,24 @@ defmodule Ash.Actions.Read do
     |> Enum.any?()
   end
 
+  # The data layer evaluates the expression of the field, so it cannot use values with unstable
+  # storage. The expression can depend on the actor, so it is checked only here.
+  defp validate_aggregate_field_storage(field, expr) do
+    case Ash.Filter.unstable_storage_refs(expr) do
+      [] ->
+        :ok
+
+      [ref | _] ->
+        {:error,
+         Ash.Error.Query.InvalidQuery.exception(
+           field: field.name,
+           message:
+             "aggregates cannot use #{field.name}, because it references " <>
+               "#{ref.attribute.name}, whose storage is unstable"
+         )}
+    end
+  end
+
   defp aggregate_field_with_related_filters(
          %{field: nil},
          _path_filters,
@@ -5602,7 +5620,8 @@ defmodule Ash.Actions.Read do
 
       # Aggregates are authorized according to their `authorize?` option, whatever the
       # calculation's is.
-      with {:ok, expr} <- do_filter_with_related(related_resource, expr, path_filters),
+      with :ok <- validate_aggregate_field_storage(field, expr),
+           {:ok, expr} <- do_filter_with_related(related_resource, expr, path_filters),
            {:ok, expr} <-
              authorize_expression_aggregates(
                expr,

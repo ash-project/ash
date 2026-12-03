@@ -11,6 +11,16 @@ defmodule Ash.Resource.Aggregate.CustomAggregate do
   @type t :: {module(), Keyword.t()}
   @callback describe(t()) :: String.t()
 
+  @doc """
+  The least stable storage of the aggregated field that this aggregate supports.
+
+  Storage stabilities go from `:stable` to `:runtime` to `:opaque`. Return
+  `:opaque` if the aggregate only counts or returns the stored values, and
+  does not compare them. Defaults to `:stable`. See
+  `c:Ash.Type.storage_stability/1`.
+  """
+  @callback min_supported_storage_stability(opts :: Keyword.t()) :: Ash.Type.storage_stability()
+
   defmacro __using__(_) do
     quote do
       @behaviour Ash.Resource.Aggregate.CustomAggregate
@@ -19,7 +29,9 @@ defmodule Ash.Resource.Aggregate.CustomAggregate do
         inspect({module, opts})
       end
 
-      defoverridable describe: 1
+      def min_supported_storage_stability(_opts), do: :stable
+
+      defoverridable describe: 1, min_supported_storage_stability: 1
     end
   end
 end
