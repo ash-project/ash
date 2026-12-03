@@ -6,6 +6,7 @@ defmodule Ash.Test.Sort.SortTest do
   @moduledoc false
   use ExUnit.Case, async: true
 
+  require Ash.Query
   require Ash.Sort
 
   alias Ash.Test.Domain, as: Domain
@@ -208,6 +209,129 @@ defmodule Ash.Test.Sort.SortTest do
     actions do
       default_accept :*
       defaults [:read, :create]
+    end
+  end
+
+  defmodule PolicyAuthor do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :name, :string, public?: true
+      attribute :nickname, :string, public?: true
+      attribute :hidden, :boolean, default: false, sortable?: false
+      attribute :nickname_hidden, :boolean, default: false, sortable?: false
+    end
+
+    policies do
+      policy always() do
+        authorize_if expr(hidden == false)
+      end
+    end
+
+    field_policies do
+      field_policy :nickname do
+        authorize_if expr(nickname_hidden == false)
+      end
+
+      field_policy :* do
+        authorize_if always()
+      end
+    end
+
+    actions do
+      defaults [:read, create: [:name, :nickname, :hidden, :nickname_hidden]]
+    end
+  end
+
+  defmodule NicknameAuthor do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :nickname, :string, public?: true
+      attribute :nickname_hidden, :boolean, default: false, sortable?: false
+    end
+
+    policies do
+      policy always() do
+        authorize_if always()
+      end
+    end
+
+    field_policies do
+      field_policy :nickname do
+        authorize_if expr(nickname_hidden == false)
+      end
+
+      field_policy :* do
+        authorize_if always()
+      end
+    end
+
+    actions do
+      defaults [:read, create: [:nickname, :nickname_hidden]]
+    end
+  end
+
+  defmodule ActorTitle do
+    @moduledoc false
+    use Ash.Resource.Calculation
+
+    # Needs the actor to build its expression.
+    @impl true
+    def expression(_opts, %{actor: %{id: id}}), do: expr(title <> ^id)
+  end
+
+  defmodule PolicyPost do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :title, :string, public?: true
+      attribute :internal_rank, :string, sortable?: false
+    end
+
+    relationships do
+      belongs_to :author, Ash.Test.Sort.SortTest.PolicyAuthor, public?: true
+      belongs_to :nickname_author, Ash.Test.Sort.SortTest.NicknameAuthor, public?: true
+    end
+
+    calculations do
+      calculate :author_name, :string, expr(author.name) do
+        public? true
+        authorize? true
+      end
+
+      calculate :ranked_title, :string, expr(title <> internal_rank), public?: true
+
+      calculate :actor_title, :string, ActorTitle, public?: true
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, :create, :destroy]
     end
   end
 
@@ -672,6 +796,10 @@ defmodule Ash.Test.Sort.SortTest do
     error
   end
 
+  defp sorted_titles(query, opts \\ [actor: %{id: "actor"}]) do
+    query |> Ash.read!(opts) |> Enum.map(& &1.title)
+  end
+
   describe "a sort on a calculation that refers to something that cannot be sorted on" do
     setup do
       author = Ash.create!(ReferenceAuthor, %{name: "author"})
@@ -743,6 +871,106 @@ defmodule Ash.Test.Sort.SortTest do
                    Ash.Sort.expr_sort(internal_reviewer.display_name, :string)
                  )
                )
+    end
+  end
+
+  describe "a sort whose read or field policies use an unsortable field" do
+    setup do
+      # The author of "by a" is hidden, so the actor can't read it. The author
+      # of "by y" can be read, but its nickname is hidden by a field policy.
+      # Each post's nickname author can be read, and only the nickname of
+      # "by y"'s is hidden.
+      for {title, author} <- [
+            {"by z", %{name: "z", nickname: "zz"}},
+            {"by y", %{name: "y", nickname: "aa", nickname_hidden: true}},
+            {"by a", %{name: "a", nickname: "a", hidden: true}}
+          ] do
+        nickname_author =
+          Ash.create!(NicknameAuthor, Map.take(author, [:nickname, :nickname_hidden]))
+
+        author = Ash.create!(PolicyAuthor, author, authorize?: false)
+
+        Ash.create!(PolicyPost, %{
+          title: title,
+          author_id: author.id,
+          nickname_author_id: nickname_author.id
+        })
+      end
+
+      :ok
+    end
+
+    test "is not refused through a relationship whose read policy uses one, and sees only readable records" do
+      assert ["by y", "by z", "by a"] ==
+               sorted_titles(Ash.Query.sort_input(PolicyPost, "author.name"))
+    end
+
+    test "is not refused through a relationship whose field policy uses one, and sees only visible values" do
+      assert ["by a", "by z", "by y"] ==
+               sorted_titles(Ash.Query.sort_input(PolicyPost, "nickname_author.nickname"))
+    end
+
+    test "is not refused on a field whose own field policy uses one" do
+      assert ["z", "y"] ==
+               PolicyAuthor
+               |> Ash.Query.sort_input("nickname")
+               |> Ash.read!(actor: %{id: "actor"})
+               |> Enum.map(& &1.name)
+    end
+
+    test "is not refused for a calculation that authorizes its related data" do
+      assert ["by y", "by z", "by a"] ==
+               sorted_titles(Ash.Query.sort_input(PolicyPost, "author_name"))
+    end
+
+    test "checks the sort again with the actor that its calculations need" do
+      query =
+        PolicyPost
+        |> Ash.Query.sort_input("author.name")
+        |> Ash.Query.sort(:actor_title)
+
+      assert {:ok, 3} = Ash.count(query, actor: %{id: "actor"})
+      assert ["by y", "by z", "by a"] == sorted_titles(query)
+    end
+
+    test "still orders an atomic bulk destroy by what the actor can read" do
+      assert %Ash.BulkResult{records: [%{title: "by y"}]} =
+               PolicyPost
+               |> Ash.Query.sort_input("author.name")
+               |> Ash.Query.limit(1)
+               |> Ash.bulk_destroy!(:destroy, %{},
+                 strategy: [:atomic],
+                 actor: %{id: "actor"},
+                 return_records?: true
+               )
+    end
+
+    test "still refuses the rest of the sort when it refers to a field that can't be sorted on" do
+      assert %Ash.Error.Query.UnsortableField{field: :ranked_title, resource: PolicyPost} =
+               PolicyPost
+               |> Ash.Query.sort_input("author.name")
+               |> Ash.Query.sort(:ranked_title)
+               |> reference_sort_error()
+    end
+
+    test "is not refused on a distinct query" do
+      assert ["by y", "by z", "by a"] ==
+               PolicyPost
+               |> Ash.Query.sort_input("author.name")
+               |> Ash.Query.distinct(:title)
+               |> sorted_titles()
+    end
+
+    test "still refuses a sort that a before_transaction hook adds" do
+      assert %Ash.Error.Query.UnsortableField{field: :ranked_title, resource: PolicyPost} =
+               PolicyPost
+               |> Ash.Query.before_transaction(&Ash.Query.sort(&1, :ranked_title))
+               |> reference_sort_error()
+    end
+
+    test "without authorization, sorts on every record's value" do
+      assert ["by a", "by y", "by z"] ==
+               sorted_titles(Ash.Query.sort_input(PolicyPost, "author.name"), authorize?: false)
     end
   end
 end
