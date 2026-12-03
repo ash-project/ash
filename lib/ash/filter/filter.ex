@@ -456,6 +456,44 @@ defmodule Ash.Filter do
     Enum.uniq(refs)
   end
 
+  @doc false
+  def unstable_storage_refs(expression, resource) do
+    {refs, _cache} = unstable_storage_refs_in(expression, resource, %{})
+    Enum.uniq(refs)
+  end
+
+  # Hydrates the expression first. If that fails, looks the referenced
+  # attributes up by name, so that a failure never hides unstable storage.
+  defp unstable_storage_refs_in(expression, resource, cache) do
+    case hydrate_refs(expression, %{resource: resource, relationship_path: [], public?: false}) do
+      {:ok, expression} ->
+        do_unstable_storage_refs(expression, cache)
+
+      _ ->
+        refs =
+          expression
+          |> list_refs()
+          |> Enum.flat_map(fn
+            %Ref{attribute: name, relationship_path: path} = ref
+            when is_atom(name) or is_binary(name) ->
+              related = Ash.Resource.Info.related(resource, path)
+              attribute = related && Ash.Resource.Info.attribute(related, name)
+
+              if attribute &&
+                   Ash.Type.storage_stability(attribute.type, attribute.constraints) != :stable do
+                [%{ref | attribute: attribute, resource: related}]
+              else
+                []
+              end
+
+            _ ->
+              []
+          end)
+
+        {refs, cache}
+    end
+  end
+
   defp do_unstable_storage_refs(expression, cache) do
     {refs, cache} = reduce(expression, {[], cache}, &unstable_storage_step/2)
     {Enum.reverse(refs), cache}
@@ -556,11 +594,7 @@ defmodule Ash.Filter do
           {refs, cache} =
             calculation.module
             |> Ash.Resource.Calculation.expression(calculation.opts, calculation.context)
-            |> hydrate_refs(%{resource: resource, relationship_path: [], public?: false})
-            |> case do
-              {:ok, expression} -> do_unstable_storage_refs(expression, cache)
-              _ -> {[], cache}
-            end
+            |> unstable_storage_refs_in(resource, cache)
 
           refs = Enum.uniq(refs)
           {refs, Map.update(cache, bucket, [{key, refs}], &[{key, refs} | &1])}

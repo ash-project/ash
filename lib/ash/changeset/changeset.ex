@@ -1155,19 +1155,13 @@ defmodule Ash.Changeset do
   defp unstable_storage_reason(changeset, expr) do
     expr = rewrite_atomics(changeset, expr)
 
-    case Ash.Filter.hydrate_refs(expr, %{resource: changeset.resource, public?: false}) do
-      {:ok, hydrated} ->
-        case Ash.Filter.unstable_storage_refs(hydrated) do
-          [] ->
-            nil
-
-          [ref | _] ->
-            "the data layer cannot evaluate #{inspect(ref.attribute.name)}, " <>
-              "because its storage is unstable"
-        end
-
-      _ ->
+    case Ash.Filter.unstable_storage_refs(expr, changeset.resource) do
+      [] ->
         nil
+
+      [ref | _] ->
+        "the data layer cannot evaluate #{inspect(ref.attribute.name)}, " <>
+          "because its storage is unstable"
     end
   end
 
