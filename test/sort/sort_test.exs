@@ -6,6 +6,8 @@ defmodule Ash.Test.Sort.SortTest do
   @moduledoc false
   use ExUnit.Case, async: true
 
+  require Ash.Sort
+
   alias Ash.Test.Domain, as: Domain
 
   defmodule Author do
@@ -150,6 +152,62 @@ defmodule Ash.Test.Sort.SortTest do
     attributes do
       uuid_primary_key :id
       attribute :title, :string, public?: true
+    end
+  end
+
+  defmodule ReferenceAuthor do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :name, :string, public?: true
+      attribute :internal_score, :string, sortable?: false
+    end
+
+    calculations do
+      calculate :display_name, :string, expr(name <> internal_score), public?: true
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, :create]
+    end
+  end
+
+  defmodule ReferencePost do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :title, :string, public?: true
+      attribute :internal_rank, :string, sortable?: false
+    end
+
+    relationships do
+      belongs_to :author, Ash.Test.Sort.SortTest.ReferenceAuthor, public?: true
+      belongs_to :internal_reviewer, Ash.Test.Sort.SortTest.ReferenceAuthor, sortable?: false
+    end
+
+    calculations do
+      calculate :ranked_title, :string, expr(title <> internal_rank), public?: true
+      calculate :reviewed_title, :string, expr(title <> internal_reviewer.name), public?: true
+      calculate :nested_title, :string, expr(ranked_title <> "!"), public?: true
+      calculate :shouted_title, :string, expr(title <> "!"), public?: true
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, :create]
     end
   end
 
@@ -810,6 +868,85 @@ defmodule Ash.Test.Sort.SortTest do
                not_loaded
                |> Ash.Actions.Sort.runtime_sort([title: :desc], domain: Domain)
                |> Enum.map(& &1.id)
+    end
+  end
+
+  defp reference_sort_error(query) do
+    assert {:error, %Ash.Error.Invalid{errors: [error]}} = Ash.read(query)
+    error
+  end
+
+  describe "a sort on a calculation that refers to something that cannot be sorted on" do
+    setup do
+      author = Ash.create!(ReferenceAuthor, %{name: "author"})
+      Ash.create!(ReferencePost, %{title: "title", author_id: author.id})
+      :ok
+    end
+
+    test "a sort on a calculation names the calculation, not a private field or relationship it refers to" do
+      for {query, field} <- [
+            {Ash.Query.sort_input(ReferencePost, "ranked_title"), :ranked_title},
+            {Ash.Query.sort_input(ReferencePost, "reviewed_title"), :reviewed_title},
+            {Ash.Query.sort_input(ReferencePost, "nested_title"), :nested_title},
+            {Ash.Query.sort(ReferencePost, :ranked_title), :ranked_title}
+          ] do
+        assert %Ash.Error.Query.UnsortableField{
+                 field: ^field,
+                 resource: ReferencePost,
+                 reason: :reference
+               } =
+                 error = reference_sort_error(query)
+
+        refute Exception.message(error) =~ "internal"
+      end
+    end
+
+    test "a sort through a relationship names the related calculation" do
+      assert %Ash.Error.Query.UnsortableField{
+               field: :display_name,
+               resource: ReferenceAuthor,
+               reason: :reference
+             } =
+               error =
+               reference_sort_error(Ash.Query.sort_input(ReferencePost, "author.display_name"))
+
+      refute Exception.message(error) =~ "internal"
+    end
+
+    test "an expression that refers to several calculations names the one that can't be sorted on" do
+      assert %Ash.Error.Query.UnsortableField{
+               field: :ranked_title,
+               resource: ReferencePost,
+               reason: :reference
+             } =
+               reference_sort_error(
+                 Ash.Query.sort(
+                   ReferencePost,
+                   Ash.Sort.expr_sort(shouted_title <> ranked_title, :string)
+                 )
+               )
+
+      assert %Ash.Error.Query.UnsortableField{
+               field: :display_name,
+               resource: ReferenceAuthor,
+               reason: :reference
+             } =
+               reference_sort_error(
+                 Ash.Query.sort(
+                   ReferencePost,
+                   Ash.Sort.expr_sort(shouted_title <> author.display_name, :string)
+                 )
+               )
+    end
+
+    test "a sort built with expr_sort still names the unsortable relationship it goes through" do
+      assert %Ash.Error.Query.UnsortableField{field: :internal_reviewer, resource: ReferencePost} =
+               reference_sort_error(
+                 Ash.Query.sort(
+                   ReferencePost,
+                   Ash.Sort.expr_sort(internal_reviewer.display_name, :string)
+                 )
+               )
     end
   end
 end

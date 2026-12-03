@@ -1910,7 +1910,10 @@ defmodule Ash.Actions.Read do
 
   defp hydrate_sort_calculation(query, calc, direction) do
     with {:ok, [{calc, expression}]} <- hydrate_calculations(query, [calc]),
-         :ok <- Ash.Sort.validate_expression_refs(query.resource, expression) do
+         :ok <-
+           Ash.Sort.validate_expression_refs(query.resource, expression,
+             calculation: calc.calc_name
+           ) do
       {:ok,
        {%{calc | module: Ash.Resource.Calculation.Expression, opts: [expr: expression]},
         direction}}
@@ -2590,6 +2593,7 @@ defmodule Ash.Actions.Read do
 
     expanded_calc = %Ash.Query.Calculation{
       name: calc.name,
+      calc_name: calc.calc_name,
       module: Ash.Resource.Calculation.Expression,
       opts: [expr: expr],
       type: calc.type,
