@@ -6,7 +6,6 @@ defmodule Ash.Test.Sort.SortTest do
   @moduledoc false
   use ExUnit.Case, async: true
 
-  require Ash.Query
   require Ash.Sort
 
   alias Ash.Test.Domain, as: Domain
@@ -737,47 +736,16 @@ defmodule Ash.Test.Sort.SortTest do
       end
     end
 
-    test "expression sorts reject references to unsortable fields and relationships at read time" do
+    test "expression sorts the developer writes are trusted to refer to unsortable fields and relationships" do
       require Ash.Sort
 
-      assert {:error,
-              %Ash.Error.Invalid{
-                errors: [
-                  %Ash.Error.Query.UnsortableField{
-                    resource: Ash.Test.Sort.SortTest.Post,
-                    field: :unsortable_title
-                  }
-                ]
-              }} =
-               Post
-               |> Ash.Query.sort(Ash.Sort.expr_sort(unsortable_title, :string))
-               |> Ash.read()
-
-      assert {:error,
-              %Ash.Error.Invalid{
-                errors: [
-                  %Ash.Error.Query.UnsortableField{
-                    resource: Ash.Test.Sort.SortTest.Author,
-                    field: :unsortable_name
-                  }
-                ]
-              }} =
-               Post
-               |> Ash.Query.sort(Ash.Sort.expr_sort(author.unsortable_name, :string))
-               |> Ash.read()
-
-      assert {:error,
-              %Ash.Error.Invalid{
-                errors: [
-                  %Ash.Error.Query.UnsortableField{
-                    resource: Ash.Test.Sort.SortTest.Post,
-                    field: :unsortable_author
-                  }
-                ]
-              }} =
-               Post
-               |> Ash.Query.sort(Ash.Sort.expr_sort(unsortable_author.name, :string))
-               |> Ash.read()
+      for expr_sort <- [
+            Ash.Sort.expr_sort(unsortable_title, :string),
+            Ash.Sort.expr_sort(author.unsortable_name, :string),
+            Ash.Sort.expr_sort(unsortable_author.name, :string)
+          ] do
+        assert {:ok, _} = Post |> Ash.Query.sort(expr_sort) |> Ash.read()
+      end
     end
 
     test "nested sorts enforce field and relationship flags" do
@@ -1015,8 +983,7 @@ defmodule Ash.Test.Sort.SortTest do
       for {query, field} <- [
             {Ash.Query.sort_input(ReferencePost, "ranked_title"), :ranked_title},
             {Ash.Query.sort_input(ReferencePost, "reviewed_title"), :reviewed_title},
-            {Ash.Query.sort_input(ReferencePost, "nested_title"), :nested_title},
-            {Ash.Query.sort(ReferencePost, :ranked_title), :ranked_title}
+            {Ash.Query.sort_input(ReferencePost, "nested_title"), :nested_title}
           ] do
         assert %Ash.Error.Query.UnsortableField{
                  field: ^field,
@@ -1041,40 +1008,21 @@ defmodule Ash.Test.Sort.SortTest do
       refute Exception.message(error) =~ "internal"
     end
 
-    test "an expression that refers to several calculations names the one that can't be sorted on" do
-      assert %Ash.Error.Query.UnsortableField{
-               field: :ranked_title,
-               resource: ReferencePost,
-               reason: :reference
-             } =
-               reference_sort_error(
-                 Ash.Query.sort(
-                   ReferencePost,
-                   Ash.Sort.expr_sort(shouted_title <> ranked_title, :string)
-                 )
-               )
-
-      assert %Ash.Error.Query.UnsortableField{
-               field: :display_name,
-               resource: ReferenceAuthor,
-               reason: :reference
-             } =
-               reference_sort_error(
-                 Ash.Query.sort(
-                   ReferencePost,
-                   Ash.Sort.expr_sort(shouted_title <> author.display_name, :string)
-                 )
-               )
-    end
-
-    test "a sort built with expr_sort still names the unsortable relationship it goes through" do
-      assert %Ash.Error.Query.UnsortableField{field: :internal_reviewer, resource: ReferencePost} =
-               reference_sort_error(
-                 Ash.Query.sort(
-                   ReferencePost,
-                   Ash.Sort.expr_sort(internal_reviewer.display_name, :string)
-                 )
-               )
+    test "a sort the developer writes is trusted to refer to what can't be sorted on" do
+      for query <- [
+            Ash.Query.sort(ReferencePost, :ranked_title),
+            Ash.Query.sort(
+              ReferencePost,
+              Ash.Sort.expr_sort(shouted_title <> ranked_title, :string)
+            ),
+            Ash.Query.sort(
+              ReferencePost,
+              Ash.Sort.expr_sort(internal_reviewer.display_name, :string)
+            ),
+            Ash.Query.before_transaction(ReferencePost, &Ash.Query.sort(&1, :ranked_title))
+          ] do
+        assert {:ok, [_]} = Ash.read(query)
+      end
     end
   end
 
@@ -1149,11 +1097,11 @@ defmodule Ash.Test.Sort.SortTest do
                )
     end
 
-    test "still refuses the rest of the sort when it refers to a field that can't be sorted on" do
+    test "still refuses the rest of the input sort when it refers to a field that can't be sorted on" do
       assert %Ash.Error.Query.UnsortableField{field: :ranked_title, resource: PolicyPost} =
                PolicyPost
                |> Ash.Query.sort_input("author.name")
-               |> Ash.Query.sort(:ranked_title)
+               |> Ash.Query.sort_input("ranked_title")
                |> reference_sort_error()
     end
 
@@ -1163,13 +1111,6 @@ defmodule Ash.Test.Sort.SortTest do
                |> Ash.Query.sort_input("author.name")
                |> Ash.Query.distinct(:title)
                |> sorted_titles()
-    end
-
-    test "still refuses a sort that a before_transaction hook adds" do
-      assert %Ash.Error.Query.UnsortableField{field: :ranked_title, resource: PolicyPost} =
-               PolicyPost
-               |> Ash.Query.before_transaction(&Ash.Query.sort(&1, :ranked_title))
-               |> reference_sort_error()
     end
 
     test "without authorization, sorts on every record's value" do

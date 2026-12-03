@@ -579,6 +579,7 @@ defmodule Ash.Actions.Read do
     with {:ok, %{valid?: true} = query} <- handle_multitenancy(query),
          query <- add_select_if_none_exists(query),
          pre_authorization_query <- query,
+         :ok <- validate_sort_input(query, opts),
          {:ok, query} <- authorize_query(query, opts),
          {:ok, sort} <-
            add_calc_context_to_sort(
@@ -609,16 +610,8 @@ defmodule Ash.Actions.Read do
                ),
              sort: sort
          } do
-      sort_before_hooks = Map.take(query, [:sort, :distinct, :distinct_sort])
-
       case run_before_transaction_hooks(query) do
         {:ok, query} ->
-          # A sort that a hook changes is checked as it is, not as given.
-          sort_as_given =
-            if Map.take(query, [:sort, :distinct, :distinct_sort]) == sort_before_hooks,
-              do: pre_authorization_query,
-              else: query
-
           # Update calculation contexts with any context changes from before_transaction hooks
           query =
             add_calc_context_to_query(
@@ -680,8 +673,7 @@ defmodule Ash.Actions.Read do
                      opts[:authorize?],
                      query.tenant,
                      opts[:tracer],
-                     query.domain,
-                     sort_as_given
+                     query.domain
                    ),
                  {:ok, query} <-
                    hydrate_combinations(
@@ -831,6 +823,7 @@ defmodule Ash.Actions.Read do
     with {:ok, %{valid?: true} = query} <- handle_multitenancy(query),
          query <- add_select_if_none_exists(query),
          pre_authorization_query <- query,
+         :ok <- validate_sort_input(query, opts),
          {:ok, query} <- authorize_query(query, opts),
          {:ok, sort} <-
            add_calc_context_to_sort(
@@ -878,8 +871,7 @@ defmodule Ash.Actions.Read do
              opts[:authorize?],
              query.tenant,
              opts[:tracer],
-             query.domain,
-             pre_authorization_query
+             query.domain
            ),
          {:ok, query} <-
            hydrate_combinations(
@@ -1835,70 +1827,7 @@ defmodule Ash.Actions.Read do
     end
   end
 
-  # The check runs on the sort as hydrated, which includes the conditions that
-  # read and field policies add to it, so a field that only a policy refers to
-  # can get the sort refused. When that happens, the refused entry of `as_given`
-  # is checked again without authorizing it, and that decides.
-  defp hydrate_sort(query, actor, authorize?, tenant, tracer, domain, as_given) do
-    with {:ok, query} <- do_hydrate_sort(query, actor, authorize?, tenant, tracer, domain),
-         :ok <- validate_hydrated_sort(query, as_given, actor, tracer) do
-      {:ok, query}
-    end
-  end
-
-  defp validate_hydrated_sort(query, as_given, actor, tracer) do
-    Enum.reduce_while([:sort, :distinct, :distinct_sort], :ok, fn key, :ok ->
-      case validate_hydrated_sort_key(query, as_given, key, actor, tracer) do
-        :ok -> {:cont, :ok}
-        error -> {:halt, error}
-      end
-    end)
-  end
-
-  # Every step from the sort as given to the hydrated sort keeps one entry per
-  # entry, so a refused entry is checked again as given on its own. If the two
-  # don't line up, there's no entry as given to check, so the refusal stands.
-  defp validate_hydrated_sort_key(query, as_given, key, actor, tracer) do
-    hydrated = List.wrap(Map.get(query, key))
-    given = List.wrap(Map.get(as_given, key))
-
-    pairs =
-      if length(hydrated) == length(given),
-        do: Enum.zip(hydrated, given),
-        else: Enum.map(hydrated, &{&1, :unaligned})
-
-    Enum.reduce_while(pairs, :ok, fn {entry, given_entry}, :ok ->
-      case {validate_hydrated_sort_entry(query, entry), given_entry} do
-        {{:error, %Ash.Error.Query.UnsortableField{}} = error, :unaligned} ->
-          {:halt, error}
-
-        {{:error, %Ash.Error.Query.UnsortableField{}}, given_entry} ->
-          case validate_sort_entries(as_given, [given_entry], actor, tracer) do
-            :ok -> {:cont, :ok}
-            error -> {:halt, error}
-          end
-
-        {:ok, _} ->
-          {:cont, :ok}
-
-        {error, _} ->
-          {:halt, error}
-      end
-    end)
-  end
-
-  defp validate_hydrated_sort_entry(
-         query,
-         {%Ash.Query.Calculation{module: Ash.Resource.Calculation.Expression} = calc, _}
-       ) do
-    Ash.Sort.validate_expression_refs(query.resource, calc.opts[:expr],
-      calculation: calc.calc_name
-    )
-  end
-
-  defp validate_hydrated_sort_entry(_query, _entry), do: :ok
-
-  defp do_hydrate_sort(query, actor, authorize?, tenant, tracer, domain) do
+  defp hydrate_sort(query, actor, authorize?, tenant, tracer, domain) do
     [:sort, :distinct, :distinct_sort]
     |> Enum.reject(&(Map.get(query, &1) in [nil, []]))
     |> Enum.reduce_while({:ok, query}, fn key, {:ok, query} ->
@@ -1989,23 +1918,32 @@ defmodule Ash.Actions.Read do
     end
   end
 
-  # Checks what a sort refers to without authorizing it, so the conditions that
-  # read and field policies add don't count.
-  defp validate_sort_entries(query, entries, actor, tracer) do
-    Enum.reduce_while(entries, :ok, fn {field, _direction}, :ok ->
-      with {:ok, calc} <- sort_calculation(query, field),
-           :ok <- validate_sort_calculation(query, calc, actor, tracer) do
+  # A sort given as input can't refer to a field or relationship that can't be
+  # sorted on, even through a calculation. The fields it names were checked when
+  # it was given, and here the calculations it names are checked for what they
+  # refer to. This runs before authorization, so the conditions that read and
+  # field policies add to the sort don't count. Sorts that aren't input are
+  # written by the developer, and are trusted.
+  defp validate_sort_input(%{sort_input_indices: []}, _opts), do: :ok
+
+  defp validate_sort_input(query, opts) do
+    query.sort
+    |> Enum.with_index()
+    |> Enum.reduce_while(:ok, fn {{field, _direction}, index}, :ok ->
+      with true <- index in query.sort_input_indices,
+           {:ok, calc} <- sort_input_calculation(query, field),
+           :ok <- validate_sort_input_calculation(query, calc, opts) do
         {:cont, :ok}
       else
-        :none -> {:cont, :ok}
         {:error, error} -> {:halt, {:error, error}}
+        _ -> {:cont, :ok}
       end
     end)
   end
 
-  defp sort_calculation(_query, %Ash.Query.Calculation{} = calc), do: {:ok, calc}
+  defp sort_input_calculation(_query, %Ash.Query.Calculation{} = calc), do: {:ok, calc}
 
-  defp sort_calculation(query, field) when is_atom(field) do
+  defp sort_input_calculation(query, field) when is_atom(field) do
     case Ash.Resource.Info.field(query.resource, field) do
       %Ash.Resource.Calculation{} = calc ->
         Ash.Query.Calculation.from_resource_calculation(query.resource, calc,
@@ -2017,16 +1955,16 @@ defmodule Ash.Actions.Read do
     end
   end
 
-  defp sort_calculation(_query, _field), do: :none
+  defp sort_input_calculation(_query, _field), do: :none
 
-  defp validate_sort_calculation(query, calc, actor, tracer) do
+  defp validate_sort_input_calculation(query, calc, opts) do
     calc =
       add_calc_context(
         %{calc | authorize?: false},
-        actor,
+        opts[:actor],
         false,
         query.tenant,
-        tracer,
+        opts[:tracer],
         query.domain,
         query.resource,
         source_context: query.context
@@ -2060,8 +1998,7 @@ defmodule Ash.Actions.Read do
              query.context[:private][:authorize?],
              query.tenant,
              query.context[:private][:tracer],
-             query.domain,
-             aggregate.query
+             query.domain
            ) do
         {:ok, agg_query} ->
           aggregate = %{aggregate | query: agg_query}
@@ -5472,7 +5409,8 @@ defmodule Ash.Actions.Read do
       as_of: Ash.Temporal.resolve_read_as_of(query.as_of)
     ]
 
-    with {:ok, sort} <-
+    with :ok <- validate_sort_input(pre_authorization_query, opts),
+         {:ok, sort} <-
            add_calc_context_to_sort(
              query.sort,
              opts[:actor],
@@ -5505,8 +5443,7 @@ defmodule Ash.Actions.Read do
              opts[:authorize?],
              query.tenant,
              opts[:tracer],
-             query.domain,
-             pre_authorization_query
+             query.domain
            ),
          {:ok, query, _, _} <- authorize_related(query, pre_authorization_query, [], opts) do
       {:ok, query}
