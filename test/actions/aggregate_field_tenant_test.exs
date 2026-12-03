@@ -20,6 +20,17 @@ defmodule Ash.Test.Actions.AggregateFieldTenantTest do
     def expression(_opts, %{actor: %{counts_notes?: false}}), do: expr(0)
   end
 
+  defmodule NotesCount do
+    @moduledoc false
+    use Ash.Resource.Calculation
+
+    @impl true
+    def load(_query, _opts, _context), do: [:notes_count]
+
+    @impl true
+    def calculate(records, _opts, _context), do: Enum.map(records, & &1.notes_count)
+  end
+
   defmodule Group do
     @moduledoc false
     use Ash.Resource, domain: Ash.Test.Domain, data_layer: Ash.DataLayer.Ets
@@ -116,6 +127,9 @@ defmodule Ash.Test.Actions.AggregateFieldTenantTest do
       calculate :notes_calc, :integer, expr(notes_count + 0), public?: true
       calculate :inline_notes_calc, :integer, expr(count(notes)), public?: true
       calculate :nested_notes_calc, :integer, expr(notes_calc + 0), public?: true
+
+      # A calculation with no expression, which loads the aggregate it needs itself.
+      calculate :module_notes_calc, :integer, NotesCount, public?: true
 
       calculate :notes_calc_with_argument, :integer, expr(notes_count + ^arg(:add)) do
         public? true
@@ -459,10 +473,37 @@ defmodule Ash.Test.Actions.AggregateFieldTenantTest do
       }
     end
 
+    test "is read in its tenant when the read has another tenant", context do
+      %{by_org: by_org, by_group: by_group, tenant: tenant, other_tenant: other_tenant} = context
+
+      assert {:ok, [%{aggregates: %{n: 1}}]} =
+               by_org
+               |> Ash.Query.aggregate(:n, :count, :notes, tenant: tenant)
+               |> Ash.read(tenant: other_tenant)
+
+      assert {:ok, [%{aggregates: %{n: 1}}]} =
+               by_group
+               |> Ash.Query.aggregate(:n, :count, [:orgs, :notes], tenant: tenant)
+               |> Ash.read(tenant: other_tenant)
+    end
+
+    test "keeps its tenant next to an aggregate with another tenant", context do
+      %{by_group: by_group, tenant: tenant, other_tenant: other_tenant} = context
+
+      query =
+        by_group
+        |> Ash.Query.aggregate(:n, :count, [:orgs, :notes], tenant: tenant)
+        |> Ash.Query.aggregate(:other, :count, [:orgs, :notes], tenant: other_tenant)
+
+      for opts <- [[], [tenant: tenant], [tenant: other_tenant]] do
+        assert {:ok, [%{aggregates: %{n: 1, other: 2}}]} = Ash.read(query, opts)
+      end
+    end
+
     test "has its field read in its tenant when the read has another tenant", context do
       %{by_group: by_group, tenant: tenant, other_tenant: other_tenant} = context
 
-      for field <- [:notes_count, :notes_calc] do
+      for field <- [:notes_count, :notes_calc, :module_notes_calc] do
         assert {:ok, [%{aggregates: %{n: 1}}]} =
                  by_group
                  |> Ash.Query.aggregate(:n, :sum, :orgs, field: field, tenant: tenant)
@@ -485,11 +526,27 @@ defmodule Ash.Test.Actions.AggregateFieldTenantTest do
       end
     end
 
+    test "has its sort read in its tenant", context do
+      %{by_group: by_group, tenant: tenant, other_tenant: other_tenant} = context
+
+      for sort <- [:notes_count, :notes_calc], opts <- [[], [tenant: other_tenant]] do
+        assert {:ok, [%{aggregates: %{n: "org"}}]} =
+                 by_group
+                 |> Ash.Query.aggregate(:n, :first, :orgs,
+                   field: :name,
+                   query: [sort: [{sort, :desc}]],
+                   tenant: tenant
+                 )
+                 |> Ash.read(opts)
+      end
+    end
+
     test "has its field read in its tenant by Ash.aggregate", context do
       %{group: group, tenant: tenant, other_tenant: other_tenant} = context
       query = Ash.Query.filter(Org, group_id == ^group.id)
 
-      for field <- [:notes_count, :notes_calc], opts <- [[], [tenant: other_tenant]] do
+      for field <- [:notes_count, :notes_calc, :module_notes_calc],
+          opts <- [[], [tenant: other_tenant]] do
         assert {:ok, %{n: 1}} =
                  Ash.aggregate(query, {:n, :sum, field: field, tenant: tenant}, opts)
       end

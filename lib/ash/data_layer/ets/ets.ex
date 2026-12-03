@@ -1015,6 +1015,8 @@ defmodule Ash.DataLayer.Ets do
             authorize?: authorize?
           },
           {:ok, acc} ->
+            context = aggregate_context(context, query)
+
             results
             |> filter_matches(
               Map.get(query || %{}, :filter),
@@ -1061,6 +1063,15 @@ defmodule Ash.DataLayer.Ets do
         other
     end
   end
+
+  # An aggregate's context has the tenant of the read. An aggregate that was given a tenant has it
+  # on its query, and is read in that tenant: its relationship path, its field, and what its
+  # filter and sort refer to.
+  defp aggregate_context(context, %{tenant: tenant}) when not is_nil(tenant) do
+    Map.put(context, :tenant, tenant)
+  end
+
+  defp aggregate_context(context, _query), do: context
 
   # Records come straight from the table, so calculation and aggregate fields
   # have to be loaded before their values can be aggregated. They carry no `as_of`
@@ -1654,6 +1665,8 @@ defmodule Ash.DataLayer.Ets do
           } = _aggregate,
           {:ok, record} ->
             if related? do
+              context = aggregate_context(context, query)
+
               # A field that is loaded as the actor is loaded once the related records have been
               # read. Any other field is loaded with them.
               field_load =
