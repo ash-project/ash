@@ -8,6 +8,7 @@ defmodule Ash.Test.Policy.RuntimeCheckNegationTest do
   use ExUnit.Case, async: false
 
   import ExUnit.CaptureLog
+  require Ash.Query
 
   defmodule OnHold do
     @moduledoc false
@@ -39,11 +40,24 @@ defmodule Ash.Test.Policy.RuntimeCheckNegationTest do
   defmodule Note do
     @moduledoc false
     defmacro __using__(opts) do
+      data_layer = opts[:data_layer] || Ash.DataLayer.Ets
+
+      ets =
+        if data_layer == Ash.DataLayer.Ets do
+          quote do
+            ets do
+              private? true
+            end
+          end
+        end
+
       quote do
         use Ash.Resource,
           domain: Ash.Test.Policy.RuntimeCheckNegationTest.Domain,
-          data_layer: unquote(opts[:data_layer] || Ash.DataLayer.Ets),
+          data_layer: unquote(data_layer),
           authorizers: [Ash.Policy.Authorizer]
+
+        unquote(ets)
 
         actions do
           defaults [:read, :destroy, create: [:body, :on_hold], update: [:body]]
@@ -150,6 +164,31 @@ defmodule Ash.Test.Policy.RuntimeCheckNegationTest do
 
     test "authorize_unless an expression left to the records forbids the records it is true for" do
       assert read_bodies(ExprUnless) == ["open"]
+    end
+  end
+
+  describe "reads that select fewer attributes" do
+    defp read_ids_selecting_body(resource) do
+      open = Ash.create!(resource, %{body: "open"}, authorize?: false)
+      held = Ash.create!(resource, %{body: "held", on_hold: true}, authorize?: false)
+
+      records =
+        resource
+        |> Ash.Query.select([:body])
+        |> Ash.read!(actor: %{id: 1})
+
+      assert Enum.all?(records, &match?(%Ash.NotLoaded{}, &1.on_hold))
+
+      ids = MapSet.new(records, & &1.id)
+      %{open: MapSet.member?(ids, open.id), held: MapSet.member?(ids, held.id)}
+    end
+
+    test "a runtime check is given the attributes the read did not select" do
+      assert read_ids_selecting_body(AuthorizeIf) == %{open: false, held: true}
+    end
+
+    test "forbid_if a runtime check is given the attributes the read did not select" do
+      assert read_ids_selecting_body(ForbidIf) == %{open: true, held: false}
     end
   end
 
