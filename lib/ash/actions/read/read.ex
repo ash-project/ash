@@ -579,6 +579,7 @@ defmodule Ash.Actions.Read do
     with {:ok, %{valid?: true} = query} <- handle_multitenancy(query),
          query <- add_select_if_none_exists(query),
          pre_authorization_query <- query,
+         :ok <- validate_sort_input(query, opts),
          {:ok, query} <- authorize_query(query, opts),
          {:ok, sort} <-
            add_calc_context_to_sort(
@@ -822,6 +823,7 @@ defmodule Ash.Actions.Read do
     with {:ok, %{valid?: true} = query} <- handle_multitenancy(query),
          query <- add_select_if_none_exists(query),
          pre_authorization_query <- query,
+         :ok <- validate_sort_input(query, opts),
          {:ok, query} <- authorize_query(query, opts),
          {:ok, sort} <-
            add_calc_context_to_sort(
@@ -1828,7 +1830,7 @@ defmodule Ash.Actions.Read do
   defp hydrate_sort(query, actor, authorize?, tenant, tracer, domain) do
     [:sort, :distinct, :distinct_sort]
     |> Enum.reject(&(Map.get(query, &1) in [nil, []]))
-    |> Enum.reduce({:ok, query}, fn key, {:ok, query} ->
+    |> Enum.reduce_while({:ok, query}, fn key, {:ok, query} ->
       query
       |> Map.get(key)
       |> Enum.map(fn {field, direction} ->
@@ -1900,23 +1902,76 @@ defmodule Ash.Actions.Read do
               end
             end)
 
-          {:ok, %{query | key => Enum.reverse(sort)}}
+          {:cont, {:ok, %{query | key => Enum.reverse(sort)}}}
 
         {:error, error} ->
-          {:error, error}
+          {:halt, {:error, error}}
       end
     end)
   end
 
   defp hydrate_sort_calculation(query, calc, direction) do
-    with {:ok, [{calc, expression}]} <- hydrate_calculations(query, [calc]),
-         :ok <-
-           Ash.Sort.validate_expression_refs(query.resource, expression,
-             calculation: calc.calc_name
-           ) do
+    with {:ok, [{calc, expression}]} <- hydrate_calculations(query, [calc]) do
       {:ok,
        {%{calc | module: Ash.Resource.Calculation.Expression, opts: [expr: expression]},
         direction}}
+    end
+  end
+
+  # A sort given as input can't refer to a field or relationship that can't be
+  # sorted on, even through a calculation. The fields it names were checked when
+  # it was given, and here the calculations it names are checked for what they
+  # refer to. This runs before authorization, so the conditions that read and
+  # field policies add to the sort don't count. Sorts that aren't input are
+  # written by the developer, and are trusted.
+  defp validate_sort_input(%{sort_input_indices: []}, _opts), do: :ok
+
+  defp validate_sort_input(query, opts) do
+    query.sort
+    |> Enum.with_index()
+    |> Enum.reduce_while(:ok, fn {{field, _direction}, index}, :ok ->
+      with true <- index in query.sort_input_indices,
+           {:ok, calc} <- sort_input_calculation(query, field),
+           :ok <- validate_sort_input_calculation(query, calc, opts) do
+        {:cont, :ok}
+      else
+        {:error, error} -> {:halt, {:error, error}}
+        _ -> {:cont, :ok}
+      end
+    end)
+  end
+
+  defp sort_input_calculation(_query, %Ash.Query.Calculation{} = calc), do: {:ok, calc}
+
+  defp sort_input_calculation(query, field) when is_atom(field) do
+    case Ash.Resource.Info.field(query.resource, field) do
+      %Ash.Resource.Calculation{} = calc ->
+        Ash.Query.Calculation.from_resource_calculation(query.resource, calc,
+          source_context: query.context
+        )
+
+      _ ->
+        :none
+    end
+  end
+
+  defp sort_input_calculation(_query, _field), do: :none
+
+  defp validate_sort_input_calculation(query, calc, opts) do
+    calc =
+      add_calc_context(
+        %{calc | authorize?: false},
+        opts[:actor],
+        false,
+        query.tenant,
+        opts[:tracer],
+        query.domain,
+        query.resource,
+        source_context: query.context
+      )
+
+    with {:ok, [{_calc, expression}]} <- hydrate_calculations(query, [calc]) do
+      Ash.Sort.validate_expression_refs(query.resource, expression, calculation: calc.calc_name)
     end
   end
 
@@ -2005,7 +2060,7 @@ defmodule Ash.Actions.Read do
           end
 
         {:error, error} ->
-          {:error, error}
+          {:halt, {:error, error}}
       end
     end)
     |> case do
@@ -4207,15 +4262,12 @@ defmodule Ash.Actions.Read do
       if opts[:before] || opts[:after] do
         reversed =
           if opts[:before] do
-            reversed_sort = Ash.Sort.reverse(limited.sort)
-            max_index = Enum.count(reversed_sort) - 1
-
-            inverted_sort_input_indices = Enum.map(query.sort_input_indices, &(max_index - &1))
-
+            # Reversing a sort flips the direction of each entry and keeps
+            # their order, so the same entries are still input.
             limited
             |> Ash.Query.unset(:sort)
-            |> Map.put(:sort, reversed_sort)
-            |> Map.put(:sort_input_indices, inverted_sort_input_indices)
+            |> Map.put(:sort, Ash.Sort.reverse(limited.sort))
+            |> Map.put(:sort_input_indices, limited.sort_input_indices)
           else
             limited
           end
@@ -5354,7 +5406,8 @@ defmodule Ash.Actions.Read do
       as_of: Ash.Temporal.resolve_read_as_of(query.as_of)
     ]
 
-    with {:ok, sort} <-
+    with :ok <- validate_sort_input(pre_authorization_query, opts),
+         {:ok, sort} <-
            add_calc_context_to_sort(
              query.sort,
              opts[:actor],

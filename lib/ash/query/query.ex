@@ -593,9 +593,11 @@ defmodule Ash.Query do
             |> sort_input(sorts)
             |> Map.get(:sort)
 
+          count = Enum.count(List.wrap(validated))
+
           new_sort_input_indices =
-            Enum.to_list(0..(Enum.count(List.wrap(validated)) - 1)) ++
-              Enum.map(query.sort_input_indices, &(&1 + 1))
+            Enum.to_list(0..(count - 1)//1) ++
+              Enum.map(query.sort_input_indices, &(&1 + count))
 
           %{query | sort: validated ++ query.sort, sort_input_indices: new_sort_input_indices}
         else
@@ -4296,8 +4298,10 @@ defmodule Ash.Query do
                 |> sort(sorts)
                 |> Map.get(:sort)
 
+              count = Enum.count(List.wrap(validated))
+
               new_sort_input_indices =
-                Enum.map(query.sort_input_indices, &(&1 + 1))
+                Enum.map(query.sort_input_indices, &(&1 + count))
 
               %{query | sort: validated ++ query.sort, sort_input_indices: new_sort_input_indices}
             else
