@@ -9,7 +9,7 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
   require Ash.Expr
   require Ash.Query
 
-  alias __MODULE__.{Doc, Group, Memo, Mixed, Note, Org, Owned, Secret}
+  alias __MODULE__.{Doc, Group, Memo, Mixed, Note, Org, Owned, Page, Secret}
 
   defmodule Group do
     @moduledoc false
@@ -505,6 +505,44 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
     end
   end
 
+  # A domain that refuses a read with `authorize?: false`.
+  defmodule AuthorizesAlways do
+    @moduledoc false
+    use Ash.Domain, validate_config_inclusion?: false
+
+    resources do
+      allow_unregistered? true
+    end
+
+    authorization do
+      authorize :always
+    end
+  end
+
+  defmodule Page do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Actions.AggregateAuthorizationTest.AuthorizesAlways,
+      data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    actions do
+      defaults [:read, create: [:title]]
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :title, :string, public?: true
+    end
+
+    calculations do
+      calculate :title_length, :integer, expr(string_length(title)), public?: true
+    end
+  end
+
   setup do
     owner = %{id: Ash.UUID.generate()}
     other = %{id: Ash.UUID.generate()}
@@ -924,6 +962,15 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
 
       assert %{hidden_notes_total: 1} = Ash.read_one!(org_query, actor: owner)
       assert %{hidden_notes_total: 0} = Ash.read_one!(org_query, actor: other)
+    end
+  end
+
+  describe "an aggregate over a calculation in a domain that always authorizes" do
+    test "is answered by Ash.aggregate" do
+      Ash.create!(Page, %{title: "abc"})
+
+      assert Ash.sum(Page, :title_length) == {:ok, 3}
+      assert Ash.max(Page, :title_length) == {:ok, 3}
     end
   end
 
