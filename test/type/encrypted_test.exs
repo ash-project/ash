@@ -80,6 +80,17 @@ defmodule Ash.Type.EncryptedTest do
     assert Ash.Type.Encrypted.storage_type(constraints()) == :binary
   end
 
+  test "has unstable storage" do
+    assert Ash.Type.storage_stability(:encrypted, constraints()) == :runtime
+
+    assert Ash.Type.storage_stability(
+             :encrypted,
+             constraints(:encrypted, keys: {Keys, :v1, []}, decrypt?: false)
+           ) == :opaque
+
+    assert Ash.Type.storage_stability(EncryptedDate, []) == :runtime
+  end
+
   test "requires the keys constraint" do
     assert {:error, _} = Ash.Type.init(:encrypted, [])
   end

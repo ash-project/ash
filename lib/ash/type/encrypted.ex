@@ -171,6 +171,11 @@ defmodule Ash.Type.Encrypted do
   def storage_type(_), do: :binary
 
   @impl Ash.Type
+  def storage_stability(constraints) do
+    if Keyword.get(constraints, :decrypt?, true), do: :runtime, else: :opaque
+  end
+
+  @impl Ash.Type
   def generator(constraints) do
     {type, inner_constraints} = inner_type(constraints)
     Ash.Type.generator(type, inner_constraints)
