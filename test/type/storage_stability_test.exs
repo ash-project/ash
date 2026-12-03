@@ -5,6 +5,7 @@
 defmodule Ash.Test.Type.StorageStabilityTest do
   use ExUnit.Case, async: true
 
+  import Ash.Expr
   require Ash.Query
 
   defmodule Scrambled do
@@ -48,7 +49,21 @@ defmodule Ash.Test.Type.StorageStabilityTest do
     end
 
     actions do
-      defaults [:read, create: :*]
+      defaults [:read, create: :*, update: :*]
+
+      update :suffix_name do
+        require_atomic? false
+        change atomic_update(:name, expr(secret <> "-x"))
+      end
+
+      update :suffix_name_atomically do
+        change atomic_update(:name, expr(secret <> "-x"))
+      end
+
+      update :require_secret do
+        accept [:name]
+        validate attribute_equals(:secret, "a")
+      end
     end
 
     attributes do
@@ -270,6 +285,85 @@ defmodule Ash.Test.Type.StorageStabilityTest do
       assert Ash.Query.Aggregate.min_supported_storage_stability(:custom, false, {Thing, []}) ==
                :stable
     end
+  end
+
+  describe "writes" do
+    setup do
+      thing =
+        Thing |> Ash.Changeset.for_create(:create, %{name: "n", secret: "a"}) |> Ash.create!()
+
+      %{thing: thing}
+    end
+
+    test "evaluate expressions for attributes with unstable storage on the loaded record", %{
+      thing: thing
+    } do
+      changeset =
+        thing
+        |> Ash.Changeset.for_update(:update, %{})
+        |> Ash.Changeset.atomic_update(:secret, expr(name))
+
+      refute Keyword.has_key?(changeset.atomics, :secret)
+      assert Ash.Changeset.get_attribute(changeset, :secret) == "n"
+      assert %{secret: "n"} = Ash.update!(changeset)
+    end
+
+    test "evaluate expressions that reference attributes with unstable storage on the loaded record",
+         %{thing: thing} do
+      changeset = Ash.Changeset.for_update(thing, :suffix_name, %{})
+
+      refute Keyword.has_key?(changeset.atomics, :name)
+      assert %{name: "a-x"} = Ash.update!(changeset)
+    end
+
+    test "reject actions that must be atomic and reference attributes with unstable storage", %{
+      thing: thing
+    } do
+      error =
+        assert_raise Ash.Error.Framework, fn ->
+          thing |> Ash.Changeset.for_update(:suffix_name_atomically, %{}) |> Ash.update!()
+        end
+
+      assert Exception.message(error) =~ "because its storage is unstable"
+    end
+
+    test "cannot run atomic changes that reference attributes with unstable storage atomically" do
+      assert %Ash.BulkResult{status: :error, errors: [error]} =
+               Ash.bulk_update(Thing, :suffix_name, %{}, strategy: :atomic)
+
+      assert Exception.message(error) =~ "because its storage is unstable"
+
+      assert %Ash.BulkResult{status: :success, records: [%{name: "a-x"}]} =
+               Ash.bulk_update(Thing, :suffix_name, %{},
+                 strategy: [:atomic, :stream],
+                 return_records?: true
+               )
+    end
+
+    test "run validations that reference attributes with unstable storage on the loaded record" do
+      assert %Ash.BulkResult{status: :error, errors: [error]} =
+               Ash.bulk_update(Thing, :require_secret, %{name: "m"}, strategy: :atomic)
+
+      assert Exception.message(error) =~ "because its storage is unstable"
+
+      assert %Ash.BulkResult{status: :success, records: [%{name: "m"}]} =
+               Ash.bulk_update(Thing, :require_secret, %{name: "m"},
+                 strategy: [:atomic, :stream],
+                 return_records?: true
+               )
+    end
+  end
+
+  test "upserts cannot compute values from incoming values with unstable storage" do
+    changeset =
+      Thing
+      |> Ash.Changeset.for_create(:create, %{name: "x", secret: "a"}, upsert?: true)
+      |> Ash.Changeset.atomic_update(:name, expr(upsert_conflict(:secret)))
+
+    refute changeset.valid?
+
+    assert Exception.message(Ash.Error.to_error_class(changeset.errors)) =~
+             "because its storage is unstable"
   end
 
   test "the manifest offers only is_nil for attributes with unstable storage" do

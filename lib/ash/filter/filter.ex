@@ -476,13 +476,28 @@ defmodule Ash.Filter do
           false
       end)
 
-    exists_refs =
+    nested_refs =
       flat_map(expression, fn
-        %Ash.Query.Exists{expr: expr} -> unstable_storage_refs(expr)
-        _ -> []
+        %Ash.Query.Exists{expr: expr} ->
+          unstable_storage_refs(expr)
+
+        %Ash.Query.UpsertConflict{attribute: name, resource: resource}
+        when not is_nil(resource) ->
+          case Ash.Resource.Info.attribute(resource, name) do
+            %Ash.Resource.Attribute{type: type, constraints: constraints} = attribute ->
+              if Ash.Type.storage_stability(type, constraints) == :stable,
+                do: [],
+                else: [%Ash.Query.Ref{attribute: attribute, resource: resource}]
+
+            nil ->
+              []
+          end
+
+        _ ->
+          []
       end)
 
-    Enum.uniq(refs ++ exists_refs)
+    Enum.uniq(refs ++ nested_refs)
   end
 
   # This handles manually added calculations and aggregates
