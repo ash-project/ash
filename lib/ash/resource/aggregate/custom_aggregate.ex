@@ -20,7 +20,18 @@ defmodule Ash.Resource.Aggregate.CustomAggregate do
   @callback describe(t()) :: String.t()
 
   @doc """
-  Sets up a custom aggregate module and provides a default `c:describe/1`.
+  The least stable storage of the aggregated field that this aggregate supports.
+
+  Storage stabilities go from `:stable` to `:runtime` to `:opaque`. Return
+  `:opaque` if the aggregate only counts or returns the stored values, and
+  does not compare them. Defaults to `:stable`. See
+  `c:Ash.Type.storage_stability/1`.
+  """
+  @callback min_supported_storage_stability(opts :: Keyword.t()) :: Ash.Type.storage_stability()
+
+  @doc """
+  Sets up a custom aggregate module and provides defaults for `c:describe/1` and
+  `c:min_supported_storage_stability/1`.
 
   Implement the aggregate operations required by the data layer that will
   execute it. See [Aggregates](/documentation/topics/resources/aggregates.md).
@@ -33,7 +44,9 @@ defmodule Ash.Resource.Aggregate.CustomAggregate do
         inspect({module, opts})
       end
 
-      defoverridable describe: 1
+      def min_supported_storage_stability(_opts), do: :stable
+
+      defoverridable describe: 1, min_supported_storage_stability: 1
     end
   end
 end
