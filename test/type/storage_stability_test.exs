@@ -77,6 +77,8 @@ defmodule Ash.Test.Type.StorageStabilityTest do
 
     calculations do
       calculate :secret_copy, :string, expr(secret), public?: true
+      calculate :hidden_copy, :string, expr(hidden), public?: true
+      calculate :hidden_present?, :boolean, expr(not is_nil(hidden)), public?: true
     end
   end
 
@@ -161,6 +163,40 @@ defmodule Ash.Test.Type.StorageStabilityTest do
         end
 
       assert Exception.message(error) =~ "secret cannot be referenced in filters"
+    end
+  end
+
+  describe "calculations" do
+    setup do
+      Thing |> Ash.Changeset.for_create(:create, %{secret: "a", hidden: "b"}) |> Ash.create!()
+      :ok
+    end
+
+    test "evaluate references to attributes with runtime storage on loaded values" do
+      assert [%{secret_copy: "a"}] = Thing |> Ash.Query.load(:secret_copy) |> Ash.read!()
+    end
+
+    test "Ash.calculate never sends values with unstable storage to the data layer" do
+      assert {:ok, "a"} = Ash.calculate(Thing, :secret_copy, refs: %{secret: "a"})
+
+      assert {:error, error} =
+               Ash.calculate(Thing, :secret_copy, refs: %{secret: "a"}, data_layer?: true)
+
+      assert Exception.message(error) =~ "the data layer cannot receive the value of :secret"
+    end
+
+    test "reject references to attributes with opaque storage" do
+      error =
+        assert_raise Ash.Error.Invalid, fn ->
+          Thing |> Ash.Query.load(:hidden_copy) |> Ash.read!()
+        end
+
+      assert Exception.message(error) =~ "hidden cannot be referenced"
+    end
+
+    test "allow attributes with opaque storage in is_nil checks" do
+      assert [%{hidden_present?: true}] =
+               Thing |> Ash.Query.load(:hidden_present?) |> Ash.read!()
     end
   end
 
