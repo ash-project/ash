@@ -138,13 +138,17 @@ defmodule Ash.Test.Type.StorageStabilityTest do
     end
 
     aggregates do
-      count :secret_count, :things, field: :secret
-      first :first_secret, :things, :secret
+      count :secret_count, :things, field: :secret, public?: true
+      first :first_secret, :things, :secret, public?: true
       list :secrets, :things, :secret
       exists :has_secret, :things, filter: expr(not is_nil(secret))
       max :max_secret, :things, :secret
       count :unique_secret_count, :things, field: :secret, uniq?: true
       list :secret_copies, :things, :secret_copy
+    end
+
+    calculations do
+      calculate :first_secret_shouted, :string, expr(first_secret <> "!")
     end
   end
 
@@ -378,6 +382,32 @@ defmodule Ash.Test.Type.StorageStabilityTest do
     } do
       error = assert_raise Ash.Error.Invalid, fn -> Ash.load!(holder, :secret_copies) end
       assert Exception.message(error) =~ "references secret, whose storage is unstable"
+    end
+
+    test "results with unstable storage are treated like attributes with unstable storage", %{
+      holder: holder
+    } do
+      assert [_] = Holder |> Ash.Query.filter(not is_nil(first_secret)) |> Ash.read!()
+
+      error =
+        assert_raise Ash.Error.Invalid, fn ->
+          Holder |> Ash.Query.filter(first_secret == "a") |> Ash.read!()
+        end
+
+      assert Exception.message(error) =~ "except in is_nil checks"
+
+      assert_raise Ash.Error.Invalid, fn ->
+        Holder |> Ash.Query.sort(:first_secret) |> Ash.read!()
+      end
+
+      assert %{first_secret_shouted: "a!"} = Ash.load!(holder, :first_secret_shouted)
+
+      {filter_caps, _} = Ash.Info.Manifest.Generator.CapabilitiesBuilder.build()
+      resource = Ash.Info.Manifest.Generator.ResourceBuilder.build(Holder, [], filter_caps)
+      first_secret = resource.fields[:first_secret]
+      refute first_secret.sortable?
+      assert Enum.map(first_secret.filter_operators, & &1.name) == [:is_nil]
+      assert resource.fields[:secret_count].sortable?
     end
 
     test "report the least stable storage they support" do
