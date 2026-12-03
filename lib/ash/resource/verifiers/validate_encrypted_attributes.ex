@@ -34,8 +34,6 @@ defmodule Ash.Resource.Verifiers.ValidateEncryptedAttributes do
         "set `sensitive? true`, so the decrypted value does not show up in logs and error reports.",
       attribute.filterable? != false &&
         "set `filterable? false`. The data layer cannot compare encrypted values.",
-      attribute.sortable? &&
-        "set `sortable? false`. The data layer cannot sort encrypted values.",
       attribute.public? && Keyword.get(constraints, :decrypt?, true) == false &&
         "do not make the attribute public. With `decrypt?: false`, it holds the ciphertext, and an API could expose it."
     ]
