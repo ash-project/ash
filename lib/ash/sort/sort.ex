@@ -537,7 +537,8 @@ defmodule Ash.Sort do
     # An `avg` aggregate's type is the short name `:float`.
     type = Ash.Type.get_type(type)
 
-    if Ash.Type.embedded_type?(type) do
+    if Ash.Type.embedded_type?(type) or
+         Ash.Type.storage_stability(type, constraints || []) != :stable do
       false
     else
       Ash.DataLayer.data_layer_can?(

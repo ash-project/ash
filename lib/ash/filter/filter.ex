@@ -496,10 +496,11 @@ defmodule Ash.Filter do
   end
 
   defp unstable_storage_step(
-         %Ref{attribute: %Ash.Resource.Attribute{type: type, constraints: constraints}} = ref,
+         %Ref{attribute: %struct{type: type, constraints: constraints}} = ref,
          {refs, cache} = acc
-       ) do
-    if Ash.Type.storage_stability(type, constraints) == :stable,
+       )
+       when struct in [Ash.Resource.Attribute, Ash.Query.Aggregate] and not is_nil(type) do
+    if Ash.Type.storage_stability(type, constraints || []) == :stable,
       do: {:skip, acc},
       else: {:skip, {[ref | refs], cache}}
   end
