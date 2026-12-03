@@ -1947,10 +1947,28 @@ defmodule Ash.Actions.Read do
   end
 
   defp hydrate_sort_calculation(query, calc, direction) do
-    with {:ok, [{calc, expression}]} <- hydrate_calculations(query, [calc]) do
+    with {:ok, [{calc, expression}]} <- hydrate_calculations(query, [calc]),
+         :ok <- validate_stable_sort(query, calc, expression) do
       {:ok,
        {%{calc | module: Ash.Resource.Calculation.Expression, opts: [expr: expression]},
         direction}}
+    end
+  end
+
+  # Unlike `sortable?`, this applies to every sort, because the data layer
+  # cannot sort on values with unstable storage.
+  defp validate_stable_sort(query, calc, expression) do
+    case Ash.Filter.unstable_storage_refs(expression) do
+      [] ->
+        :ok
+
+      [ref | _] ->
+        {:error,
+         Ash.Error.Query.UnsortableField.exception(
+           field: calc.calc_name || ref.attribute.name,
+           resource: query.resource,
+           reason: :unstable_storage
+         )}
     end
   end
 

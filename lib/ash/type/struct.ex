@@ -133,6 +133,10 @@ defmodule Ash.Type.Struct do
   @impl true
   def init(constraints), do: Ash.Type.CompositeTypeHelpers.init_fields(constraints)
 
+  @impl true
+  def storage_stability(constraints),
+    do: Ash.Type.CompositeTypeHelpers.storage_stability(constraints)
+
   defp fields(constraints) do
     case Keyword.fetch(constraints, :fields) do
       {:ok, fields} ->

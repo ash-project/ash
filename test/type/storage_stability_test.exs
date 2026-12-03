@@ -7,6 +7,7 @@ defmodule Ash.Test.Type.StorageStabilityTest do
 
   import Ash.Expr
   require Ash.Query
+  require Ash.Sort
 
   defmodule Scrambled do
     @moduledoc false
@@ -54,6 +55,16 @@ defmodule Ash.Test.Type.StorageStabilityTest do
     def storage_stability(_constraints), do: :runtime
   end
 
+  defmodule Profile do
+    @moduledoc false
+    use Ash.Resource, data_layer: :embedded
+
+    attributes do
+      attribute :name, :string, public?: true
+      attribute :secret, Ash.Test.Type.StorageStabilityTest.Scrambled, public?: true
+    end
+  end
+
   defmodule Thing do
     @moduledoc false
     use Ash.Resource,
@@ -89,10 +100,16 @@ defmodule Ash.Test.Type.StorageStabilityTest do
       attribute :hidden, Scrambled, constraints: [stability: :opaque], public?: true
       attribute :plain, Scrambled, constraints: [stability: :stable], public?: true
       attribute :holder_id, :uuid, public?: true
+      attribute :profile, Profile, public?: true
+
+      attribute :details, :map,
+        constraints: [fields: [secret: [type: Ash.Test.Type.StorageStabilityTest.Scrambled]]],
+        public?: true
     end
 
     calculations do
       calculate :secret_copy, :string, expr(secret), public?: true
+      calculate :profile_secret, :string, expr(profile[:secret]), public?: true
       calculate :hidden_copy, :string, expr(hidden), public?: true
       calculate :hidden_present?, :boolean, expr(not is_nil(hidden)), public?: true
     end
@@ -162,6 +179,27 @@ defmodule Ash.Test.Type.StorageStabilityTest do
     assert Ash.Type.storage_stability(Sealed, []) == :runtime
   end
 
+  test "containers are as stable as their least stable value" do
+    stable_fields = [fields: [name: [type: :string]]]
+    unstable_fields = [fields: [name: [type: :string], secret: [type: Scrambled]]]
+
+    assert Ash.Type.storage_stability(:map, stable_fields) == :stable
+    assert Ash.Type.storage_stability(:map, unstable_fields) == :runtime
+    assert Ash.Type.storage_stability(:keyword, unstable_fields) == :runtime
+    assert Ash.Type.storage_stability(:struct, unstable_fields) == :runtime
+    assert Ash.Type.storage_stability(Profile, []) == :runtime
+
+    assert Ash.Type.storage_stability(:union,
+             types: [
+               plain: [type: :string],
+               hidden: [type: Scrambled, constraints: [stability: :opaque]]
+             ]
+           ) == :opaque
+
+    refute Ash.Resource.Info.attribute(Thing, :profile).sortable?
+    refute Ash.Resource.Info.attribute(Thing, :details).sortable?
+  end
+
   test "attributes with unstable storage cannot be sorted" do
     refute Ash.Resource.Info.attribute(Thing, :secret).sortable?
     refute Ash.Resource.Info.attribute(Thing, :hidden).sortable?
@@ -214,6 +252,43 @@ defmodule Ash.Test.Type.StorageStabilityTest do
       assert Exception.message(error) =~ "secret cannot be referenced in filters"
     end
 
+    test "allow stable fields of containers with unstable storage" do
+      Thing
+      |> Ash.Changeset.for_create(:create, %{profile: %{name: "n", secret: "p"}})
+      |> Ash.create!()
+
+      assert [_] = Thing |> Ash.Query.filter(profile[:name] == "n") |> Ash.read!()
+      assert [_] = Thing |> Ash.Query.filter(not is_nil(profile[:secret])) |> Ash.read!()
+
+      assert [_, _, _] =
+               Thing
+               |> Ash.Query.sort([{Ash.Sort.expr_sort(profile[:name], :string), :asc}])
+               |> Ash.read!()
+
+      assert_raise Ash.Error.Invalid, fn ->
+        Thing
+        |> Ash.Query.sort([{Ash.Sort.expr_sort(profile[:secret], :string), :asc}])
+        |> Ash.read!()
+      end
+    end
+
+    test "reject references to unstable values in containers" do
+      assert [_, _] = Thing |> Ash.Query.filter(is_nil(profile)) |> Ash.read!()
+
+      for filter <- [
+            expr(profile[:secret] == "a"),
+            expr(details[:secret] == "a"),
+            expr(profile == ^%{name: "n"})
+          ] do
+        error =
+          assert_raise Ash.Error.Invalid, fn ->
+            Thing |> Ash.Query.filter(^filter) |> Ash.read!()
+          end
+
+        assert Exception.message(error) =~ "except in is_nil checks"
+      end
+    end
+
     test "reject references in unrelated exists" do
       error =
         assert_raise Ash.Error.Invalid, fn ->
@@ -232,6 +307,19 @@ defmodule Ash.Test.Type.StorageStabilityTest do
 
     test "evaluate references to attributes with runtime storage on loaded values" do
       assert [%{secret_copy: "a"}] = Thing |> Ash.Query.load(:secret_copy) |> Ash.read!()
+    end
+
+    test "evaluate references into containers with runtime storage on loaded values" do
+      Thing
+      |> Ash.Changeset.for_create(:create, %{profile: %{name: "n", secret: "p"}})
+      |> Ash.create!()
+
+      assert ["p"] =
+               Thing
+               |> Ash.Query.filter(not is_nil(profile))
+               |> Ash.Query.load(:profile_secret)
+               |> Ash.read!()
+               |> Enum.map(& &1.profile_secret)
     end
 
     test "Ash.calculate never sends values with unstable storage to the data layer" do
