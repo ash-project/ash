@@ -774,6 +774,35 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
   end
 
   describe "an aggregate used in a combination" do
+    test "is authorized in the combination's filter", %{doc: doc, owner: owner, other: other} do
+      for filter <- [
+            Ash.Expr.expr(notes_count == 1),
+            Ash.Expr.expr(count(notes) == 1),
+            Ash.Expr.expr(notes_score == 2)
+          ] do
+        query =
+          Doc
+          |> Ash.Query.filter(id == ^doc.id)
+          |> Ash.Query.combination_of([Ash.Query.Combination.base(filter: filter)])
+
+        assert [_] = Ash.read!(query, actor: owner)
+        assert [] = Ash.read!(query, actor: other)
+      end
+    end
+
+    test "takes its sort in the forms that a query takes one", %{doc: doc, owner: owner} do
+      # A combination keeps its sort as it was given. `Ash.aggregate/3` does not apply it.
+      for sort <- [[:title], :title, "title", [{:title, :asc}, :id]] do
+        query =
+          Doc
+          |> Ash.Query.filter(id == ^doc.id)
+          |> Ash.Query.combination_of([Ash.Query.Combination.base(sort: sort)])
+
+        assert {:ok, [_]} = Ash.read(query, actor: owner)
+        assert {:ok, 1} = Ash.count(query, actor: owner)
+      end
+    end
+
     test "sorts the combination when nothing is authorized", %{org: org} do
       query =
         Ash.Query.combination_of(Doc, [
@@ -785,6 +814,47 @@ defmodule Ash.Test.Actions.AggregateAuthorizationTest do
         ])
 
       assert [%{title: "doc"}] = Ash.read!(query, authorize?: false)
+    end
+
+    test "is authorized in the combination's sort", %{org: org, owner: owner, other: other} do
+      for sort <- [
+            [notes_count: :desc, title: :asc],
+            [notes_score: :desc, title: :asc],
+            # A field can be named by a string, which the query of the combination resolves.
+            [{"notes_count", :desc}, {"title", :asc}],
+            [{"notes_score", :desc}, {"title", :asc}],
+            "-notes_count,title"
+          ] do
+        query =
+          Ash.Query.combination_of(Doc, [
+            Ash.Query.Combination.base(
+              filter: Ash.Expr.expr(org_id == ^org.id),
+              sort: sort,
+              limit: 1
+            )
+          ])
+
+        assert [%{title: "doc"}] = Ash.read!(query, actor: owner)
+        assert [%{title: "a doc without notes"}] = Ash.read!(query, actor: other)
+      end
+    end
+
+    test "is authorized in the combination's calculations", %{
+      doc: doc,
+      owner: owner,
+      other: other
+    } do
+      query =
+        Doc
+        |> Ash.Query.filter(id == ^doc.id)
+        |> Ash.Query.combination_of([
+          Ash.Query.Combination.base(
+            calculations: %{notes: Ash.Expr.calc(notes_count, type: :integer)}
+          )
+        ])
+
+      assert [%{calculations: %{notes: 1}}] = Ash.read!(query, actor: owner)
+      assert [%{calculations: %{notes: 0}}] = Ash.read!(query, actor: other)
     end
   end
 

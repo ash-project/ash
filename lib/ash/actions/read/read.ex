@@ -1753,78 +1753,111 @@ defmodule Ash.Actions.Read do
          opts
        ) do
     Enum.reduce_while(query.combination_of, {:ok, []}, fn combination, {:ok, acc} ->
-      {:ok, sort} =
-        add_calc_context_to_sort(
-          combination.sort,
-          actor,
-          authorize?,
-          tenant,
-          tracer,
-          query.resource,
-          domain,
-          opts
-        )
-
-      Enum.reduce_while(combination.calculations, {:ok, %{}}, fn {key, calc}, {:ok, acc} ->
-        case hydrate_calculations(query, [calc]) do
-          {:ok, [{calc, expression}]} ->
-            {:cont,
-             {:ok,
-              Map.put(acc, key, %{
-                calc
-                | module: Ash.Resource.Calculation.Expression,
-                  opts: [expr: expression]
-              })}}
-
-          {:error, error} ->
-            {:halt, {:error, error}}
-        end
-      end)
-      |> case do
-        {:error, error} ->
-          {:halt, {:error, error}}
-
-        {:ok, calculations} ->
-          {:cont,
-           {:ok,
-            [
-              %{
-                combination
-                | filter:
-                    add_calc_context_to_filter(
-                      combination.filter,
-                      actor,
-                      authorize?,
-                      tenant,
-                      tracer,
-                      domain,
-                      query.resource,
-                      opts
-                    ),
-                  calculations:
-                    Map.new(calculations, fn {key, val} ->
-                      {key,
-                       add_calc_context(
-                         val,
-                         actor,
-                         authorize?,
-                         tenant,
-                         tracer,
-                         domain,
-                         query.resource,
-                         opts
-                       )}
-                    end),
-                  sort: sort
-              }
-              | acc
-            ]}}
+      with {:ok, sort} <- hydrate_combination_sort(query, combination.sort),
+           {:ok, sort} <-
+             add_calc_context_to_sort(
+               sort,
+               actor,
+               authorize?,
+               tenant,
+               tracer,
+               query.resource,
+               domain,
+               opts
+             ),
+           {:ok, %{sort: sort}} <-
+             hydrate_sort(
+               %{query | sort: sort, distinct: [], distinct_sort: []},
+               actor,
+               authorize?,
+               tenant,
+               tracer,
+               domain
+             ),
+           {:ok, filter} <- hydrate_combination_filter(query, combination.filter),
+           {:ok, calculations} <- hydrate_combination_calculations(query, combination) do
+        {:cont,
+         {:ok,
+          [
+            %{
+              combination
+              | filter:
+                  add_calc_context_to_filter(
+                    filter,
+                    actor,
+                    authorize?,
+                    tenant,
+                    tracer,
+                    domain,
+                    query.resource,
+                    opts
+                  ),
+                calculations:
+                  Map.new(calculations, fn {key, val} ->
+                    {key,
+                     add_calc_context(
+                       val,
+                       actor,
+                       authorize?,
+                       tenant,
+                       tracer,
+                       domain,
+                       query.resource,
+                       opts
+                     )}
+                  end),
+                sort: sort
+            }
+            | acc
+          ]}}
+      else
+        {:error, error} -> {:halt, {:error, error}}
       end
     end)
     |> case do
       {:ok, combinations} -> {:ok, %{query | combination_of: Enum.reverse(combinations)}}
       {:error, error} -> {:error, error}
     end
+  end
+
+  # A combination is given its filter as an expression, which is only parsed when the data layer
+  # query of the combination is built. It is parsed here as that query parses it, so that the
+  # aggregates it uses are there to be authorized.
+  defp hydrate_combination_filter(_query, nil), do: {:ok, nil}
+
+  defp hydrate_combination_filter(query, filter) do
+    case Ash.Query.do_filter(Ash.Query.new(query.resource), filter) do
+      %{valid?: true, filter: filter} -> {:ok, filter}
+      %{errors: errors} -> {:error, errors}
+    end
+  end
+
+  # A combination keeps its sort as it was given, and it is only made a list of fields and
+  # directions when the data layer query of the combination is built. It is made one here as
+  # that query makes it, so that the aggregates it names are there to be authorized.
+  defp hydrate_combination_sort(query, sort) do
+    case Ash.Query.sort(Ash.Query.new(query.resource), sort) do
+      %{valid?: true, sort: sort} -> {:ok, sort}
+      %{errors: errors} -> {:error, errors}
+    end
+  end
+
+  defp hydrate_combination_calculations(query, combination) do
+    Enum.reduce_while(combination.calculations, {:ok, %{}}, fn {key, calc}, {:ok, acc} ->
+      case hydrate_calculations(query, [calc]) do
+        {:ok, [{calc, expression}]} ->
+          {:cont,
+           {:ok,
+            Map.put(acc, key, %{
+              calc
+              | module: Ash.Resource.Calculation.Expression,
+                opts: [expr: expression]
+            })}}
+
+        {:error, error} ->
+          {:halt, {:error, error}}
+      end
+    end)
   end
 
   # A read orders its rows by `distinct` and `distinct_sort` as well as by `sort`.
@@ -4930,6 +4963,68 @@ defmodule Ash.Actions.Read do
     end)
   end
 
+  # Each combination reads the query's resource with the filter, sort and calculations it was
+  # given. The aggregates in them are authorized as the ones the query uses are.
+  defp authorize_combinations(query, path_filters, actor, authorize?, tenant, tracer) do
+    parent_stack = parent_stack_from_context(query.context)
+
+    authorize_expression = fn expression ->
+      authorize_expression_aggregates(
+        expression,
+        query.resource,
+        authorize?,
+        path_filters,
+        actor,
+        tenant,
+        tracer,
+        query.domain,
+        parent_stack,
+        query.context
+      )
+    end
+
+    query.combination_of
+    |> Enum.reduce_while({:ok, []}, fn combination, {:ok, combinations} ->
+      with {:ok, filter} <- authorize_expression.(combination.filter),
+           {:ok, sort} <-
+             authorize_sort(
+               combination.sort,
+               query.resource,
+               path_filters,
+               actor,
+               authorize?,
+               tenant,
+               tracer,
+               query.domain,
+               parent_stack,
+               query.context
+             ),
+           {:ok, calculations} <-
+             authorize_combination_calculations(combination.calculations, authorize_expression) do
+        combination = %{combination | filter: filter, sort: sort, calculations: calculations}
+        {:cont, {:ok, [combination | combinations]}}
+      else
+        {:error, error} -> {:halt, {:error, error}}
+      end
+    end)
+    |> case do
+      {:ok, combinations} -> {:ok, %{query | combination_of: Enum.reverse(combinations)}}
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  defp authorize_combination_calculations(calculations, authorize_expression) do
+    Enum.reduce_while(calculations, {:ok, %{}}, fn {name, calculation}, {:ok, calculations} ->
+      case authorize_expression.(calculation.opts[:expr]) do
+        {:ok, expression} ->
+          {:cont, {:ok, Map.put(calculations, name, %{calculation | opts: [expr: expression]})}}
+
+        {:error, error} ->
+          {:halt, {:error, error}}
+      end
+    end)
+  end
+
   # Authorizes the aggregates that a sort on `resource` uses, directly or in a calculation.
   defp authorize_sort(
          sort,
@@ -4989,6 +5084,11 @@ defmodule Ash.Actions.Read do
 
       {other, direction}, {:ok, sort} ->
         {:cont, {:ok, [{other, direction} | sort]}}
+
+      # A combination keeps its sort as it was given, and `Ash.aggregate/3` does not hydrate it,
+      # so a field in it can have no direction. No aggregate was built for it to authorize.
+      other, {:ok, sort} ->
+        {:cont, {:ok, [other | sort]}}
     end)
     |> case do
       {:ok, reversed_sort} -> {:ok, Enum.reverse(reversed_sort)}
@@ -5752,6 +5852,15 @@ defmodule Ash.Actions.Read do
            ),
          {:ok, query} <-
            authorize_sorts(
+             query,
+             relationship_path_filters,
+             opts[:actor],
+             opts[:authorize?],
+             query.tenant,
+             opts[:tracer]
+           ),
+         {:ok, query} <-
+           authorize_combinations(
              query,
              relationship_path_filters,
              opts[:actor],
