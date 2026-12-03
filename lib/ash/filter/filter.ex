@@ -508,6 +508,9 @@ defmodule Ash.Filter do
   defp unstable_storage_step(%Ash.Query.Exists{expr: expr}, acc),
     do: {:skip, reduce(expr, acc, &unstable_storage_step/2)}
 
+  defp unstable_storage_step(%Ash.Query.Parent{expr: expr}, acc),
+    do: {:skip, reduce(expr, acc, &unstable_storage_step/2)}
+
   defp unstable_storage_step(
          %Ash.Query.UpsertConflict{attribute: name, resource: resource},
          {refs, cache} = acc
