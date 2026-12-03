@@ -10,16 +10,19 @@ defmodule Ash.HMAC do
   """
 
   @derive {Inspect, only: [:hash]}
-  defstruct [:hash, :type, constraints: []]
+  defstruct [:hash, constraints: []]
 
-  @type t :: %__MODULE__{hash: binary(), type: module(), constraints: Ash.Type.constraints()}
+  @type t :: %__MODULE__{hash: binary(), constraints: Ash.Type.constraints()}
 
   @doc false
   def compare(%__MODULE__{hash: left}, %__MODULE__{hash: right}), do: do_compare(left, right)
 
-  def compare(%__MODULE__{hash: hash, type: type, constraints: constraints}, value) do
-    case Ash.Type.HMAC.hash(type, value, constraints) do
-      {:ok, value_hash} -> do_compare(hash, value_hash)
+  def compare(%__MODULE__{hash: hash, constraints: constraints}, value) do
+    with {:ok, value} <- Ash.Type.HMAC.cast_input(value, constraints),
+         {:ok, value_hash} when is_binary(value_hash) <-
+           Ash.Type.HMAC.dump_to_native(value, constraints) do
+      do_compare(hash, value_hash)
+    else
       _ -> :gt
     end
   end
@@ -31,7 +34,7 @@ end
 
 import Ash.Type.Comparable
 
-defcomparable left :: Ash.HMAC, right :: BitString do
+defcomparable left :: Ash.HMAC, right :: Any do
   Ash.HMAC.compare(left, right)
 end
 

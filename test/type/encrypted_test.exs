@@ -15,19 +15,10 @@ defmodule Ash.Type.EncryptedTest do
       do: [%{tag: "v2", cipher: :chacha20_poly1305, key: @v2} | v1()]
   end
 
-  defmodule EncryptedMap do
-    use Ash.Type.Encrypted
-
-    @impl Ash.Type
-    def cast_input(nil, _), do: {:ok, nil}
-    def cast_input(value, _) when is_map(value), do: {:ok, value}
-    def cast_input(_, _), do: :error
-
-    @impl Ash.Type.Encrypted
-    def encode(value, _constraints), do: {:ok, Jason.encode!(value)}
-
-    @impl Ash.Type.Encrypted
-    def decode(binary, _constraints), do: Jason.decode(binary)
+  defmodule EncryptedDate do
+    use Ash.Type.NewType,
+      subtype_of: :encrypted,
+      constraints: [keys: {Ash.Type.EncryptedTest.Keys, :v1, []}, inner_type: :date]
   end
 
   @constraints [keys: {Keys, :v1, []}]
@@ -104,15 +95,53 @@ defmodule Ash.Type.EncryptedTest do
     assert {:ok, ["a", "b"]} = Ash.Type.cast_stored(type, dumped, constraints)
   end
 
-  test "subtypes can encrypt other values" do
-    constraints = constraints(EncryptedMap)
-    value = %{"a" => 1}
+  test "encrypts the JSON of the embedded value of the inner type" do
+    constraints =
+      constraints(:encrypted,
+        keys: {Keys, :v1, []},
+        inner_type: :map,
+        inner_constraints: [fields: [count: [type: :integer]]]
+      )
 
-    assert {:ok, ^value} = Ash.Type.cast_input(EncryptedMap, value, constraints)
-    assert {:error, _} = Ash.Type.cast_input(EncryptedMap, "a", constraints)
-    assert {:ok, dumped} = Ash.Type.dump_to_native(EncryptedMap, value, constraints)
-    assert {:ok, ^value} = Ash.Type.cast_stored(EncryptedMap, dumped, constraints)
-    assert {:ok, embedded} = Ash.Type.dump_to_embedded(EncryptedMap, value, constraints)
-    assert {:ok, ^value} = Ash.Type.cast_from_embedded(EncryptedMap, embedded, constraints)
+    assert {:ok, value} = Ash.Type.cast_input(:encrypted, %{"count" => "1"}, constraints)
+    assert {:ok, %{count: 1}} = Ash.Type.apply_constraints(:encrypted, value, constraints)
+    assert {:error, _} = Ash.Type.cast_input(:encrypted, "a", constraints)
+    assert Ash.Type.matches_type?(:encrypted, %{count: 1}, constraints)
+    refute Ash.Type.matches_type?(:encrypted, "a", constraints)
+
+    assert {:ok, dumped} = Ash.Type.dump_to_native(:encrypted, %{count: 1}, constraints)
+    assert {:ok, ~s({"count":1})} = Ash.Type.cast_stored(:encrypted, dumped, constraints())
+    assert {:ok, %{count: 1}} = Ash.Type.cast_stored(:encrypted, dumped, constraints)
+
+    assert {:ok, embedded} = Ash.Type.dump_to_embedded(:encrypted, %{count: 1}, constraints)
+    assert {:ok, %{count: 1}} = Ash.Type.cast_from_embedded(:encrypted, embedded, constraints)
+  end
+
+  test "encrypts the native value of inner types that store binaries" do
+    constraints = constraints(:encrypted, keys: {Keys, :v1, []}, inner_type: :binary)
+    value = <<0, 255, 1>>
+
+    assert {:ok, dumped} = Ash.Type.dump_to_native(:encrypted, value, constraints)
+    assert {:ok, ^value} = Ash.Type.cast_stored(:encrypted, dumped, constraints)
+  end
+
+  test "applies the constraints of the inner type" do
+    constraints =
+      constraints(:encrypted,
+        keys: {Keys, :v1, []},
+        inner_type: :integer,
+        inner_constraints: [max: 10]
+      )
+
+    assert {:ok, 5} = Ash.Type.apply_constraints(:encrypted, 5, constraints)
+    assert {:error, _} = Ash.Type.apply_constraints(:encrypted, 11, constraints)
+  end
+
+  test "new types can set the keys and the inner type" do
+    {:ok, constraints} = Ash.Type.init(EncryptedDate, [])
+
+    assert {:ok, ~D[2026-12-03]} = Ash.Type.cast_input(EncryptedDate, "2026-12-03", constraints)
+    assert {:ok, dumped} = Ash.Type.dump_to_native(EncryptedDate, ~D[2026-12-03], constraints)
+    assert {:ok, ~D[2026-12-03]} = Ash.Type.cast_stored(EncryptedDate, dumped, constraints)
   end
 end

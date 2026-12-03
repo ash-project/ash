@@ -12,11 +12,25 @@ defmodule Ash.Type.HMAC do
       See `Ecto.HMAC` for the format of the key.
       It is called each time a value is hashed, so it must be cheap.
       """
+    ],
+    inner_type: [
+      type: Ash.OptionsHelpers.ash_type(),
+      default: :string,
+      doc: """
+      The type of the values to hash. If the inner type stores strings or
+      binaries, its native value is hashed. Otherwise, the JSON of its
+      embedded value is hashed.
+      """
+    ],
+    inner_constraints: [
+      type: :keyword_list,
+      default: [],
+      doc: "The constraints of `inner_type`."
     ]
   ]
 
   @moduledoc """
-  Represents a binary that is stored as its HMAC, so encrypted values can be looked up.
+  Represents a value that is stored as its HMAC, so encrypted values can be looked up.
 
   A builtin type that can be referenced via `:hmac`.
 
@@ -47,27 +61,49 @@ defmodule Ash.Type.HMAC do
   that, and when the record is read from the data layer, it holds an
   `Ash.HMAC` struct.
 
-  ### Normalization
+  ### Hashing other values
 
-  To make lookups ignore certain differences, such as dashes and spaces in
-  social security numbers, `use Ash.Type.HMAC` and implement `c:encode/2`:
+  The `inner_type` casts the value, and applies its constraints. It is
+  `:string` by default.
+
+  If the inner type stores strings or binaries, such as `:string` and
+  `:binary`, its native value is hashed. Otherwise, the JSON of its embedded
+  value is hashed:
 
   ```elixir
-  defmodule MyApp.Types.SSNLookup do
-    use Ash.Type.HMAC
-
-    @impl Ash.Type.HMAC
-    def encode(ssn, _constraints) when is_binary(ssn),
-      do: {:ok, String.replace(ssn, ["-", " "], "")}
-
-    def encode(_, _), do: :error
+  attribute :date_of_birth_lookup, :hmac do
+    constraints key: {MyApp.Keys, :hmac_key, []}, inner_type: :date
+    sensitive? true
   end
   ```
 
-  To hash values that are not binaries, also implement `c:Ash.Type.cast_input/2`.
-  Your implementation does not need to accept `Ash.HMAC` structs. Filters on
-  these values do not match in data layers that filter in memory, such as
-  `Ash.DataLayer.Ets`.
+  The same value must always give the same JSON. If not, the hashes do not
+  match and lookups fail. JSON does not guarantee the order of map keys, so
+  do not use an inner type whose embedded value contains maps.
+
+  ### Normalization
+
+  To make lookups ignore certain differences, such as dashes and spaces in
+  social security numbers, use an inner type that normalizes the value when
+  it casts it:
+
+  ```elixir
+  defmodule MyApp.Types.SSN do
+    use Ash.Type.NewType, subtype_of: :string
+
+    @impl Ash.Type
+    def cast_input(ssn, constraints) when is_binary(ssn),
+      do: super(String.replace(ssn, ["-", " "], ""), constraints)
+
+    def cast_input(value, constraints), do: super(value, constraints)
+  end
+
+  defmodule MyApp.Types.SSNLookup do
+    use Ash.Type.NewType,
+      subtype_of: :hmac,
+      constraints: [key: {MyApp.Keys, :hmac_key, []}, inner_type: MyApp.Types.SSN]
+  end
+  ```
 
   ### Constraints
 
@@ -78,155 +114,94 @@ defmodule Ash.Type.HMAC do
 
   @typedoc """
   An original value before the record is saved, or an `Ash.HMAC` after.
-  Subtypes that hash other values pass their type as `value`.
+  Pass the type of `inner_type` as `value`.
   """
   @type t(value) :: value | Ash.HMAC.t()
 
   @typedoc "An original binary before the record is saved, or an `Ash.HMAC` after."
   @type t :: t(binary())
 
-  @doc "Encodes a value into the binary to hash."
-  @callback encode(value :: term, Ash.Type.constraints()) :: {:ok, binary} | :error
-
-  @doc false
-  defmacro __using__(_opts) do
-    quote location: :keep do
-      use Ash.Type
-      @behaviour Ash.Type.HMAC
-      @before_compile Ash.Type.HMAC
-
-      @impl Ash.Type
-      def constraints, do: Ash.Type.HMAC.constraints()
-
-      @impl Ash.Type
-      def storage_type(_), do: :binary
-
-      @impl Ash.Type
-      def matches_type?(value, constraints), do: Ash.Type.HMAC.matches_type?(value, constraints)
-
-      @impl Ash.Type
-      def cast_input(value, constraints), do: Ash.Type.HMAC.cast_input(value, constraints)
-
-      @impl Ash.Type.HMAC
-      def encode(value, constraints), do: Ash.Type.HMAC.encode(value, constraints)
-
-      @impl Ash.Type
-      def cast_stored(value, constraints),
-        do: Ash.Type.HMAC.load(__MODULE__, value, constraints)
-
-      @impl Ash.Type
-      def dump_to_native(value, constraints),
-        do: Ash.Type.HMAC.hash(__MODULE__, value, constraints)
-
-      @impl Ash.Type
-      def dump_to_embedded(value, constraints),
-        do: Ash.Type.HMAC.dump_to_embedded(__MODULE__, value, constraints)
-
-      @impl Ash.Type
-      def cast_from_embedded(value, constraints),
-        do: Ash.Type.HMAC.cast_from_embedded(__MODULE__, value, constraints)
-
-      @impl Ash.Type
-      def equal?(left, right), do: Ash.Type.HMAC.equal?(left, right)
-
-      defoverridable matches_type?: 2, cast_input: 2, encode: 2
-    end
-  end
-
-  # Subtypes may override cast_input/2 and matches_type?/2 for their own
-  # values. These clauses keep stored hashes valid for them.
-  @doc false
-  defmacro __before_compile__(_env) do
-    quote location: :keep do
-      defoverridable cast_input: 2, matches_type?: 2
-
-      @impl Ash.Type
-      def cast_input(%Ash.HMAC{} = value, _constraints), do: {:ok, value}
-      def cast_input(value, constraints), do: super(value, constraints)
-
-      @impl Ash.Type
-      def matches_type?(%Ash.HMAC{}, _constraints), do: true
-      def matches_type?(value, constraints), do: super(value, constraints)
-    end
-  end
-
   @impl Ash.Type
   def constraints, do: @constraints
+
+  @impl Ash.Type
+  def init(constraints), do: Ash.Type.Encrypted.init_inner_type(constraints)
 
   @impl Ash.Type
   def storage_type(_), do: :binary
 
   @impl Ash.Type
-  def generator(_constraints), do: StreamData.binary()
+  def generator(constraints) do
+    {type, inner_constraints} = Ash.Type.Encrypted.inner_type(constraints)
+    Ash.Type.generator(type, inner_constraints)
+  end
 
   @impl Ash.Type
   def matches_type?(%Ash.HMAC{}, _), do: true
-  def matches_type?(value, _), do: is_binary(value)
+
+  def matches_type?(value, constraints) do
+    {type, inner_constraints} = Ash.Type.Encrypted.inner_type(constraints)
+    Ash.Type.matches_type?(type, value, inner_constraints)
+  end
 
   @impl Ash.Type
   def cast_input(nil, _), do: {:ok, nil}
   def cast_input(%Ash.HMAC{} = value, _), do: {:ok, value}
-  def cast_input(value, _) when is_binary(value), do: {:ok, value}
-  def cast_input(_, _), do: :error
 
-  @doc false
-  def encode(value, _constraints) when is_binary(value), do: {:ok, value}
-  def encode(_value, _constraints), do: :error
-
-  @impl Ash.Type
-  def cast_stored(value, constraints), do: load(__MODULE__, value, constraints)
-
-  @impl Ash.Type
-  def dump_to_native(value, constraints), do: hash(__MODULE__, value, constraints)
-
-  @impl Ash.Type
-  def dump_to_embedded(value, constraints),
-    do: dump_to_embedded(__MODULE__, value, constraints)
-
-  @impl Ash.Type
-  def cast_from_embedded(value, constraints),
-    do: cast_from_embedded(__MODULE__, value, constraints)
-
-  @impl Ash.Type
-  def equal?(%Ash.HMAC{hash: left}, %Ash.HMAC{hash: right}), do: left == right
-  def equal?(left, right), do: left == right
-
-  @doc false
-  def load(_module, nil, _constraints), do: {:ok, nil}
-
-  def load(module, value, constraints) when is_binary(value),
-    do: {:ok, %Ash.HMAC{hash: value, type: module, constraints: constraints}}
-
-  def load(_module, _value, _constraints), do: :error
-
-  @doc false
-  def cast_from_embedded(_module, nil, _constraints), do: {:ok, nil}
-
-  def cast_from_embedded(module, value, constraints) when is_binary(value) do
-    case Base.decode64(value) do
-      {:ok, hash} -> load(module, hash, constraints)
-      :error -> :error
-    end
+  def cast_input(value, constraints) do
+    {type, inner_constraints} = Ash.Type.Encrypted.inner_type(constraints)
+    Ash.Type.cast_input(type, value, inner_constraints)
   end
 
-  def cast_from_embedded(_module, _value, _constraints), do: :error
+  @impl Ash.Type
+  def apply_constraints(nil, _), do: {:ok, nil}
+  def apply_constraints(%Ash.HMAC{} = value, _), do: {:ok, value}
 
-  @doc false
-  def hash(_module, nil, _constraints), do: {:ok, nil}
-  def hash(_module, %Ash.HMAC{hash: hash}, _constraints), do: {:ok, hash}
+  def apply_constraints(value, constraints) do
+    {type, inner_constraints} = Ash.Type.Encrypted.inner_type(constraints)
+    Ash.Type.apply_constraints(type, value, inner_constraints)
+  end
 
-  def hash(module, value, constraints) do
-    with {:ok, binary} <- module.encode(value, constraints) do
-      {key_module, key_function, key_args} = Keyword.fetch!(constraints, :key)
-      {:ok, Ecto.HMAC.hash(apply(key_module, key_function, key_args), binary)}
+  @impl Ash.Type
+  def cast_stored(nil, _), do: {:ok, nil}
+
+  def cast_stored(value, constraints) when is_binary(value),
+    do: {:ok, %Ash.HMAC{hash: value, constraints: constraints}}
+
+  def cast_stored(_, _), do: :error
+
+  @impl Ash.Type
+  def dump_to_native(nil, _), do: {:ok, nil}
+  def dump_to_native(%Ash.HMAC{hash: hash}, _), do: {:ok, hash}
+
+  def dump_to_native(value, constraints) do
+    with {:ok, binary} <- Ash.Type.Encrypted.encode_inner_type(value, constraints) do
+      {module, function, args} = Keyword.fetch!(constraints, :key)
+      {:ok, Ecto.HMAC.hash(apply(module, function, args), binary)}
     end
   end
 
   # Embedded values are stored as JSON, so the HMAC is Base64 encoded.
-  @doc false
-  def dump_to_embedded(module, value, constraints) do
-    with {:ok, hash} when is_binary(hash) <- hash(module, value, constraints) do
+  @impl Ash.Type
+  def dump_to_embedded(value, constraints) do
+    with {:ok, hash} when is_binary(hash) <- dump_to_native(value, constraints) do
       {:ok, Base.encode64(hash)}
     end
   end
+
+  @impl Ash.Type
+  def cast_from_embedded(nil, _), do: {:ok, nil}
+
+  def cast_from_embedded(value, constraints) when is_binary(value) do
+    case Base.decode64(value) do
+      {:ok, hash} -> cast_stored(hash, constraints)
+      :error -> :error
+    end
+  end
+
+  def cast_from_embedded(_, _), do: :error
+
+  @impl Ash.Type
+  def equal?(%Ash.HMAC{hash: left}, %Ash.HMAC{hash: right}), do: left == right
+  def equal?(left, right), do: left == right
 end
