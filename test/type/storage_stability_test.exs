@@ -94,6 +94,12 @@ defmodule Ash.Test.Type.StorageStabilityTest do
     calculations do
       calculate :secret_copy, :string, expr(secret), public?: true
       calculate :profile_secret, :string, expr(profile[:secret]), public?: true
+
+      calculate :secret_taken?,
+                :boolean,
+                expr(exists(Ash.Test.Type.StorageStabilityTest.Thing, secret == "a")),
+                public?: true
+
       calculate :hidden_copy, :string, expr(hidden), public?: true
       calculate :hidden_present?, :boolean, expr(not is_nil(hidden)), public?: true
     end
@@ -270,6 +276,24 @@ defmodule Ash.Test.Type.StorageStabilityTest do
 
         assert Exception.message(error) =~ "except in is_nil checks"
       end
+    end
+
+    test "reject references in parent" do
+      error =
+        assert_raise Ash.Error.Invalid, fn ->
+          Thing |> Ash.Query.filter(exists(Holder, parent(secret) == "a")) |> Ash.read!()
+        end
+
+      assert Exception.message(error) =~ "secret cannot be referenced in filters"
+    end
+
+    test "reject references in unrelated exists inside of calculations" do
+      error =
+        assert_raise Ash.Error.Invalid, fn ->
+          Thing |> Ash.Query.filter(secret_taken?) |> Ash.read!()
+        end
+
+      assert Exception.message(error) =~ "secret cannot be referenced in filters"
     end
 
     test "reject references in unrelated exists" do

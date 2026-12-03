@@ -480,6 +480,12 @@ defmodule Ash.Filter do
         %Ash.Query.Exists{expr: expr} ->
           unstable_storage_refs(expr)
 
+        %Ash.Query.Parent{expr: expr} ->
+          unstable_storage_refs(expr)
+
+        %Ref{attribute: %Calculation{} = calculation, resource: resource} ->
+          calculation_unstable_storage_refs(calculation, resource)
+
         %Ash.Query.UpsertConflict{attribute: name, resource: resource}
         when not is_nil(resource) ->
           case Ash.Resource.Info.attribute(resource, name) do
@@ -497,6 +503,22 @@ defmodule Ash.Filter do
       end)
 
     Enum.uniq(refs ++ nested_refs)
+  end
+
+  # `list_refs` expands calculations, but does not look into the `exists` and
+  # `parent` expressions inside of them.
+  defp calculation_unstable_storage_refs(calculation, resource) do
+    if Ash.Resource.Calculation.has_expression?(calculation.module) do
+      calculation.module
+      |> Ash.Resource.Calculation.expression(calculation.opts, calculation.context)
+      |> hydrate_refs(%{resource: resource, relationship_path: [], public?: false})
+      |> case do
+        {:ok, expression} -> unstable_storage_refs(expression)
+        _ -> []
+      end
+    else
+      []
+    end
   end
 
   # `profile[:name]` only reads one field of `profile`. Gives the reference the
