@@ -4383,15 +4383,19 @@ defmodule Ash.Query do
           |> distinct_sort(sorts)
           |> distinct_sort(query_sort)
         else
-          sorts
-          |> List.wrap()
-          |> Enum.reduce(query, fn
-            {sort, direction}, query ->
-              %{query | distinct_sort: query.distinct_sort ++ [{sort, direction}]}
+          case Sort.process(query.resource, List.wrap(sorts), query.aggregates, query.context) do
+            {:ok, sorts} ->
+              Enum.reduce(sorts, query, fn
+                {sort, direction}, query ->
+                  %{query | distinct_sort: query.distinct_sort ++ [{sort, direction}]}
 
-            sort, query ->
-              %{query | distinct_sort: query.distinct_sort ++ [{sort, :asc}]}
-          end)
+                sort, query ->
+                  %{query | distinct_sort: query.distinct_sort ++ [{sort, :asc}]}
+              end)
+
+            {:error, error} ->
+              add_error(query, :distinct_sort, error)
+          end
         end
       else
         add_error(query, :distinct_sort, "Data layer does not support distinct sorting")
