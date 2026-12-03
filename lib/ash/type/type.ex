@@ -264,6 +264,8 @@ defmodule Ash.Type do
 
   @typedoc "A keyword list of constraints for a type"
   @type constraints :: Keyword.t()
+  @typedoc "How stable the stored form of a value is. See `c:storage_stability/1`."
+  @type storage_stability :: :stable | :runtime | :opaque
   @typedoc "A valid Ash.Type"
   @type t :: module() | {:array, atom}
   @typedoc "An error value that can be returned from various callbacks"
@@ -661,6 +663,23 @@ defmodule Ash.Type do
   """
   @callback simple_equality_comparable?() :: boolean
 
+  @doc """
+  How stable the stored form of a value is.
+
+  * `:stable` - The data layer stores the same value the same way each time.
+    This is the default.
+  * `:runtime` - The stored form of a value changes each time it is written,
+    for example because it is encrypted. The data layer cannot evaluate
+    expressions on it, except `is_nil`. Ash evaluates other expressions in
+    Elixir, on the loaded values.
+  * `:opaque` - Like `:runtime`, but the loaded values cannot be evaluated
+    either, for example because they are not decrypted. Expressions can use
+    the value only in `is_nil`.
+
+  For types that are not `:stable`, Ash sets `sortable?` to `false`.
+  """
+  @callback storage_stability(constraints) :: storage_stability()
+
   @doc "Whether or not the type is an embedded resource. This is defined by embedded resources, you should not define this."
   @callback embedded?() :: boolean
 
@@ -762,6 +781,7 @@ defmodule Ash.Type do
               {:ok, list(term) | term} | {:error, term}
 
   @optional_callbacks [
+    storage_stability: 1,
     init: 1,
     referenced_types: 1,
     storage_type: 0,
@@ -2051,6 +2071,25 @@ defmodule Ash.Type do
     type = get_type(type)
 
     type.simple_equality?()
+  end
+
+  @doc """
+  Returns how stable the stored form of a value of a type is.
+
+  See `c:storage_stability/1`.
+  """
+  @spec storage_stability(t(), constraints()) :: storage_stability()
+  def storage_stability({:array, type}, constraints),
+    do: storage_stability(type, item_constraints(constraints))
+
+  def storage_stability(type, constraints) do
+    type = get_type(type)
+
+    if Code.ensure_loaded?(type) and function_exported?(type, :storage_stability, 1) do
+      type.storage_stability(constraints)
+    else
+      :stable
+    end
   end
 
   @doc """

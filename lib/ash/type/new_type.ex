@@ -390,6 +390,11 @@ defmodule Ash.Type.NewType do
       end
 
       @impl Ash.Type
+      def storage_stability(constraints) do
+        Ash.Type.storage_stability(unquote(subtype_of), subtype_constraints(constraints))
+      end
+
+      @impl Ash.Type
       def simple_equality? do
         unquote(subtype_of).simple_equality?()
       end
@@ -590,6 +595,7 @@ defmodule Ash.Type.NewType do
                      generator: 1,
                      include_source: 2,
                      storage_type: 1,
+                     storage_stability: 1,
                      type_constraints: 2
     end
   end
