@@ -39,7 +39,7 @@ defmodule Ash.Type.EncryptedTest do
     end
 
     actions do
-      defaults [:read, create: :*]
+      defaults [:read, create: [:ssn, :note, :born_on, :ssns]]
     end
 
     attributes do
@@ -51,6 +51,11 @@ defmodule Ash.Type.EncryptedTest do
         sensitive? true
         filterable? false
         sortable? false
+      end
+
+      attribute :note, :encrypted do
+        constraints keys: {Ash.Type.EncryptedTest.Keys, :v1, []}, decrypt?: false
+        sensitive? true
       end
 
       attribute :born_on, EncryptedDate,
@@ -65,6 +70,13 @@ defmodule Ash.Type.EncryptedTest do
         sensitive?: true,
         filterable?: false,
         sortable?: false
+    end
+
+    calculations do
+      calculate :ssn_length, :integer, expr(string_length(ssn))
+      calculate :ssn_has_dash?, :boolean, expr(contains(ssn, "-"))
+      calculate :born_this_millennium?, :boolean, expr(born_on >= type("2000-01-01", :date))
+      calculate :note_length, :integer, expr(string_length(note))
     end
   end
 
@@ -375,6 +387,23 @@ defmodule Ash.Type.EncryptedTest do
     assert output =~ "Unsafe.ssn: set `sensitive? true`"
     assert output =~ "Unsafe.ssn: do not make the attribute public"
     refute output =~ "Unsafe.born_on"
+  end
+
+  test "runs expression calculations on the decrypted values" do
+    Person
+    |> Ash.Changeset.for_create(:create, %{ssn: "123-45-6789", born_on: ~D[2001-02-03]})
+    |> Ash.create!()
+
+    assert [%{ssn_length: 11, ssn_has_dash?: true, born_this_millennium?: true}] =
+             Person
+             |> Ash.Query.load([:ssn_length, :ssn_has_dash?, :born_this_millennium?])
+             |> Ash.read!()
+  end
+
+  test "rejects functions on values that are not decrypted" do
+    assert_raise Ash.Error.Unknown, ~r/`string_length` cannot be applied to `note`/, fn ->
+      Person |> Ash.Query.load(:note_length) |> Ash.read!()
+    end
   end
 
   test "encrypts and decrypts attributes of a resource" do

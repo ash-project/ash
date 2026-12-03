@@ -182,6 +182,13 @@ defmodule Ash.Type.Encrypted do
   end
 
   @impl Ash.Type
+  def acts_as(constraints) do
+    if Keyword.get(constraints, :decrypt?, true) do
+      Keyword.get(constraints, :inner_type, Ash.Type.String)
+    end
+  end
+
+  @impl Ash.Type
   def generator(constraints) do
     {type, inner_constraints} = inner_type(constraints)
     Ash.Type.generator(type, inner_constraints)
