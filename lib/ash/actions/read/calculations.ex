@@ -1658,7 +1658,9 @@ defmodule Ash.Actions.Read.Calculations do
           share_load? =
             current_load &&
               if authorize? do
-                authorize_relationships? && same_authorized_read?(current_load, further)
+                authorize_relationships? &&
+                  !loaded_on_records?(initial_data, relationship_path ++ [relationship.name]) &&
+                  same_authorized_read?(current_load, further)
               else
                 compatible_relationships?(current_load, further)
               end
@@ -1973,7 +1975,24 @@ defmodule Ash.Actions.Read.Calculations do
             end
 
           query =
-            Ash.Query.load(query, new_calculation, strict?: strict_loads?)
+            query
+            |> Ash.Query.load(new_calculation, strict?: strict_loads?)
+            |> do_merge_load_through(
+              further,
+              :calculation,
+              new_calculation.name,
+              new_calculation.type,
+              new_calculation.constraints,
+              domain,
+              calc_name,
+              calc_load,
+              calc_path,
+              relationship_path,
+              initial_data,
+              strict_loads?,
+              reuse_values?,
+              authorize?
+            )
 
           case should_be_in_expression?(new_calculation, query) do
             {:error, error} ->
@@ -2080,6 +2099,13 @@ defmodule Ash.Actions.Read.Calculations do
     false
   end
 
+  # A relationship the records already have may be kept as it is (`lazy?`) or have its values
+  # reused (`reuse_values?`), so a load of it can't be shown to be the actor's own read.
+  defp loaded_on_records?({:ok, records}, path),
+    do: Ash.Resource.loaded?(records, path, lists: :any)
+
+  defp loaded_on_records?(:error, _path), do: false
+
   defp add_calculation_dependency(query, nil, _dest), do: query
 
   defp add_calculation_dependency(query, source, dest) do
@@ -2141,7 +2167,8 @@ defmodule Ash.Actions.Read.Calculations do
       left.sort == right.sort
   end
 
-  # What decides which records a related read returns, beyond its filter, sort and context.
+  # What decides which records a related read returns, beyond its filter, sort and context: its
+  # options, and the hooks that can change or replace its results.
   @read_options [
     :action,
     :arguments,
@@ -2151,7 +2178,14 @@ defmodule Ash.Actions.Read.Calculations do
     :distinct_sort,
     :limit,
     :offset,
-    :page
+    :page,
+    :before_action,
+    :after_action,
+    :before_transaction,
+    :after_transaction,
+    :around_transaction,
+    :combination_of,
+    :authorize_results
   ]
 
   # Two authorized reads by the same actor return the same records only if they are the same
@@ -2230,10 +2264,20 @@ defmodule Ash.Actions.Read.Calculations do
     can_expression_calculation? =
       Ash.DataLayer.data_layer_can?(left.resource, :expression_calculation)
 
+    load_through = right.load_through
+
+    # What `right` loads through an attribute or a calculation goes with it, or it is lost.
+    calculations =
+      Enum.map(right.calculations, fn {name, calculation} ->
+        {calculation, load_through[:calculation][name] || []}
+      end)
+
     do_load_calculation_requirements(
       right.load ++
-        Map.values(right.calculations) ++
-        Map.values(right.aggregates) ++ query_select(right, strict_loads?),
+        calculations ++
+        Map.values(right.aggregates) ++
+        query_select(right, strict_loads?) ++
+        Map.to_list(load_through[:attribute] || %{}),
       domain,
       left,
       calc_name,
