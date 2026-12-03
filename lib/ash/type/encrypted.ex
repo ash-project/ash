@@ -69,7 +69,9 @@ defmodule Ash.Type.Encrypted do
 
   Encrypting the same value twice gives different results, so the data layer
   cannot compare encrypted values. Set `filterable? false` and
-  `sortable? false` on the attribute, so nobody filters or sorts on it.
+  `sortable? false` on the attribute, so nobody filters or sorts on it. To
+  look up encrypted values, store their HMAC in a separate attribute with
+  `Ash.Type.HMAC`.
 
   The ciphertext is not bound to a record or a column. Someone who can write
   to the database can copy a ciphertext to another record, or to another

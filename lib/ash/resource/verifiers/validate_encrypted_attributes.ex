@@ -4,8 +4,8 @@
 
 defmodule Ash.Resource.Verifiers.ValidateEncryptedAttributes do
   @moduledoc """
-  Shows a warning when attributes of the type `Ash.Type.Encrypted` do not use
-  the options that keep their values safe.
+  Shows a warning when attributes of the types `Ash.Type.Encrypted` and
+  `Ash.Type.HMAC` do not use the options that keep their values safe.
   """
   use Spark.Dsl.Verifier
 
@@ -40,6 +40,14 @@ defmodule Ash.Resource.Verifiers.ValidateEncryptedAttributes do
         "do not make the attribute public. With `decrypt?: false`, it holds the ciphertext, and an API could expose it."
     ]
     |> Enum.filter(& &1)
+  end
+
+  defp problems(attribute, Ash.Type.HMAC, _constraints) do
+    if attribute.sensitive? do
+      []
+    else
+      ["set `sensitive? true`. The attribute holds the original value until the record is saved."]
+    end
   end
 
   defp problems(_attribute, _type, _constraints), do: []
