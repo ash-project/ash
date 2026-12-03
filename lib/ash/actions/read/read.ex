@@ -1837,8 +1837,8 @@ defmodule Ash.Actions.Read do
 
   # The check runs on the sort as hydrated, which includes the conditions that
   # read and field policies add to it, so a field that only a policy refers to
-  # can get the sort refused. When that happens, the sort of `as_given` is
-  # checked again without authorizing it, and that decides.
+  # can get the sort refused. When that happens, the refused entry of `as_given`
+  # is checked again without authorizing it, and that decides.
   defp hydrate_sort(query, actor, authorize?, tenant, tracer, domain, as_given) do
     with {:ok, query} <- do_hydrate_sort(query, actor, authorize?, tenant, tracer, domain),
          :ok <- validate_hydrated_sort(query, as_given, actor, tracer) do
@@ -1847,25 +1847,56 @@ defmodule Ash.Actions.Read do
   end
 
   defp validate_hydrated_sort(query, as_given, actor, tracer) do
-    [:sort, :distinct, :distinct_sort]
-    |> Enum.flat_map(&List.wrap(Map.get(query, &1)))
-    |> Enum.find_value(:ok, fn
-      {%Ash.Query.Calculation{module: Ash.Resource.Calculation.Expression} = calc, _} ->
-        case Ash.Sort.validate_expression_refs(query.resource, calc.opts[:expr],
-               calculation: calc.calc_name
-             ) do
-          :ok -> nil
-          error -> error
-        end
-
-      _ ->
-        nil
+    Enum.reduce_while([:sort, :distinct, :distinct_sort], :ok, fn key, :ok ->
+      case validate_hydrated_sort_key(query, as_given, key, actor, tracer) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
     end)
-    |> case do
-      {:error, %Ash.Error.Query.UnsortableField{}} -> validate_sort(as_given, actor, tracer)
-      result -> result
-    end
   end
+
+  # Every step from the sort as given to the hydrated sort keeps one entry per
+  # entry, so a refused entry is checked again as given on its own. If the two
+  # don't line up, every entry as given is checked again instead.
+  defp validate_hydrated_sort_key(query, as_given, key, actor, tracer) do
+    hydrated = List.wrap(Map.get(query, key))
+    given = List.wrap(Map.get(as_given, key))
+
+    pairs =
+      if length(hydrated) == length(given),
+        do: Enum.zip(hydrated, given),
+        else: Enum.map(hydrated, &{&1, :unaligned})
+
+    Enum.reduce_while(pairs, :ok, fn {entry, given_entry}, :ok ->
+      case {validate_hydrated_sort_entry(query, entry), given_entry} do
+        {{:error, %Ash.Error.Query.UnsortableField{}}, :unaligned} ->
+          {:halt, validate_sort_entries(as_given, given, actor, tracer)}
+
+        {{:error, %Ash.Error.Query.UnsortableField{}}, given_entry} ->
+          case validate_sort_entries(as_given, [given_entry], actor, tracer) do
+            :ok -> {:cont, :ok}
+            error -> {:halt, error}
+          end
+
+        {:ok, _} ->
+          {:cont, :ok}
+
+        {error, _} ->
+          {:halt, error}
+      end
+    end)
+  end
+
+  defp validate_hydrated_sort_entry(
+         query,
+         {%Ash.Query.Calculation{module: Ash.Resource.Calculation.Expression} = calc, _}
+       ) do
+    Ash.Sort.validate_expression_refs(query.resource, calc.opts[:expr],
+      calculation: calc.calc_name
+    )
+  end
+
+  defp validate_hydrated_sort_entry(_query, _entry), do: :ok
 
   defp do_hydrate_sort(query, actor, authorize?, tenant, tracer, domain) do
     [:sort, :distinct, :distinct_sort]
@@ -1960,10 +1991,8 @@ defmodule Ash.Actions.Read do
 
   # Checks what a sort refers to without authorizing it, so the conditions that
   # read and field policies add don't count.
-  defp validate_sort(query, actor, tracer) do
-    [:sort, :distinct, :distinct_sort]
-    |> Enum.flat_map(&List.wrap(Map.get(query, &1)))
-    |> Enum.reduce_while(:ok, fn {field, _direction}, :ok ->
+  defp validate_sort_entries(query, entries, actor, tracer) do
+    Enum.reduce_while(entries, :ok, fn {field, _direction}, :ok ->
       with {:ok, calc} <- sort_calculation(query, field),
            :ok <- validate_sort_calculation(query, calc, actor, tracer) do
         {:cont, :ok}
