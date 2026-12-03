@@ -1961,6 +1961,7 @@ defmodule Ash.Resource.Dsl do
   @verifiers [
     Ash.Resource.Verifiers.ValidateRelationshipAttributesMatch,
     Ash.Resource.Verifiers.ValidateEncryptedAttributes,
+    Ash.Resource.Verifiers.ValidateRelationshipStorageStability,
     Ash.Resource.Verifiers.VerifyReservedCalculationArguments,
     Ash.Resource.Verifiers.VerifyCalculations,
     Ash.Resource.Verifiers.VerifyIdentityFields,

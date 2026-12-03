@@ -581,6 +581,33 @@ defmodule Ash.Test.Type.StorageStabilityTest do
              "because its storage is unstable"
   end
 
+  test "relationships cannot join on attributes with unstable storage" do
+    output =
+      ExUnit.CaptureIO.capture_io(:stderr, fn ->
+        defmodule UnstableRelationship do
+          @moduledoc false
+          use Ash.Resource,
+            domain: Ash.Test.Type.StorageStabilityTest.Domain,
+            validate_domain_inclusion?: false,
+            data_layer: Ash.DataLayer.Ets
+
+          attributes do
+            uuid_primary_key :id
+            attribute :secret, Ash.Test.Type.StorageStabilityTest.Scrambled, public?: true
+          end
+
+          relationships do
+            has_many :things, Ash.Test.Type.StorageStabilityTest.Thing,
+              source_attribute: :secret,
+              destination_attribute: :name
+          end
+        end
+      end)
+
+    assert output =~ "Relationship :things joins on"
+    assert output =~ "secret, whose storage is unstable"
+  end
+
   test "multitenancy cannot use attributes with unstable storage" do
     output =
       ExUnit.CaptureIO.capture_io(:stderr, fn ->
