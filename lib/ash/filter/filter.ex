@@ -1297,6 +1297,17 @@ defmodule Ash.Filter do
       Ash.Resource.Info.primary_action!(relationship.destination, :read).name
   end
 
+  @doc false
+  # The key of an unrelated aggregate's authorization filter in the result of
+  # `relationship_filters/7`.
+  #
+  # The filter is the read policy of the action of the aggregate's query, on the resource of that
+  # query. That is the resource the aggregate reads: `aggregate.resource` is the resource of the
+  # query that uses the aggregate when it was found in an expression.
+  def unrelated_aggregate_filter_key(aggregate_query) do
+    {aggregate_query.resource, aggregate_query.action.name}
+  end
+
   defp add_aggregate_path_authorization(
          {:ok, path_filters},
          domain,
@@ -1348,11 +1359,9 @@ defmodule Ash.Filter do
         end)
       else
         # The result is shared by every unrelated aggregate over this resource and action, so it
-        # can only hold the authorization filter, not this aggregate's own filter. The resource
-        # is the one the aggregate reads: `aggregate.resource` is the resource of the query that
-        # uses it when the aggregate was found in an expression.
+        # can only hold the authorization filter, not this aggregate's own filter.
         resource = aggregate_query.resource
-        filter_key = {resource, aggregate.query.action.name}
+        filter_key = unrelated_aggregate_filter_key(aggregate_query)
 
         if filters[filter_key] do
           {:ok, filters}

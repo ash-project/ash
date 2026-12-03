@@ -5354,7 +5354,7 @@ defmodule Ash.Actions.Read do
           |> last_relationship(aggregate.relationship_path)
           |> Ash.Filter.relationship_filter_key(aggregate.query)
         else
-          {aggregate.query.resource, aggregate.query.action.name}
+          Ash.Filter.unrelated_aggregate_filter_key(aggregate.query)
         end
 
       case Map.fetch(path_filters, key) do
