@@ -210,6 +210,13 @@ defmodule Ash.Test.Type.StorageStabilityTest do
     refute Ash.Resource.Info.attribute(Thing, :details).sortable?
   end
 
+  test "finds unstable storage even when the expression cannot be hydrated" do
+    assert [%{attribute: %{name: :secret}}] =
+             Ash.Filter.unstable_storage_refs(expr(secret == does_not_exist), Thing)
+
+    assert [] = Ash.Filter.unstable_storage_refs(expr(name == does_not_exist), Thing)
+  end
+
   test "attributes with unstable storage cannot be sorted" do
     refute Ash.Resource.Info.attribute(Thing, :secret).sortable?
     refute Ash.Resource.Info.attribute(Thing, :hidden).sortable?
