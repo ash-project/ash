@@ -1917,7 +1917,7 @@ defmodule Ash.Policy.Authorizer do
 
           additional_filter ->
             additional_filter = nil_to_false(additional_filter)
-            scenarios = remove_clause(authorizer.scenarios, {check_module, check_opts})
+            scenarios = remove_clause(scenarios, {check_module, check_opts})
             new_facts = Map.put(authorizer.facts, {check_module, check_opts}, required_status)
 
             global_filters(
@@ -2022,21 +2022,9 @@ defmodule Ash.Policy.Authorizer do
           true
 
         _ ->
-          scenario_applies_to_record?(authorizer, clause, record)
+          record_fact(authorizer, clause, record) == {:ok, requirement}
       end
     end)
-  end
-
-  defp scenario_applies_to_record?(authorizer, clause, record) do
-    case Map.fetch(authorizer.data_facts, clause) do
-      {:ok, ids_that_match} ->
-        pkey = Map.take(record, Ash.Resource.Info.primary_key(authorizer.resource))
-
-        MapSet.member?(ids_that_match, pkey)
-
-      _ ->
-        false
-    end
   end
 
   defp scenario_impossible?(scenario, authorizer, record) do
@@ -2046,20 +2034,26 @@ defmodule Ash.Policy.Authorizer do
           true
 
         _ ->
-          scenario_impossible_by_data?(authorizer, clause, record)
+          case record_fact(authorizer, clause, record) do
+            {:ok, value} -> value != requirement
+            :error -> false
+          end
       end
     end)
   end
 
-  defp scenario_impossible_by_data?(authorizer, clause, record) do
+  # `data_facts` holds, per check run with `check/4`, the primary keys of the
+  # records that check is true for. A record missing from that set is one the
+  # check is false for.
+  defp record_fact(authorizer, clause, record) do
     case Map.fetch(authorizer.data_facts, clause) do
       {:ok, ids_that_match} ->
         pkey = Map.take(record, Ash.Resource.Info.primary_key(authorizer.resource))
 
-        not MapSet.member?(ids_that_match, pkey)
+        {:ok, MapSet.member?(ids_that_match, pkey)}
 
-      _ ->
-        false
+      :error ->
+        :error
     end
   end
 
@@ -2097,7 +2091,7 @@ defmodule Ash.Policy.Authorizer do
           Ash.Policy.Check.check(
             check_module,
             authorizer.actor,
-            authorizer.data,
+            records_for_check(authorizer),
             authorizer,
             check_opts
           )
@@ -2121,6 +2115,42 @@ defmodule Ash.Policy.Authorizer do
       end
     end
   end
+
+  # A check run with `check/4` reads the records' attributes, so it is given
+  # them as a read that selects every attribute would return them, even when
+  # the read selected fewer. An attribute left out would reach it as
+  # `%Ash.NotLoaded{}`, which is truthy. The records the read returns are not
+  # changed: the check's result is kept by primary key.
+  defp records_for_check(authorizer) do
+    missing =
+      authorizer.resource
+      |> Ash.Resource.Info.selected_by_default_attribute_names()
+      |> Enum.filter(fn attribute ->
+        Enum.any?(authorizer.data, &match?(%Ash.NotLoaded{}, Map.get(&1, attribute)))
+      end)
+
+    if missing == [] do
+      authorizer.data
+    else
+      Ash.load!(
+        authorizer.data,
+        missing,
+        [
+          domain: authorizer.domain,
+          tenant: subject_tenant(authorizer.subject),
+          authorize?: false,
+          reuse_values?: true
+        ] ++ subject_as_of(authorizer.subject)
+      )
+    end
+  end
+
+  defp subject_tenant(%{tenant: tenant}), do: tenant
+  defp subject_tenant(_), do: nil
+
+  # A read "as of" a point in time is given that version's attributes.
+  defp subject_as_of(%Ash.Query{as_of: as_of}) when not is_nil(as_of), do: [as_of: as_of]
+  defp subject_as_of(_), do: []
 
   defp find_fact_to_check(scenarios, authorizer) do
     scenarios
