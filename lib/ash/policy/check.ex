@@ -68,7 +68,9 @@ defmodule Ash.Policy.Check do
   @doc """
   An optional callback, that allows the check to work with policies set to `access_type :runtime`
 
-  Takes a list of records, and returns the subset of authorized records.
+  Takes a list of records, and returns the subset of them that the check is true for.
+  The records left out are the ones it is false for, so with `forbid_if` or
+  `authorize_unless` the returned records are the ones that are forbidden.
   """
   @callback check(actor(), list(Ash.Resource.Record.t()), map, options) ::
               list(Ash.Resource.Record.t())

@@ -781,6 +781,7 @@ defmodule Ash.Actions.Update.Bulk do
              atomic_changeset.action,
              opts
            ),
+         pre_authorization_query <- query,
          {:ok, query} <-
            authorize_bulk_query(query, atomic_changeset, opts),
          {:ok, atomic_changeset, query} <-
@@ -798,6 +799,8 @@ defmodule Ash.Actions.Update.Bulk do
              expand?: true,
              source_context: query.context
            ),
+         {:ok, query} <-
+           Ash.Actions.Helpers.Bulk.authorize_related(query, pre_authorization_query, opts),
          %Ash.Changeset{valid?: true} = atomic_changeset <-
            Ash.Changeset.handle_allow_nil_atomics(atomic_changeset, opts[:actor]),
          atomic_changeset <- sort_atomic_changes(atomic_changeset),

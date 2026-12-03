@@ -382,6 +382,22 @@ defmodule Ash.Sort do
     Ash.Resource.Info.relationship(resource, relationship)
   end
 
+  @doc false
+  # The public fields of a resource that can be sorted on: those
+  # `Ash.Resource.Info.sortable?/3` allows whose type the data layer can sort.
+  # An `Ash.Error.Query.UnsortableField` error lists them.
+  @spec sortable_fields(Ash.Resource.t()) :: [atom]
+  def sortable_fields(resource) do
+    if Ash.Resource.Info.resource?(resource) do
+      for field <- Ash.Resource.Info.public_fields(resource),
+          Ash.Resource.Info.sortable?(resource, field.name, include_private?: false),
+          type_sortable?(resource, field),
+          do: field.name
+    else
+      []
+    end
+  end
+
   defp type_sortable?(resource, %Ash.Resource.Aggregate{} = aggregate) do
     case get_type(resource, aggregate) do
       {type, constraints} ->
@@ -517,6 +533,9 @@ defmodule Ash.Sort do
   end
 
   defp do_type_sortable?(resource, type, constraints) do
+    # An `avg` aggregate's type is the short name `:float`.
+    type = Ash.Type.get_type(type)
+
     if Ash.Type.embedded_type?(type) do
       false
     else

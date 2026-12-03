@@ -8,6 +8,73 @@ SPDX-License-Identifier: MIT
 
 <!-- changelog -->
 
+## [v3.39.0](https://github.com/ash-project/ash/compare/v3.38.1...v3.39.0) (2026-12-03)
+
+
+
+
+### Features:
+
+* reactor: add get step (#3156) by LukeFrandsen [(#3156)](https://github.com/ash-project/ash/pull/3156)
+
+* support expression validations by LukeFrandsen [(#3057)](https://github.com/ash-project/ash/pull/3057)
+
+### Improvements:
+
+* share the record fact lookup, document check/4, and cover writes by [@zachdaniel](https://github.com/zachdaniel)
+
+* list the sortable fields in an `UnsortableField` error (#3153) by grempe [(#3153)](https://github.com/ash-project/ash/pull/3153)
+
+* ETS transactions shared by a `transaction_group`, reading only committed data (#3086) by Aaron Paterson [(#3086)](https://github.com/ash-project/ash/pull/3086)
+
+* eagerly evaluate datetime_add and date_add with known arguments by [@zachdaniel](https://github.com/zachdaniel)
+
+### Bug Fixes:
+
+* [security] decide a runtime check by the value its scenario needs ([CVE-2026-126333](https://cna.erlef.org/cves/CVE-2026-126333.html), [GHSA-82c8-2w33-xggc](https://github.com/ash-project/ash/security/advisories/GHSA-82c8-2w33-xggc)) by Glenn Rempe
+
+* [security] give a check that is run against the records the whole record ([CVE-2026-135701](https://cna.erlef.org/cves/CVE-2026-135701.html), [GHSA-85xv-49qm-66hh](https://github.com/ash-project/ash/security/advisories/GHSA-85xv-49qm-66hh)) by Glenn Rempe
+
+* [security] give a runtime check the attributes a read did not select ([CVE-2026-135701](https://cna.erlef.org/cves/CVE-2026-135701.html), [GHSA-85xv-49qm-66hh](https://github.com/ash-project/ash/security/advisories/GHSA-85xv-49qm-66hh)) by [@zachdaniel](https://github.com/zachdaniel)
+
+* [security] authorize the related records an atomic bulk filter looks at ([CVE-2026-137159](https://cna.erlef.org/cves/CVE-2026-137159.html), [GHSA-hg4m-9gg5-r5hj](https://github.com/ash-project/ash/security/advisories/GHSA-hg4m-9gg5-r5hj)) by [@zachdaniel](https://github.com/zachdaniel)
+
+* end the search for a policy's global filters by Glenn Rempe
+
+* resolve short type names before checking that a type can be sorted by Glenn Rempe [(#3152)](https://github.com/ash-project/ash/pull/3152)
+
+* take the atomic transaction timeout from the atomic changeset by Russ Palermo [(#3150)](https://github.com/ash-project/ash/pull/3150)
+
+* carry the timeout like the tenant and through atomic batches by Russ Palermo [(#3150)](https://github.com/ash-project/ash/pull/3150)
+
+* keep the action timeout on atomic writes by Russ Palermo [(#3150)](https://github.com/ash-project/ash/pull/3150)
+
+* make expression validations atomic only by LukeFrandsen [(#3057)](https://github.com/ash-project/ash/pull/3057)
+
+* clean up expression validation formatting by LukeFrandsen [(#3057)](https://github.com/ash-project/ash/pull/3057)
+
+* leave private arguments out of the inputs a NoSuchInput error lists by Glenn Rempe [(#3145)](https://github.com/ash-project/ash/pull/3145)
+
+* anchor Ash.calculate/3 to its as_of option by Paul Schoenfelder
+
+* anchor expression calculations evaluated in memory to as_of by Paul Schoenfelder
+
+* anchor ago and from_now to as_of for row-supplied amounts and durations by Paul Schoenfelder
+
+* anchor loaded calculations to the query's as_of by Paul Schoenfelder
+
+* fill templates inside custom expressions by Paul Schoenfelder [(#3140)](https://github.com/ash-project/ash/pull/3140)
+
+* cast function arguments with a NewType's constraints (#3138) by bitwalker
+
+* anchor aggregate queries on in-memory data layers to as_of (#3139) by bitwalker
+
+* handle `{:error, :no_rollback, error}` in aggregate running by [@zachdaniel](https://github.com/zachdaniel)
+
+* generic actions roll back through a resource that's in a transaction by [@zachdaniel](https://github.com/zachdaniel)
+
+* 29 February plus whole years clamps to 28 February by [@zachdaniel](https://github.com/zachdaniel)
+
 ## [v3.38.1](https://github.com/ash-project/ash/compare/v3.38.0...v3.38.1) (2026-11-24)
 
 

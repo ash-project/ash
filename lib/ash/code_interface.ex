@@ -1705,7 +1705,8 @@ defmodule Ash.CodeInterface do
   def apply_get_by_filter(%Ash.Query{} = query, resource, filter_params) do
     case cast_get_by_filter_params(resource, query, filter_params) do
       {:ok, casted} ->
-        Ash.Query.do_filter(query, casted)
+        filter = Enum.map(casted, fn {field, value} -> {field, [eq: value]} end)
+        Ash.Query.do_filter(query, filter)
 
       {:error, query} ->
         query

@@ -30,6 +30,10 @@ defmodule Ash.Test.Support.PolicyComplex.Post do
     policy action([:erase, :erasable]) do
       authorize_if expr(has_context)
     end
+
+    policy action([:update, :destroy]) do
+      authorize_if relates_to_actor_via(:author)
+    end
   end
 
   ets do

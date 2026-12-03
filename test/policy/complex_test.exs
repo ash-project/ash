@@ -337,6 +337,49 @@ defmodule Ash.Test.Policy.ComplexTest do
     assert %{text: "[deleted]"} = Post.erase!(post, actor: me, context: %{post_id: post.id})
   end
 
+  describe "atomic bulk update and destroy apply related policies like read" do
+    defp changed_by_atomic_bulk(query, actor) do
+      opts = [actor: actor, authorize?: true, strategy: :atomic]
+
+      updated =
+        query
+        |> Ash.bulk_update!(:update, %{text: "changed"}, [return_records?: true] ++ opts)
+        |> Map.fetch!(:records)
+        |> length()
+
+      before = Ash.count!(Post, authorize?: false)
+      Ash.bulk_destroy!(query, :destroy, %{}, opts)
+
+      %{updated: updated, destroyed: before - Ash.count!(Post, authorize?: false)}
+    end
+
+    test "filter_input across a relationship to a record the actor cannot read", %{me: me} do
+      assert Post
+             |> Ash.Query.filter_input(
+               comments: [text: "comment by a friend of a friend on my post"]
+             )
+             |> changed_by_atomic_bulk(me) == %{updated: 0, destroyed: 0}
+    end
+
+    test "filter_input across a relationship to a record the actor can read", %{me: me} do
+      assert Post
+             |> Ash.Query.filter_input(comments: [text: "comment by me on my own post"])
+             |> changed_by_atomic_bulk(me) == %{updated: 1, destroyed: 1}
+    end
+
+    # `me` can see 2 of the 3 comments on their post.
+    test "filter_input on an aggregate counts only the related records the actor can read",
+         %{me: me} do
+      assert Post
+             |> Ash.Query.filter_input(count_of_comments: 3)
+             |> changed_by_atomic_bulk(me) == %{updated: 0, destroyed: 0}
+
+      assert Post
+             |> Ash.Query.filter_input(count_of_comments: 2)
+             |> changed_by_atomic_bulk(me) == %{updated: 1, destroyed: 1}
+    end
+  end
+
   describe "count, exists and aggregate apply related policies like read" do
     defp answers(query, actor) do
       opts = [actor: actor, authorize?: true]

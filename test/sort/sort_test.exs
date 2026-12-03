@@ -396,6 +396,115 @@ defmodule Ash.Test.Sort.SortTest do
     end
   end
 
+  defmodule Rating do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :score, :integer, public?: true
+      attribute :rated_id, :uuid, public?: true
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, :create]
+    end
+  end
+
+  defmodule Embedded do
+    @moduledoc false
+    use Ash.Resource, data_layer: :embedded
+
+    attributes do
+      attribute :value, :string, public?: true
+    end
+  end
+
+  defmodule RuntimeOnly do
+    @moduledoc false
+    use Ash.Resource.Calculation
+
+    @impl true
+    def calculate(records, _opts, _context), do: Enum.map(records, fn _ -> "value" end)
+  end
+
+  defmodule FieldKinds do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :title, :string, public?: true
+      attribute :secret, :string
+      attribute :unsortable, :string, public?: true, sortable?: false
+      attribute :embedded, Embedded, public?: true
+      attribute :tags, {:array, :string}, public?: true
+    end
+
+    relationships do
+      has_many :ratings, Rating, destination_attribute: :rated_id, public?: true
+    end
+
+    aggregates do
+      avg :average_score, :ratings, :score, public?: true
+    end
+
+    calculations do
+      calculate :shout, :string, expr(title <> "!"), public?: true
+      calculate :runtime_only, :string, RuntimeOnly, public?: true
+
+      calculate :suffixed, :string, expr(title <> ^arg(:suffix)) do
+        public? true
+        argument :suffix, :string, allow_nil?: false
+      end
+
+      calculate :suffixed_or_bang, :string, expr(title <> ^arg(:suffix)) do
+        public? true
+        argument :suffix, :string, allow_nil?: false, default: "!"
+      end
+    end
+
+    actions do
+      defaults [:read]
+    end
+  end
+
+  defmodule Rated do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :title, :string, public?: true
+    end
+
+    relationships do
+      has_many :ratings, Rating, destination_attribute: :rated_id, public?: true
+    end
+
+    aggregates do
+      avg :average_score, :ratings, :score, public?: true
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, :create]
+    end
+  end
+
   describe "sort input" do
     test "simple string sort parses properly" do
       assert %{sort: [title: :asc, contents: :desc]} =
@@ -686,6 +795,101 @@ defmodule Ash.Test.Sort.SortTest do
                 resource: Ash.Test.Sort.SortTest.Post,
                 field: :unsortable_author
               }} = Ash.Sort.parse_input(Post, "unsortable_author.name")
+    end
+  end
+
+  describe "an UnsortableField error" do
+    test "lists the public fields that can be sorted on" do
+      for field <- ["unsortable", "embedded"] do
+        assert {:error,
+                %Ash.Error.Query.UnsortableField{
+                  sortable_fields: [
+                    :id,
+                    :title,
+                    :average_score,
+                    :shout,
+                    :suffixed,
+                    :suffixed_or_bang
+                  ]
+                }} = Ash.Sort.parse_input(FieldKinds, field)
+      end
+    end
+
+    test "lists a calculation that needs an argument, which a sort can give it" do
+      assert :suffixed in Ash.Sort.sortable_fields(FieldKinds)
+
+      assert {:ok, [_]} =
+               Ash.Sort.parse_input(FieldKinds, [{"suffixed", {%{"suffix" => "?"}, :asc}}])
+    end
+
+    test "lists the fields of the resource it is about" do
+      assert %Ash.Query{
+               valid?: false,
+               errors: [
+                 %Ash.Error.Query.UnsortableField{
+                   resource: Ash.Test.Sort.SortTest.Post,
+                   reason: :to_many,
+                   sortable_fields: sortable_fields
+                 }
+               ]
+             } = Ash.Query.sort_input(Post, "comments_by_author.contents")
+
+      assert sortable_fields == Ash.Sort.sortable_fields(Post)
+      assert :title in sortable_fields
+      refute :unsortable_title in sortable_fields
+      refute :points in sortable_fields
+    end
+
+    test "is empty when the data layer can sort nothing" do
+      assert {:error, %Ash.Error.Query.UnsortableField{sortable_fields: []}} =
+               Ash.Sort.parse_input(NoSortAuthor, "name")
+
+      assert {:error,
+              %Ash.Error.Query.UnsortableField{resource: NoSortAuthor, sortable_fields: []}} =
+               Ash.Sort.parse_input(NoSortPost, "author.name")
+    end
+
+    test "never lists the field it is about" do
+      assert %{sortable_fields: sortable_fields} =
+               Ash.Error.Query.UnsortableField.exception(resource: FieldKinds, field: :shout)
+
+      assert :title in sortable_fields
+      refute :shout in sortable_fields
+    end
+
+    test "keeps a list it is given, and is empty without a resource" do
+      assert %{sortable_fields: [:title]} =
+               Ash.Error.Query.UnsortableField.exception(
+                 resource: FieldKinds,
+                 field: :unsortable,
+                 sortable_fields: [:title]
+               )
+
+      assert %{sortable_fields: []} = Ash.Error.Query.UnsortableField.exception(field: :name)
+    end
+  end
+
+  describe "an avg aggregate" do
+    test "can be sorted on" do
+      for {title, scores} <- [{"low", [1, 2]}, {"high", [5, 6]}] do
+        rated = Ash.create!(Rated, %{title: title})
+
+        for score <- scores do
+          Ash.create!(Rating, %{score: score, rated_id: rated.id})
+        end
+      end
+
+      assert ["high", "low"] ==
+               Rated
+               |> Ash.Query.sort(average_score: :desc)
+               |> Ash.read!()
+               |> Enum.map(& &1.title)
+
+      assert ["low", "high"] ==
+               Rated
+               |> Ash.Query.sort_input("average_score")
+               |> Ash.read!()
+               |> Enum.map(& &1.title)
     end
   end
 
