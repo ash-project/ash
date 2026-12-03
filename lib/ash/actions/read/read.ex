@@ -3043,7 +3043,40 @@ defmodule Ash.Actions.Read do
       |> Map.values()
       |> Enum.flat_map(&field_aggregates(query, &1, source_query))
 
-    in_filter ++ in_sort ++ in_calculations
+    in_combinations =
+      Enum.flat_map(
+        query.combination_of,
+        &referenced_aggregates(combination_query(query, &1), source_query)
+      )
+
+    in_filter ++ in_sort ++ in_calculations ++ in_combinations
+  end
+
+  # A combination as the query that it is: the query's resource with the combination's filter,
+  # sort and calculations. A filter that cannot be parsed, or a sort on a field that does not
+  # exist, is an error of the read, which is returned when the combinations are hydrated.
+  defp combination_query(query, combination) do
+    filter =
+      case hydrate_combination_filter(query, combination.filter) do
+        {:ok, filter} -> filter
+        {:error, _error} -> nil
+      end
+
+    sort =
+      case hydrate_combination_sort(query, combination.sort) do
+        {:ok, sort} -> sort
+        {:error, _error} -> []
+      end
+
+    %{
+      query
+      | filter: filter,
+        sort: sort,
+        distinct: [],
+        distinct_sort: [],
+        calculations: combination.calculations,
+        combination_of: []
+    }
   end
 
   @doc false

@@ -376,6 +376,43 @@ defmodule Ash.Test.Actions.AggregateFieldTenantTest do
     end
   end
 
+  test "an aggregate over a multitenant resource in a combination requires a tenant", %{org: org} do
+    by_org = Ash.Expr.expr(id == ^org.id)
+
+    for combination <- [
+          Ash.Query.Combination.base(filter: Ash.Expr.expr(id == ^org.id and notes_count == 1)),
+          Ash.Query.Combination.base(filter: by_org, sort: [notes_count: :desc]),
+          # A combination keeps its sort as it was given, so a field in it can have no
+          # direction, or be named by a string.
+          Ash.Query.Combination.base(filter: by_org, sort: [:notes_count]),
+          Ash.Query.Combination.base(filter: by_org, sort: [{"notes_count", :desc}]),
+          Ash.Query.Combination.base(filter: by_org, sort: "-notes_count"),
+          Ash.Query.Combination.base(
+            filter: by_org,
+            calculations: %{notes: Ash.Expr.calc(notes_count, type: :integer)}
+          )
+        ] do
+      query = Ash.Query.combination_of(Org, [combination])
+
+      assert [_ | _] = query |> Ash.read() |> tenant_required_paths()
+      assert {:ok, [_]} = Ash.read(query, tenant: org.id)
+    end
+  end
+
+  test "an aggregate over a multitenant resource in a combination requires a tenant to count", %{
+    org: org
+  } do
+    by_org = Ash.Expr.expr(id == ^org.id)
+
+    for sort <- [[notes_count: :desc], [:notes_count], [{"notes_count", :desc}]] do
+      query =
+        Ash.Query.combination_of(Org, [Ash.Query.Combination.base(filter: by_org, sort: sort)])
+
+      assert [_ | _] = query |> Ash.count() |> tenant_required_paths()
+      assert {:ok, 1} = Ash.count(query, tenant: org.id)
+    end
+  end
+
   test "no tenant is required to filter on an aggregate that needs none", %{org: org} do
     for field <- [:global_notes_count, :allow_global_count, :bypass_count] do
       assert {:ok, [_]} =
