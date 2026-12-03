@@ -110,6 +110,7 @@ defmodule Ash.Test.Type.StorageStabilityTest do
     calculations do
       calculate :secret_copy, :string, expr(secret), public?: true
       calculate :profile_secret, :string, expr(profile[:secret]), public?: true
+      calculate :lower_name_and_secret, :string, expr(fragment("lower(?)", name) <> secret)
 
       calculate :secret_taken?,
                 :boolean,
@@ -374,6 +375,15 @@ defmodule Ash.Test.Type.StorageStabilityTest do
                Ash.calculate(Thing, :secret_copy, refs: %{secret: "a"}, data_layer?: true)
 
       assert Exception.message(error) =~ "the data layer cannot receive the value of :secret"
+    end
+
+    test "reject expressions that cannot be calculated in Elixir" do
+      error =
+        assert_raise Ash.Error.Invalid, fn ->
+          Thing |> Ash.Query.load(:lower_name_and_secret) |> Ash.read!()
+        end
+
+      assert Exception.message(error) =~ "cannot be calculated in Elixir"
     end
 
     test "reject references to attributes with opaque storage" do
