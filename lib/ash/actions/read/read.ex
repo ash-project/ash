@@ -3145,7 +3145,8 @@ defmodule Ash.Actions.Read do
           resource_aggregate_to_query_aggregate(query.resource, resource_aggregate,
             actor: private[:actor],
             tenant: query.tenant,
-            authorize?: false
+            authorize?: false,
+            internal?: true
           )
 
         [{[name], aggregate}]
@@ -3179,6 +3180,7 @@ defmodule Ash.Actions.Read do
       query.domain || source_query.domain,
       query.resource,
       expand?: true,
+      internal?: true,
       parent_stack: parent_stack_from_context(query.context),
       source_context: query.context
     )
@@ -3781,6 +3783,13 @@ defmodule Ash.Actions.Read do
 
         agg.query
         |> Ash.Query.set_context(%{private: %{require_actor?: false}})
+        |> then(fn query ->
+          # A query built only to see which tenant it needs is never run. A domain that always
+          # authorizes refuses it unless it is internal.
+          if opts[:internal?],
+            do: Ash.Query.set_context(query, %{private: %{internal?: true}}),
+            else: query
+        end)
         |> Ash.Query.set_context(%{shared: opts[:source_context][:shared]})
         |> Ash.Query.for_read(read_action, agg.read_action_arguments || %{},
           domain: domain,
@@ -5750,8 +5759,16 @@ defmodule Ash.Actions.Read do
       resource_aggregate.read_action ||
         Ash.Resource.Info.primary_action!(agg_related_resource, :read).name
 
+    # A domain that always authorizes refuses a query that is not authorized, unless it is internal.
+    {internal?, opts} = Keyword.pop(opts, :internal?, false)
+
+    base_query =
+      if internal?,
+        do: Ash.Query.set_context(agg_related_resource, %{private: %{internal?: true}}),
+        else: agg_related_resource
+
     with %{valid?: true} = aggregate_query <-
-           Ash.Query.for_read(agg_related_resource, read_action, %{}, opts),
+           Ash.Query.for_read(base_query, read_action, %{}, opts),
          %{valid?: true} = aggregate_query <-
            Ash.Query.Aggregate.build_query(
              aggregate_query,

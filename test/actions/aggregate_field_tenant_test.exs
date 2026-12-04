@@ -31,6 +31,79 @@ defmodule Ash.Test.Actions.AggregateFieldTenantTest do
     def calculate(records, _opts, _context), do: Enum.map(records, & &1.notes_count)
   end
 
+  # A domain that refuses a read with `authorize?: false`.
+  defmodule AuthorizesAlways do
+    @moduledoc false
+    use Ash.Domain, validate_config_inclusion?: false
+
+    resources do
+      allow_unregistered? true
+    end
+
+    authorization do
+      authorize :always
+    end
+  end
+
+  defmodule Reply do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Actions.AggregateFieldTenantTest.AuthorizesAlways,
+      data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    actions do
+      defaults [:read, create: [:topic_id]]
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :topic_id, :uuid, public?: true
+    end
+  end
+
+  defmodule Topic do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Actions.AggregateFieldTenantTest.AuthorizesAlways,
+      data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    multitenancy do
+      strategy :attribute
+      attribute :tenant_id
+    end
+
+    actions do
+      defaults [:read, create: []]
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :tenant_id, :string, public?: true
+    end
+
+    relationships do
+      has_many :replies, Ash.Test.Actions.AggregateFieldTenantTest.Reply,
+        public?: true,
+        destination_attribute: :topic_id
+    end
+
+    aggregates do
+      count :replies_count, :replies, public?: true
+    end
+
+    calculations do
+      calculate :replies_calc, :integer, expr(replies_count + 0), public?: true
+    end
+  end
+
   defmodule Group do
     @moduledoc false
     use Ash.Resource, domain: Ash.Test.Domain, data_layer: Ash.DataLayer.Ets
@@ -676,6 +749,36 @@ defmodule Ash.Test.Actions.AggregateFieldTenantTest do
 
       assert {:ok, [_]} = Ash.read(sorted, actor: actor, tenant: org.id)
       assert {:ok, 1} = Ash.count(sorted, actor: actor, tenant: org.id)
+    end
+  end
+
+  describe "an aggregate in a domain that always authorizes" do
+    # The read requires the tenant of each aggregate that it uses. The query that it builds to find
+    # that tenant is never run, so the domain must not refuse it.
+    test "a calculation over it is loaded, filtered on and sorted on" do
+      opts = [tenant: "tenant", actor: %{id: Ash.UUID.generate()}]
+
+      assert {:ok, []} = Topic |> Ash.Query.load(:replies_calc) |> Ash.read(opts)
+      assert {:ok, []} = Topic |> Ash.Query.filter(replies_calc == 1) |> Ash.read(opts)
+      assert {:ok, []} = Topic |> Ash.Query.sort(:replies_calc) |> Ash.read(opts)
+    end
+
+    test "it is loaded, filtered on and sorted on" do
+      opts = [tenant: "tenant", actor: %{id: Ash.UUID.generate()}]
+
+      assert {:ok, []} = Topic |> Ash.Query.load(:replies_count) |> Ash.read(opts)
+      assert {:ok, []} = Topic |> Ash.Query.filter(replies_count == 1) |> Ash.read(opts)
+      assert {:ok, []} = Topic |> Ash.Query.sort(:replies_count) |> Ash.read(opts)
+    end
+
+    test "a calculation over it is still refused when the read is not authorized" do
+      actor = %{id: Ash.UUID.generate()}
+
+      assert_raise Ash.Error.Forbidden.DomainRequiresAuthorization, fn ->
+        Topic
+        |> Ash.Query.load(:replies_calc)
+        |> Ash.read!(tenant: "tenant", actor: actor, authorize?: false)
+      end
     end
   end
 end
