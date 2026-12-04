@@ -2691,7 +2691,10 @@ defmodule Ash.Actions.Destroy.Bulk do
         resource |> Ash.Resource.Info.public_attributes() |> Enum.map(& &1.name)
       end
 
+    context = Ash.Actions.Helpers.reload_context(changeset.context)
+
     case Ash.load(records, select,
+           context: context,
            reuse_values?: true,
            domain: domain,
            tenant: opts[:tenant],
@@ -2717,6 +2720,7 @@ defmodule Ash.Actions.Destroy.Bulk do
         Ash.load(
           records,
           load_query,
+          context: context,
           reuse_values?: true,
           lazy?: true,
           tenant: opts[:tenant],

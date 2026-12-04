@@ -134,6 +134,10 @@ This is set on queries when they are being run for a "special" purpose. The valu
 
 You can use this to adjust the behavior of your query preparations as needed.
 
+### Context when an action returns its records
+
+A create, update or destroy loads what it returns (its `load` option, and the fields its field policies check) with a read of the records it wrote. That read is part of the action, so it gets the action's whole context, not only `:shared`. This is the same for a single action, an atomic update and a bulk action with any strategy.
+
 ## `:accessing_from`
 
 This is set on queries and changesets when they are being run through a relationship. The value is a map with the following keys:

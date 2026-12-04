@@ -1785,9 +1785,9 @@ defmodule Ash.Actions.Create.Bulk do
           end
 
         load_context =
-          (opts[:context] || %{})
-          |> Map.take([:shared])
-          |> Map.put(:private, %{just_created_by_action: action.name})
+          opts[:context]
+          |> Ash.Actions.Helpers.reload_context()
+          |> Ash.Helpers.deep_merge_maps(%{private: %{just_created_by_action: action.name}})
 
         case Ash.load(
                records,
