@@ -2098,6 +2098,98 @@ defmodule Ash.Filter do
     end
   end
 
+  @doc """
+  Walks an expression and reduces it to a single value, like `Enum.reduce/3`.
+
+  `func` receives each expression before the expressions inside of it, and
+  returns one of:
+
+    * `{:cont, acc}` to continue with the expressions inside of it.
+    * `{:skip, acc}` to continue, but skip the expressions inside of it.
+    * `{:halt, acc}` to stop the walk and return `acc`.
+
+  As with `map/2`, the internals of `parent/1`, `exists/2` and refs are not
+  traversed. Handle those in `func` yourself if needed. Structs other than
+  expressions are not traversed either.
+
+  ```elixir
+  Ash.Filter.reduce(expression, 0, fn
+    %Ash.Query.Ref{}, count -> {:cont, count + 1}
+    _other, count -> {:cont, count}
+  end)
+  ```
+  """
+  @spec reduce(term, acc, (term, acc -> {:cont | :skip | :halt, acc})) :: acc when acc: term
+  def reduce(expression, acc, func) do
+    {_, acc} = do_reduce(expression, acc, func)
+    acc
+  end
+
+  defp do_reduce(expression, acc, func) do
+    case func.(expression, acc) do
+      {:cont, acc} -> reduce_inner(expression, acc, func)
+      {:skip, acc} -> {:cont, acc}
+      {:halt, acc} -> {:halt, acc}
+    end
+  end
+
+  @compile {:inline, reduce_inner: 3}
+  defp reduce_inner(expression, acc, func) do
+    case expression do
+      %__MODULE__{expression: expression} ->
+        do_reduce(expression, acc, func)
+
+      %BooleanExpression{left: left, right: right} ->
+        reduce_pair(left, right, acc, func)
+
+      %Not{expression: expression} ->
+        do_reduce(expression, acc, func)
+
+      %Ash.CustomExpression{expression: expression, simple_expression: simple_expression} ->
+        reduce_pair(expression, simple_expression, acc, func)
+
+      %Call{args: args} ->
+        reduce_list(args, acc, func)
+
+      %{__operator__?: true, left: left, right: right} ->
+        reduce_pair(left, right, acc, func)
+
+      %{__function__?: true, arguments: arguments} ->
+        reduce_list(arguments, acc, func)
+
+      %MapSet{} = set ->
+        reduce_list(MapSet.to_list(set), acc, func)
+
+      list when is_list(list) ->
+        reduce_list(list, acc, func)
+
+      tuple when is_tuple(tuple) ->
+        reduce_list(Tuple.to_list(tuple), acc, func)
+
+      map when is_map(map) and not is_struct(map) ->
+        reduce_list(Map.to_list(map), acc, func)
+
+      _ ->
+        {:cont, acc}
+    end
+  end
+
+  defp reduce_pair(left, right, acc, func) do
+    case do_reduce(left, acc, func) do
+      {:cont, acc} -> do_reduce(right, acc, func)
+      halted -> halted
+    end
+  end
+
+  defp reduce_list([], acc, _func), do: {:cont, acc}
+
+  defp reduce_list([expression | rest], acc, func) do
+    case do_reduce(expression, acc, func) do
+      {:cont, acc} -> reduce_list(rest, acc, func)
+      halted -> halted
+    end
+  end
+
   def flat_map(%__MODULE__{expression: nil}, _) do
     []
   end
