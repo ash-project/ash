@@ -258,16 +258,6 @@ defmodule Ash.Filter do
     end
   end
 
-  # Used for fetching related data in filters, which will have already had authorization rules applied
-  defmodule ShadowDomain do
-    @moduledoc false
-    use Ash.Domain, validate_config_inclusion?: false
-
-    resources do
-      allow_unregistered?(true)
-    end
-  end
-
   @doc """
   Parses a filter statement, accepting *only public attributes/relationships* and
   honoring field policies & related resource policies, raising on errors.
@@ -2442,7 +2432,7 @@ defmodule Ash.Filter do
       }
 
       relationship.destination
-      |> Ash.Query.new(domain: ShadowDomain)
+      |> Ash.Query.new(domain: Ash.Filter.ShadowDomain)
       |> Ash.Query.do_filter(filter)
       |> Ash.Query.do_filter(relationship.filter, parent_stack: [relationship.source])
       |> Ash.Query.sort(relationship.sort, prepend?: true)
