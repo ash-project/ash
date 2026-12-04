@@ -1046,8 +1046,9 @@ defmodule Ash.Actions.Update.Bulk do
                 input_stream,
                 atomic_changeset.action,
                 input,
+                # `authorize_query?` is left as the caller set it: the query here is the
+                # one from before authorization, so the stream must apply the read policies
                 Keyword.merge(opts,
-                  authorize_query?: false,
                   input_was_stream?: false,
                   strategy: [:stream]
                 ),

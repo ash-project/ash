@@ -279,6 +279,8 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
         prepare fn query, _context -> Ash.Query.before_action(query, & &1) end
       end
 
+      read :read_unhidden
+
       destroy :destroy_unless_locked
 
       destroy :archive_unless_locked do
@@ -442,6 +444,10 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
       policy action([:destroy_unless_locked, :archive_unless_locked]) do
         forbid_if TitleIsLocked
         authorize_if always()
+      end
+
+      policy action(:read_unhidden) do
+        authorize_if expr(title != "hidden")
       end
 
       policy action(:read) do
@@ -1151,6 +1157,23 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
                  return_records?: true,
                  return_errors?: true
                )
+    end
+
+    test "a soft destroy with a policy requiring the original data does not skip the read policies of a query" do
+      Ash.bulk_create!([%{title: "visible"}, %{title: "hidden"}], Post, :create)
+
+      assert %Ash.BulkResult{status: :success, records: [%{title: "visible"}]} =
+               Ash.bulk_destroy(Post, :archive_unless_locked, %{},
+                 read_action: :read_unhidden,
+                 strategy: [:atomic, :stream],
+                 allow_stream_with: :full_read,
+                 authorize?: true,
+                 return_records?: true,
+                 return_errors?: true
+               )
+
+      assert [%{title: "hidden", title2: nil}, %{title: "visible", title2: "archived"}] =
+               Post |> Ash.Query.sort(:title) |> Ash.read!(authorize?: false)
     end
 
     test "policy success results in successes" do

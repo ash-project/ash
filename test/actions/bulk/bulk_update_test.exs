@@ -514,6 +514,8 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
 
       read :forbidden_read
 
+      read :read_unhidden
+
       update :set_forbidden_parent do
         require_atomic? false
         argument :parent_id, :uuid, allow_nil?: false
@@ -581,6 +583,10 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
       policy action(:update_unless_locked) do
         forbid_if TitleIsLocked
         authorize_if always()
+      end
+
+      policy action(:read_unhidden) do
+        authorize_if expr(title != "hidden")
       end
 
       policy action(:update_with_policy_without_requiring_actor) do
@@ -1842,6 +1848,37 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
 
       assert Exception.message(error) =~ "had no matching bulk strategy that could be used"
       assert Exception.message(error) =~ "Could not use `:stream`: Not in requested strategies"
+    end
+
+    test "a policy requiring the original data does not skip the read policies of a query" do
+      Ash.bulk_create!([%{title: "visible"}, %{title: "hidden"}], Post, :create,
+        authorize?: false
+      )
+
+      assert %Ash.BulkResult{status: :success, records: [%{title: "visible"}]} =
+               Ash.bulk_update(Post, :update_unless_locked, %{title2: "updated value"},
+                 read_action: :read_unhidden,
+                 strategy: [:atomic, :stream],
+                 allow_stream_with: :full_read,
+                 authorize?: true,
+                 return_records?: true,
+                 return_errors?: true
+               )
+
+      assert [%{title: "hidden", title2: nil}, %{title: "visible", title2: "updated value"}] =
+               Post |> Ash.Query.sort(:title) |> Ash.read!(authorize?: false)
+
+      # the caller can still opt out of authorizing the query
+      assert %Ash.BulkResult{status: :success, records: [_, _]} =
+               Ash.bulk_update(Post, :update_unless_locked, %{title2: "updated value"},
+                 read_action: :read_unhidden,
+                 strategy: [:atomic, :stream],
+                 allow_stream_with: :full_read,
+                 authorize?: true,
+                 authorize_query?: false,
+                 return_records?: true,
+                 return_errors?: true
+               )
     end
 
     test "a policy requiring the original data is checked against each record given" do
