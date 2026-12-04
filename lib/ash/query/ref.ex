@@ -10,7 +10,6 @@ defmodule Ash.Query.Ref do
     :simple_equality?,
     :bare?,
     :input?,
-    nil_check?: false,
     combinations?: false,
     relationship_path: []
   ]

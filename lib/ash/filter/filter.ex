@@ -459,91 +459,158 @@ defmodule Ash.Filter do
   def references_unstable_storage?(expression), do: unstable_storage_refs(expression) != []
 
   @doc false
-  # Expands calculations and looks into unrelated `exists`, because their
-  # expressions end up in the data layer too.
+  # Walks the expression once. Expands calculations and looks into unrelated
+  # `exists`, because their expressions end up in the data layer too.
   def unstable_storage_refs(expression) do
-    refs =
-      expression
-      |> resolve_get_path_types()
-      |> list_refs(false, false, true)
-      |> Enum.filter(fn
-        %{attribute: %struct{type: type, constraints: constraints}, nil_check?: false}
-        when struct in [Ash.Resource.Attribute, Ash.Query.Aggregate] and not is_nil(type) ->
-          Ash.Type.storage_stability(type, constraints || []) != :stable
-
-        _ ->
-          false
-      end)
-
-    nested_refs =
-      flat_map(expression, fn
-        %Ash.Query.Exists{expr: expr} ->
-          unstable_storage_refs(expr)
-
-        %Ash.Query.Parent{expr: expr} ->
-          unstable_storage_refs(expr)
-
-        %Ref{attribute: %Calculation{} = calculation, resource: resource} ->
-          calculation_unstable_storage_refs(calculation, resource)
-
-        %Ash.Query.UpsertConflict{attribute: name, resource: resource}
-        when not is_nil(resource) ->
-          case Ash.Resource.Info.attribute(resource, name) do
-            %Ash.Resource.Attribute{type: type, constraints: constraints} = attribute ->
-              if Ash.Type.storage_stability(type, constraints) == :stable,
-                do: [],
-                else: [%Ash.Query.Ref{attribute: attribute, resource: resource}]
-
-            nil ->
-              []
-          end
-
-        _ ->
-          []
-      end)
-
-    Enum.uniq(refs ++ nested_refs)
-  end
-
-  # `list_refs` expands calculations, but does not look into the `exists` and
-  # `parent` expressions inside of them.
-  defp calculation_unstable_storage_refs(calculation, resource) do
-    if Ash.Resource.Calculation.has_expression?(calculation.module) do
-      calculation.module
-      |> Ash.Resource.Calculation.expression(calculation.opts, calculation.context)
-      |> unstable_storage_refs(resource)
-    else
-      []
-    end
+    {refs, _cache} = do_unstable_storage_refs(expression, %{})
+    Enum.uniq(refs)
   end
 
   @doc false
+  def unstable_storage_refs(expression, resource) do
+    {refs, _cache} = unstable_storage_refs_in(expression, resource, %{})
+    Enum.uniq(refs)
+  end
+
   # Hydrates the expression first. If that fails, looks the referenced
   # attributes up by name, so that a failure never hides unstable storage.
-  def unstable_storage_refs(expression, resource) do
+  defp unstable_storage_refs_in(expression, resource, cache) do
     case hydrate_refs(expression, %{resource: resource, relationship_path: [], public?: false}) do
       {:ok, expression} ->
-        unstable_storage_refs(expression)
+        do_unstable_storage_refs(expression, cache)
 
       _ ->
-        expression
-        |> list_refs()
-        |> Enum.flat_map(fn
-          %Ref{attribute: name, relationship_path: path} = ref
-          when is_atom(name) or is_binary(name) ->
-            related = Ash.Resource.Info.related(resource, path)
-            attribute = related && Ash.Resource.Info.attribute(related, name)
+        refs =
+          expression
+          |> list_refs()
+          |> Enum.flat_map(fn
+            %Ref{attribute: name, relationship_path: path} = ref
+            when is_atom(name) or is_binary(name) ->
+              related = Ash.Resource.Info.related(resource, path)
+              attribute = related && Ash.Resource.Info.attribute(related, name)
 
-            if attribute &&
-                 Ash.Type.storage_stability(attribute.type, attribute.constraints) != :stable do
-              [%{ref | attribute: attribute, resource: related}]
-            else
+              if attribute &&
+                   Ash.Type.storage_stability(attribute.type, attribute.constraints) != :stable do
+                [%{ref | attribute: attribute, resource: related}]
+              else
+                []
+              end
+
+            _ ->
               []
-            end
+          end)
 
-          _ ->
-            []
-        end)
+        {refs, cache}
+    end
+  end
+
+  defp do_unstable_storage_refs(expression, cache) do
+    {refs, cache} = reduce(expression, {[], cache}, &unstable_storage_step/2)
+    {Enum.reverse(refs), cache}
+  end
+
+  defp unstable_storage_step(%Ash.Query.Operator.IsNil{left: left, right: right}, acc) do
+    if nil_check_target?(left) do
+      {:skip, reduce(right, acc, &unstable_storage_step/2)}
+    else
+      {:cont, acc}
+    end
+  end
+
+  defp unstable_storage_step(
+         %Ash.Query.Function.GetPath{
+           arguments: [%Ref{attribute: %Ash.Resource.Attribute{} = attribute} = ref, path]
+         },
+         {refs, cache} = acc
+       )
+       when is_list(path) do
+    case type_at_path(attribute.type, attribute.constraints, path) do
+      {:ok, type, constraints} ->
+        if Ash.Type.storage_stability(type, constraints) == :stable,
+          do: {:skip, acc},
+          else: {:skip, {[ref | refs], cache}}
+
+      :error ->
+        {:cont, acc}
+    end
+  end
+
+  defp unstable_storage_step(
+         %Ref{attribute: %Calculation{} = calculation, resource: resource},
+         {refs, cache}
+       ) do
+    {nested, cache} = calculation_unstable_storage_refs(calculation, resource, cache)
+    {:skip, {Enum.reverse(nested, refs), cache}}
+  end
+
+  defp unstable_storage_step(
+         %Ref{attribute: %struct{type: type, constraints: constraints}} = ref,
+         {refs, cache} = acc
+       )
+       when struct in [Ash.Resource.Attribute, Ash.Query.Aggregate] and not is_nil(type) do
+    if Ash.Type.storage_stability(type, constraints || []) == :stable,
+      do: {:skip, acc},
+      else: {:skip, {[ref | refs], cache}}
+  end
+
+  defp unstable_storage_step(%Ash.Query.Exists{expr: expr}, acc),
+    do: {:skip, reduce(expr, acc, &unstable_storage_step/2)}
+
+  defp unstable_storage_step(%Ash.Query.Parent{expr: expr}, acc),
+    do: {:skip, reduce(expr, acc, &unstable_storage_step/2)}
+
+  defp unstable_storage_step(
+         %Ash.Query.UpsertConflict{attribute: name, resource: resource},
+         {refs, cache} = acc
+       )
+       when not is_nil(resource) do
+    case Ash.Resource.Info.attribute(resource, name) do
+      %Ash.Resource.Attribute{type: type, constraints: constraints} = attribute ->
+        if Ash.Type.storage_stability(type, constraints) == :stable,
+          do: {:skip, acc},
+          else: {:skip, {[%Ref{attribute: attribute, resource: resource} | refs], cache}}
+
+      nil ->
+        {:skip, acc}
+    end
+  end
+
+  defp unstable_storage_step(_expression, acc), do: {:cont, acc}
+
+  defp nil_check_target?(%Ref{attribute: %Calculation{}}), do: false
+  defp nil_check_target?(%Ref{}), do: true
+
+  defp nil_check_target?(%Ash.Query.Function.GetPath{
+         arguments: [%Ref{attribute: %Ash.Resource.Attribute{} = attribute}, path]
+       })
+       when is_list(path),
+       do: type_at_path(attribute.type, attribute.constraints, path) != :error
+
+  defp nil_check_target?(_), do: false
+
+  # A calculation can be referenced from many places. `cache` holds the result
+  # for each calculation, found with `===` like in `calculation_refs/4`.
+  defp calculation_unstable_storage_refs(calculation, resource, cache) do
+    if Ash.Resource.Calculation.has_expression?(calculation.module) do
+      bucket = {resource, calculation.name}
+      key = {resource, calculation}
+      entries = Map.get(cache, bucket, [])
+
+      case Enum.find(entries, fn {entry_key, _} -> entry_key === key end) do
+        {_, refs} ->
+          {refs, cache}
+
+        nil ->
+          {refs, cache} =
+            calculation.module
+            |> Ash.Resource.Calculation.expression(calculation.opts, calculation.context)
+            |> unstable_storage_refs_in(resource, cache)
+
+          refs = Enum.uniq(refs)
+          {refs, Map.update(cache, bucket, [{key, refs}], &[{key, refs} | &1])}
+      end
+    else
+      {[], cache}
     end
   end
 
@@ -3538,13 +3605,6 @@ defmodule Ash.Filter do
 
       %Not{expression: not_expr} ->
         do_list_refs(not_expr, true, false, expand_calculations?, expand_get_path?, cache)
-
-      %Ash.Query.Operator.IsNil{left: %Ref{attribute: attribute} = ref, right: right}
-      when not is_struct(attribute, Calculation) ->
-        {right_refs, cache} =
-          do_list_refs(right, true, false, expand_calculations?, expand_get_path?, cache)
-
-        {[%{ref | simple_equality?: false, nil_check?: true} | right_refs], cache}
 
       %struct{__predicate__?: _, left: left, right: right} ->
         in_an_eq? = struct == Ash.Query.Operator.Eq
