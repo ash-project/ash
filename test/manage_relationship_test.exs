@@ -1806,4 +1806,19 @@ defmodule Ash.Test.ManageRelationshipTest do
                |> Ash.update()
     end
   end
+
+  test "on_lookup_update_action returns the update action for on_lookup: :relate" do
+    has_many = Ash.Resource.Info.relationship(ParentResource, :other_resources)
+    many_to_many = Ash.Resource.Info.relationship(ParentResource, :many_to_many_resources)
+
+    assert Ash.Changeset.ManagedRelationshipHelpers.on_lookup_update_action(
+             [on_lookup: :relate],
+             has_many
+           ) == {:destination, Ash.Resource.Info.primary_action!(OtherResource, :update).name}
+
+    assert Ash.Changeset.ManagedRelationshipHelpers.on_lookup_update_action(
+             [on_lookup: :relate],
+             many_to_many
+           ) == {:join, Ash.Resource.Info.primary_action!(JoinResource, :create).name, []}
+  end
 end
