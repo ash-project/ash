@@ -2895,7 +2895,39 @@ defmodule Ash.Filter do
 
   # `cache` holds the paths inside of each calculation visited so far (see
   # `calculation_relationship_paths/5`).
-  defp do_relationship_paths(
+  defp do_relationship_paths(expression, include_exists?, with_refs?, expand_aggregates?, cache) do
+    {paths, cache} =
+      reduce(expression, {[], cache}, fn
+        expression, {paths, cache}
+        when is_struct(expression, Ref) or is_struct(expression, Ash.Query.Exists) ->
+          {new_paths, cache} =
+            relationship_paths_node(
+              expression,
+              include_exists?,
+              with_refs?,
+              expand_aggregates?,
+              cache
+            )
+
+          {:skip, {Enum.reverse(List.flatten(new_paths), paths), cache}}
+
+        %Call{}, acc ->
+          {:skip, acc}
+
+        %MapSet{}, acc ->
+          {:skip, acc}
+
+        tuple, acc when is_tuple(tuple) and not is_atom(elem(tuple, 0)) ->
+          {:skip, acc}
+
+        _expression, acc ->
+          {:cont, acc}
+      end)
+
+    {Enum.reverse(paths), cache}
+  end
+
+  defp relationship_paths_node(
          %Ref{
            relationship_path: path,
            attribute: %Ash.Query.Calculation{module: module}
@@ -2968,7 +3000,7 @@ defmodule Ash.Filter do
     end
   end
 
-  defp do_relationship_paths(
+  defp relationship_paths_node(
          %Ref{
            relationship_path: path,
            attribute: %Ash.Query.Aggregate{} = aggregate
@@ -2989,51 +3021,15 @@ defmodule Ash.Filter do
     {[this_agg_ref | agg_refs], cache}
   end
 
-  defp do_relationship_paths(%Ref{relationship_path: path} = ref, _, true, _, cache) do
+  defp relationship_paths_node(%Ref{relationship_path: path} = ref, _, true, _, cache) do
     {[{path, ref}], cache}
   end
 
-  defp do_relationship_paths(%Ref{relationship_path: path}, _, false, _, cache) do
+  defp relationship_paths_node(%Ref{relationship_path: path}, _, false, _, cache) do
     {[{path}], cache}
   end
 
-  defp do_relationship_paths(
-         %BooleanExpression{left: left, right: right},
-         include_exists?,
-         with_refs?,
-         expand_aggregates?,
-         cache
-       ) do
-    {left, cache} =
-      do_relationship_paths(left, include_exists?, with_refs?, expand_aggregates?, cache)
-
-    {right, cache} =
-      do_relationship_paths(right, include_exists?, with_refs?, expand_aggregates?, cache)
-
-    {left ++ right, cache}
-  end
-
-  defp do_relationship_paths(
-         %Not{expression: expression},
-         include_exists?,
-         with_refs?,
-         expand_aggregates?,
-         cache
-       ) do
-    do_relationship_paths(expression, include_exists?, with_refs?, expand_aggregates?, cache)
-  end
-
-  defp do_relationship_paths(
-         %Ash.CustomExpression{expression: expression},
-         include_exists?,
-         with_refs?,
-         expand_aggregates?,
-         cache
-       ) do
-    do_relationship_paths(expression, include_exists?, with_refs?, expand_aggregates?, cache)
-  end
-
-  defp do_relationship_paths(
+  defp relationship_paths_node(
          %Ash.Query.Exists{at_path: at_path, related?: related?, expr: expression},
          false,
          with_refs?,
@@ -3057,7 +3053,7 @@ defmodule Ash.Filter do
      ), cache}
   end
 
-  defp do_relationship_paths(
+  defp relationship_paths_node(
          %Ash.Query.Exists{
            path: path,
            expr: expression,
@@ -3094,7 +3090,7 @@ defmodule Ash.Filter do
     end
   end
 
-  defp do_relationship_paths(
+  defp relationship_paths_node(
          %Ash.Query.Exists{
            path: path,
            expr: expression,
@@ -3129,63 +3125,6 @@ defmodule Ash.Filter do
       {[], cache}
     end
   end
-
-  defp do_relationship_paths(
-         %{__operator__?: true, left: left, right: right},
-         include_exists?,
-         with_refs?,
-         expand_aggregates?,
-         cache
-       ) do
-    Enum.flat_map_reduce(
-      [left, right],
-      cache,
-      &do_relationship_paths(&1, include_exists?, with_refs?, expand_aggregates?, &2)
-    )
-  end
-
-  defp do_relationship_paths({key, value}, include_exists?, with_refs?, expand_aggregates?, cache)
-       when is_atom(key) do
-    do_relationship_paths(value, include_exists?, with_refs?, expand_aggregates?, cache)
-  end
-
-  defp do_relationship_paths(
-         %{__function__?: true, arguments: arguments},
-         include_exists?,
-         with_refs?,
-         expand_aggregates?,
-         cache
-       ) do
-    Enum.flat_map_reduce(
-      arguments,
-      cache,
-      &do_relationship_paths(&1, include_exists?, with_refs?, expand_aggregates?, &2)
-    )
-  end
-
-  defp do_relationship_paths(value, include_exists?, with_refs?, expand_aggregates?, cache)
-       when is_list(value) do
-    Enum.flat_map_reduce(
-      value,
-      cache,
-      &do_relationship_paths(&1, include_exists?, with_refs?, expand_aggregates?, &2)
-    )
-  end
-
-  defp do_relationship_paths(value, include_exists?, with_references?, expand_aggregates?, cache)
-       when is_map(value) and not is_struct(value) do
-    Enum.flat_map_reduce(value, cache, fn {key, value}, cache ->
-      {key_paths, cache} =
-        do_relationship_paths(key, include_exists?, with_references?, expand_aggregates?, cache)
-
-      {value_paths, cache} =
-        do_relationship_paths(value, include_exists?, with_references?, expand_aggregates?, cache)
-
-      {key_paths ++ value_paths, cache}
-    end)
-  end
-
-  defp do_relationship_paths(_, _, _, _, cache), do: {[], cache}
 
   # The paths inside of the expression of the calculation of `ref`, relative to `ref`. They are
   # cached, deduplicated, and found by comparing with `===`, for the reasons given in
