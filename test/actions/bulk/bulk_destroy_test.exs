@@ -247,8 +247,8 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
         minimum_bulk_strategy(:atomic)
 
         change after_action(fn _changeset, result, _context ->
-            {:ok, result}
-          end)
+                 {:ok, result}
+               end)
       end
 
       destroy :destroy_requiring_atomic_batches do
@@ -256,8 +256,8 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
         minimum_bulk_strategy(:atomic_batches)
 
         change after_action(fn _changeset, result, _context ->
-            {:ok, result}
-          end)
+                 {:ok, result}
+               end)
       end
 
       destroy :destroy_requiring_stream do
@@ -265,8 +265,8 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
         minimum_bulk_strategy(:stream)
 
         change after_action(fn _changeset, result, _context ->
-            {:ok, result}
-          end)
+                 {:ok, result}
+               end)
       end
 
       read :read do
@@ -510,7 +510,7 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
                [post],
                :destroy_requiring_stream,
                %{},
-                strategy: [:atomic, :atomic_batches, :stream],
+               strategy: [:atomic, :atomic_batches, :stream],
                return_records?: true
              )
 

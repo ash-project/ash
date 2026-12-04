@@ -353,11 +353,11 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
 
       update :update_requiring_atomic do
         require_atomic? false
-        minimum_bulk_strategy (:atomic)
+        minimum_bulk_strategy(:atomic)
 
         change after_action(fn _changeset, result, _context ->
-          {:ok, result}
-        end)
+                 {:ok, result}
+               end)
       end
 
       update :update_requiring_atomic_batches do
