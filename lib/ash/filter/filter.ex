@@ -756,61 +756,36 @@ defmodule Ash.Filter do
   defp parent_found(_), do: {:skip, false}
 
   defp do_find(expr, pred, value?, ors?, ands?, structures?) do
-    if value = pred.(expr) do
-      if value? do
-        value
+    reduce(expr, nil, fn expr, nil ->
+      if value = pred.(expr) do
+        {:halt, if(value?, do: value, else: expr)}
       else
-        expr
+        find_step(expr, pred, value?, ors?, ands?, structures?)
       end
+    end)
+  end
+
+  defp find_step(%BooleanExpression{op: :or}, _, _, false, _, _), do: {:skip, nil}
+  defp find_step(%BooleanExpression{op: :and}, _, _, _, false, _), do: {:skip, nil}
+  defp find_step(%Ash.CustomExpression{}, _, _, _, _, false), do: {:skip, nil}
+  defp find_step(%MapSet{}, _, _, _, _, false), do: {:skip, nil}
+
+  defp find_step(expr, _, _, _, _, false)
+       when is_list(expr) or is_tuple(expr) or (is_map(expr) and not is_struct(expr)),
+       do: {:skip, nil}
+
+  defp find_step(expr, pred, value?, ors?, ands?, true) when is_struct(expr) do
+    if reduce_traverses?(expr) do
+      {:cont, nil}
     else
-      case expr do
-        %__MODULE__{expression: expression} ->
-          find(expression, pred, ors?, ands?, structures?)
-
-        %Not{expression: expression} ->
-          find(expression, pred, ors?, ands?, structures?)
-
-        %BooleanExpression{op: op, left: left, right: right} ->
-          cond do
-            op == :or && !ors? ->
-              nil
-
-            op == :and && !ands? ->
-              nil
-
-            true ->
-              find(left, pred, ors?, ands?, structures?) ||
-                find(right, pred, ors?, ands?, structures?)
-          end
-
-        %Call{args: arguments} ->
-          Enum.find(arguments, &find(&1, pred, ors?, ands?, structures?))
-
-        %{__operator__?: true, left: left, right: right} ->
-          find(left, pred, ors?, ands?, structures?) ||
-            find(right, pred, ors?, ands?, structures?)
-
-        %{__function__?: true, arguments: arguments} ->
-          Enum.find(arguments, &find(&1, pred, ors?, ands?, structures?))
-
-        tuple when is_tuple(tuple) and structures? ->
-          tuple
-          |> Tuple.to_list()
-          |> find(pred, ors?, ands?, structures?)
-
-        list when is_list(list) and structures? ->
-          Enum.find(list, &find(&1, pred, ors?, ands?, structures?))
-
-        map when is_map(map) and structures? ->
-          map
-          |> Map.to_list()
-          |> find(pred, ors?, ands?, structures?)
-
-        _ ->
-          nil
+      case do_find(Map.to_list(expr), pred, value?, ors?, ands?, true) do
+        nil -> {:skip, nil}
+        found -> {:halt, found}
       end
     end
   end
+
+  defp find_step(_expr, _, _, _, _, _), do: {:cont, nil}
 
   defp get_predicates(expr, skip_invalid?, acc \\ [])
 
@@ -1982,6 +1957,18 @@ defmodule Ash.Filter do
       halted -> halted
     end
   end
+
+  # Whether `reduce/3` goes into the expressions inside of `expression`.
+  defp reduce_traverses?(%__MODULE__{}), do: true
+  defp reduce_traverses?(%BooleanExpression{}), do: true
+  defp reduce_traverses?(%Not{}), do: true
+  defp reduce_traverses?(%Ash.CustomExpression{}), do: true
+  defp reduce_traverses?(%Call{}), do: true
+  defp reduce_traverses?(%MapSet{}), do: true
+  defp reduce_traverses?(%{__operator__?: true}), do: true
+  defp reduce_traverses?(%{__function__?: true}), do: true
+  defp reduce_traverses?(value) when is_struct(value), do: false
+  defp reduce_traverses?(value), do: is_list(value) or is_tuple(value) or is_map(value)
 
   def flat_map(%__MODULE__{expression: nil}, _) do
     []
