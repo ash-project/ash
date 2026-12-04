@@ -645,4 +645,90 @@ defmodule Ash.Test.Notifier.PubSubTest do
       assert %{shout: "lazy!"} = data.calculations
     end
   end
+
+  describe "verification" do
+    import Spark.Test
+
+    test "warns when Ash.Notifier.PubSub is in extensions but not in notifiers" do
+      {message, _location} =
+        assert_dsl_warning do
+          defmodule Elixir.Ash.Test.Notifier.PubSubTest.ExtensionOnlyPost do
+            use Ash.Resource,
+              domain: Ash.Test.Domain,
+              data_layer: Ash.DataLayer.Ets,
+              extensions: [Ash.Notifier.PubSub]
+
+            pub_sub do
+              module Ash.Test.Notifier.PubSubTest.PubSub
+              prefix "post"
+
+              publish :create, "created"
+            end
+
+            actions do
+              defaults [:read, :create]
+            end
+
+            attributes do
+              uuid_primary_key :id
+            end
+          end
+        end
+
+      assert message =~ "Ash.Notifier.PubSub was found in extensions, but not in `notifiers`"
+    end
+
+    test "does not warn when an action lists Ash.Notifier.PubSub in its notifiers" do
+      refute_dsl_warnings do
+        defmodule Elixir.Ash.Test.Notifier.PubSubTest.ActionNotifierPost do
+          use Ash.Resource,
+            domain: Ash.Test.Domain,
+            data_layer: Ash.DataLayer.Ets,
+            extensions: [Ash.Notifier.PubSub]
+
+          pub_sub do
+            module Ash.Test.Notifier.PubSubTest.PubSub
+            prefix "post"
+
+            publish :create, "created"
+          end
+
+          actions do
+            defaults [:read]
+            create :create, notifiers: [Ash.Notifier.PubSub]
+          end
+
+          attributes do
+            uuid_primary_key :id
+          end
+        end
+      end
+    end
+
+    test "does not warn when Ash.Notifier.PubSub is in notifiers" do
+      refute_dsl_warnings do
+        defmodule Elixir.Ash.Test.Notifier.PubSubTest.RegisteredPost do
+          use Ash.Resource,
+            domain: Ash.Test.Domain,
+            data_layer: Ash.DataLayer.Ets,
+            notifiers: [Ash.Notifier.PubSub]
+
+          pub_sub do
+            module Ash.Test.Notifier.PubSubTest.PubSub
+            prefix "post"
+
+            publish :create, "created"
+          end
+
+          actions do
+            defaults [:read, :create]
+          end
+
+          attributes do
+            uuid_primary_key :id
+          end
+        end
+      end
+    end
+  end
 end
