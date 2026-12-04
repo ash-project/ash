@@ -2230,51 +2230,20 @@ defmodule Ash.Filter do
   end
 
   def flat_map(expression, func) do
-    do_flat_map(expression, func)
-  end
-
-  defp do_flat_map(expression, func) do
-    case expression do
-      %BooleanExpression{left: left, right: right} ->
-        func.(expression) ++ flat_map(left, func) ++ flat_map(right, func)
-
-      %Not{expression: not_expr} ->
-        func.(expression) ++ flat_map(not_expr, func)
-
-      %Ash.Query.Parent{} = this ->
-        # you have to flat_map over the internals of this yourself
-        func.(this)
-
-      %Ash.CustomExpression{expression: expression, simple_expression: simple_expression} ->
-        flat_map(expression, func) ++ flat_map(simple_expression, func)
-
-      %Ash.Query.Exists{} = expr ->
-        # you have to flat_map over the internals of exists yourself
-        func.(expr)
-
-      %{__operator__?: true, left: left, right: right} = op ->
-        func.(op) ++ flat_map(left, func) ++ flat_map(right, func)
-
-      %{__function__?: true, arguments: arguments} = function ->
-        func.(function) ++ Enum.flat_map(arguments, &flat_map(&1, func))
-
-      value when is_tuple(value) ->
-        value
-        |> Tuple.to_list()
-        |> flat_map(func)
-
-      value when is_list(value) ->
-        Enum.flat_map(value, &flat_map(&1, func))
-
-      %MapSet{} = value ->
-        Enum.flat_map(value, &flat_map(&1, func))
-
-      %Ash.Query.Call{args: args} ->
-        flat_map(args, func)
-
-      other ->
-        func.(other)
-    end
+    expression
+    |> reduce([], fn
+      %BooleanExpression{} = expression, acc -> {:cont, [func.(expression) | acc]}
+      %Not{} = expression, acc -> {:cont, [func.(expression) | acc]}
+      %{__operator__?: true} = expression, acc -> {:cont, [func.(expression) | acc]}
+      %{__function__?: true} = expression, acc -> {:cont, [func.(expression) | acc]}
+      %Ash.CustomExpression{}, acc -> {:cont, acc}
+      %Call{}, acc -> {:cont, acc}
+      %MapSet{}, acc -> {:cont, acc}
+      value, acc when is_list(value) or is_tuple(value) -> {:cont, acc}
+      other, acc -> {:skip, [func.(other) | acc]}
+    end)
+    |> Enum.reverse()
+    |> Enum.concat()
   end
 
   @doc false
