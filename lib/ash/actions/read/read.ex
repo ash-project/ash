@@ -3145,7 +3145,8 @@ defmodule Ash.Actions.Read do
           resource_aggregate_to_query_aggregate(query.resource, resource_aggregate,
             actor: private[:actor],
             tenant: query.tenant,
-            authorize?: false
+            authorize?: false,
+            internal?: true
           )
 
         [{[name], aggregate}]
@@ -5758,8 +5759,16 @@ defmodule Ash.Actions.Read do
       resource_aggregate.read_action ||
         Ash.Resource.Info.primary_action!(agg_related_resource, :read).name
 
+    # A domain that always authorizes refuses a query that is not authorized, unless it is internal.
+    {internal?, opts} = Keyword.pop(opts, :internal?, false)
+
+    base_query =
+      if internal?,
+        do: Ash.Query.set_context(agg_related_resource, %{private: %{internal?: true}}),
+        else: agg_related_resource
+
     with %{valid?: true} = aggregate_query <-
-           Ash.Query.for_read(agg_related_resource, read_action, %{}, opts),
+           Ash.Query.for_read(base_query, read_action, %{}, opts),
          %{valid?: true} = aggregate_query <-
            Ash.Query.Aggregate.build_query(
              aggregate_query,

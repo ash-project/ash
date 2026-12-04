@@ -752,10 +752,10 @@ defmodule Ash.Test.Actions.AggregateFieldTenantTest do
     end
   end
 
-  describe "a calculation over an aggregate in a domain that always authorizes" do
-    # The read requires the tenants of the aggregates that the calculation uses. The query that it
-    # builds to find them is never run, so the domain must not refuse it.
-    test "is loaded, filtered on and sorted on" do
+  describe "an aggregate in a domain that always authorizes" do
+    # The read requires the tenant of each aggregate that it uses. The query that it builds to find
+    # that tenant is never run, so the domain must not refuse it.
+    test "a calculation over it is loaded, filtered on and sorted on" do
       opts = [tenant: "tenant", actor: %{id: Ash.UUID.generate()}]
 
       assert {:ok, []} = Topic |> Ash.Query.load(:replies_calc) |> Ash.read(opts)
@@ -763,7 +763,15 @@ defmodule Ash.Test.Actions.AggregateFieldTenantTest do
       assert {:ok, []} = Topic |> Ash.Query.sort(:replies_calc) |> Ash.read(opts)
     end
 
-    test "is still refused when the read is not authorized" do
+    test "it is loaded, filtered on and sorted on" do
+      opts = [tenant: "tenant", actor: %{id: Ash.UUID.generate()}]
+
+      assert {:ok, []} = Topic |> Ash.Query.load(:replies_count) |> Ash.read(opts)
+      assert {:ok, []} = Topic |> Ash.Query.filter(replies_count == 1) |> Ash.read(opts)
+      assert {:ok, []} = Topic |> Ash.Query.sort(:replies_count) |> Ash.read(opts)
+    end
+
+    test "a calculation over it is still refused when the read is not authorized" do
       actor = %{id: Ash.UUID.generate()}
 
       assert_raise Ash.Error.Forbidden.DomainRequiresAuthorization, fn ->
