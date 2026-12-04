@@ -3179,6 +3179,7 @@ defmodule Ash.Actions.Read do
       query.domain || source_query.domain,
       query.resource,
       expand?: true,
+      internal?: true,
       parent_stack: parent_stack_from_context(query.context),
       source_context: query.context
     )
@@ -3781,6 +3782,13 @@ defmodule Ash.Actions.Read do
 
         agg.query
         |> Ash.Query.set_context(%{private: %{require_actor?: false}})
+        |> then(fn query ->
+          # A query built only to see which tenant it needs is never run. A domain that always
+          # authorizes refuses it unless it is internal.
+          if opts[:internal?],
+            do: Ash.Query.set_context(query, %{private: %{internal?: true}}),
+            else: query
+        end)
         |> Ash.Query.set_context(%{shared: opts[:source_context][:shared]})
         |> Ash.Query.for_read(read_action, agg.read_action_arguments || %{},
           domain: domain,
