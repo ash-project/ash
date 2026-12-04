@@ -682,6 +682,7 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
                strategy: [:atomic, :atomic_batches, :stream],
                return_records?: true
              )
+
     assert updated.title2 == "updated"
   end
 
