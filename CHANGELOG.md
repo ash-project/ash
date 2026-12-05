@@ -8,6 +8,27 @@ SPDX-License-Identifier: MIT
 
 <!-- changelog -->
 
+## [v3.39.2](https://github.com/ash-project/ash/compare/v3.39.1...v3.39.2) (2026-12-05)
+
+
+
+
+### Improvements:
+
+* warn on PubSub notifier being added to extensions list, not notifiers (#3167) by agustin2606 [(#3167)](https://github.com/ash-project/ash/pull/3167)
+
+* extract Ash.Filter.ShadowDomain to speed up Ash compilation (#3170) by [@ricotrevisan](https://github.com/ricotrevisan) [(#3170)](https://github.com/ash-project/ash/pull/3170)
+
+### Bug Fixes:
+
+* [security] authorize generic actions before running transaction hooks ([CVE-2026-137446](https://cna.erlef.org/cves/CVE-2026-137446.html), [GHSA-q472-8jmg-pv57](https://github.com/ash-project/ash/security/advisories/GHSA-q472-8jmg-pv57)) by [@zachdaniel](https://github.com/zachdaniel)
+
+* reload the records an action wrote with the action's context (#3172) by bitwalker [(#3172)](https://github.com/ash-project/ash/pull/3172)
+
+* require the tenants of aggregates in a domain that always authorizes (#3168) by jeffhuen [(#3168)](https://github.com/ash-project/ash/pull/3168)
+
+* handle lookup filter in on_lookup_update_action (#3169) by [@emadshaaban92](https://github.com/emadshaaban92) [(#3169)](https://github.com/ash-project/ash/pull/3169)
+
 ## [v3.39.1](https://github.com/ash-project/ash/compare/v3.39.0...v3.39.1) (2026-12-03)
 
 
