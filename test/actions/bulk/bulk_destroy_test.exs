@@ -426,6 +426,13 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
       end
     end
 
+    calculations do
+      # Reports the context its query ran with, so tests can check what a reload sees.
+      calculate :reload_context, :term, fn records, %{source_context: context} ->
+        Enum.map(records, fn _ -> context end)
+      end
+    end
+
     attributes do
       uuid_primary_key :id
       attribute :title, :string, allow_nil?: false, public?: true
@@ -1218,6 +1225,28 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
   end
 
   describe "load" do
+    for strategy <- [:atomic, :stream] do
+      test "reloads the destroyed records with the action's context with the #{inspect(strategy)} strategy" do
+        post = Ash.create!(Post, %{title: "title"}, authorize?: false)
+
+        assert %Ash.BulkResult{records: [post]} =
+                 Post
+                 |> Ash.Query.filter(id == ^post.id)
+                 |> Ash.bulk_destroy!(:destroy, %{},
+                   strategy: unquote(strategy),
+                   context: %{caller: :value, shared: %{tag: :shared}, private: %{marked?: true}},
+                   return_records?: true,
+                   authorize?: false,
+                   load: [:reload_context]
+                 )
+
+        assert %{caller: :value, shared: %{tag: :shared}, private: %{marked?: true}} =
+                 post.reload_context
+
+        refute Map.has_key?(post.reload_context, :bulk_destroy)
+      end
+    end
+
     test "allows loading has_many relationship" do
       post1 = Ash.create!(Post, %{title: "Post 1"})
       post2 = Ash.create!(Post, %{title: "Post 2"})

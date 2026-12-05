@@ -202,6 +202,13 @@ defmodule Ash.Test.Actions.DestroyTest do
       attribute :tag3, :string, default: {PostDefaults, :garbage3, []}, public?: true
     end
 
+    calculations do
+      # Reports the context its query ran with, so tests can check what a reload sees.
+      calculate :reload_context, :term, fn records, %{source_context: context} ->
+        Enum.map(records, fn _ -> context end)
+      end
+    end
+
     relationships do
       belongs_to :author, Author do
         public?(true)
@@ -326,6 +333,21 @@ defmodule Ash.Test.Actions.DestroyTest do
   end
 
   describe "load" do
+    test "reloads the destroyed record with the action's context" do
+      post =
+        Post
+        |> Ash.create!(%{title: "title"})
+        |> Ash.Changeset.for_destroy(:destroy, %{},
+          context: %{caller: :value, shared: %{tag: :shared}, private: %{marked?: true}}
+        )
+        |> Ash.destroy!(return_destroyed?: true, load: [:reload_context])
+
+      assert %{caller: :value, shared: %{tag: :shared}, private: %{marked?: true}} =
+               post.reload_context
+
+      refute Map.has_key?(post.reload_context, :bulk_destroy)
+    end
+
     test "allows loading has_many relationship on the changeset" do
       post1 = Ash.create!(Post, %{title: "Post 1"})
       post2 = Ash.create!(Post, %{title: "Post 2"})

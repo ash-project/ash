@@ -965,6 +965,33 @@ defmodule Ash.Actions.Helpers do
 
   def refuse_stream_over_range(_resource, _action, _as_of), do: :ok
 
+  @doc """
+  Returns the context for the reads that reload the records an action wrote.
+
+  The reload is part of the action, so it runs with the action's context: what the
+  caller gave, such as `:shared`, `:data_layer` routing, `:accessing_from` and private
+  flags like `internal?`, and what its changes added. Field policies, preparations and
+  calculations on the reload see the same context as the action, whichever path ran it.
+
+  The only keys left out are the ones a bulk or atomic write keeps for itself: the index
+  and ref of a record in a bulk action, and the data layer's `use_atomic_update_data?`.
+  """
+  @spec reload_context(map() | nil) :: map()
+  def reload_context(nil), do: %{}
+
+  def reload_context(context) when is_map(context) do
+    context
+    |> Map.drop([:bulk_create, :bulk_update, :bulk_destroy])
+    |> drop_write_data_layer_context()
+  end
+
+  defp drop_write_data_layer_context(%{data_layer: data_layer} = context)
+       when is_map(data_layer) do
+    %{context | data_layer: Map.delete(data_layer, :use_atomic_update_data?)}
+  end
+
+  defp drop_write_data_layer_context(context), do: context
+
   def load({:ok, result, instructions}, changeset, domain, opts) do
     notifier_query = notifier_query_for(changeset)
 
@@ -975,7 +1002,7 @@ defmodule Ash.Actions.Helpers do
         changeset.resource
         |> Ash.Query.load(changeset.load)
         |> merge_notifier_calculations(notifier_query)
-        |> Ash.Query.set_context(changeset.context)
+        |> Ash.Query.set_context(reload_context(changeset.context))
         |> select_selected(result)
 
       case Ash.load(result, query, Keyword.put(opts, :domain, domain)) do
@@ -998,7 +1025,7 @@ defmodule Ash.Actions.Helpers do
         changeset.resource
         |> Ash.Query.load(changeset.load)
         |> merge_notifier_calculations(notifier_query)
-        |> Ash.Query.set_context(changeset.context)
+        |> Ash.Query.set_context(reload_context(changeset.context))
         |> select_selected(result)
 
       case Ash.load(result, query, Keyword.put(opts, :domain, domain)) do
