@@ -1077,6 +1077,26 @@ defmodule Ash.Test.Policy.SimpleTest do
 
         require_atomic? false
       end
+
+      action :generic_with_transaction_hooks, :boolean do
+        prepare fn input, _context ->
+          input
+          |> Ash.ActionInput.before_transaction(fn input ->
+            send(self(), {:hook_ran, :before_transaction})
+            input
+          end)
+          |> Ash.ActionInput.around_transaction(fn input, callback ->
+            send(self(), {:hook_ran, :around_transaction})
+            callback.(input)
+          end)
+          |> Ash.ActionInput.after_transaction(fn _input, result ->
+            send(self(), {:hook_ran, :after_transaction})
+            result
+          end)
+        end
+
+        run fn _input, _context -> {:ok, true} end
+      end
     end
 
     policies do
@@ -1151,6 +1171,15 @@ defmodule Ash.Test.Policy.SimpleTest do
         load: []
       )
     end
+  end
+
+  test "transaction hooks should not run when a generic action is not authorized" do
+    assert {:error, %Ash.Error.Forbidden{}} =
+             ResourceWithBeforeTransactionHook
+             |> Ash.ActionInput.for_action(:generic_with_transaction_hooks, %{})
+             |> Ash.run_action(authorize?: true)
+
+    refute_received {:hook_ran, _}
   end
 
   describe "ResourceWithMixedActionTypePolicy" do

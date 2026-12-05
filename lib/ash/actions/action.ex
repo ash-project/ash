@@ -75,15 +75,20 @@ defmodule Ash.Actions.Action do
 
       Ash.Tracer.telemetry_span [:ash, Ash.Domain.Info.short_name(domain), :action],
                                 metadata do
-        # Run around_transaction hooks if any exist, or proceed directly
         result =
-          Ash.ActionInput.run_around_transaction_hooks(input, fn input ->
-            if input.action.transaction? do
-              run_with_transaction(domain, input, module, run_opts, context, opts)
-            else
-              run_without_transaction(domain, input, module, run_opts, context, opts)
-            end
-          end)
+          case authorize(domain, opts[:actor], input) do
+            :ok ->
+              Ash.ActionInput.run_around_transaction_hooks(input, fn input ->
+                if input.action.transaction? do
+                  run_with_transaction(input, module, run_opts, context, opts)
+                else
+                  run_without_transaction(input, module, run_opts, context)
+                end
+              end)
+
+            {:error, error} ->
+              {:error, error}
+          end
 
         result = maybe_load(result, input, domain, opts)
 
@@ -188,7 +193,7 @@ defmodule Ash.Actions.Action do
     end
   end
 
-  defp run_with_transaction(domain, input, module, run_opts, context, opts) do
+  defp run_with_transaction(input, module, run_opts, context, opts) do
     # Run before_transaction hooks first
     case Ash.ActionInput.run_before_transaction_hooks(input) do
       {:ok, input} ->
@@ -205,15 +210,9 @@ defmodule Ash.Actions.Action do
           resources
           |> Ash.DataLayer.transaction(
             fn ->
-              case authorize(domain, opts[:actor], input) do
-                :ok ->
-                  case run_with_hooks(module, input, run_opts, context, true) do
-                    {:ok, result, notifications} ->
-                      {:ok, result, notifications}
-
-                    {:error, error} ->
-                      rollback(input, error)
-                  end
+              case run_with_hooks(module, input, run_opts, context, true) do
+                {:ok, result, notifications} ->
+                  {:ok, result, notifications}
 
                 {:error, error} ->
                   rollback(input, error)
@@ -282,29 +281,23 @@ defmodule Ash.Actions.Action do
     end
   end
 
-  defp run_without_transaction(domain, input, module, run_opts, context, opts) do
+  defp run_without_transaction(input, module, run_opts, context) do
     # Run before_transaction hooks even for non-transactional actions
     case Ash.ActionInput.run_before_transaction_hooks(input) do
       {:ok, input} ->
         result =
-          case authorize(domain, opts[:actor], input) do
-            :ok ->
-              case run_with_hooks(module, input, run_opts, context, false) do
-                {:ok, result, notifications} ->
-                  remaining = Ash.Notifier.notify(notifications)
+          case run_with_hooks(module, input, run_opts, context, false) do
+            {:ok, result, notifications} ->
+              remaining = Ash.Notifier.notify(notifications)
 
-                  Ash.Actions.Helpers.warn_missed!(input.resource, input.action, %{
-                    resource_notifications: remaining
-                  })
+              Ash.Actions.Helpers.warn_missed!(input.resource, input.action, %{
+                resource_notifications: remaining
+              })
 
-                  if input.action.returns do
-                    {:ok, result}
-                  else
-                    :ok
-                  end
-
-                {:error, error} ->
-                  {:error, error}
+              if input.action.returns do
+                {:ok, result}
+              else
+                :ok
               end
 
             {:error, error} ->
