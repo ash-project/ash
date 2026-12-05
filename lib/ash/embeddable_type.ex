@@ -171,6 +171,13 @@ defmodule Ash.EmbeddableType do
 
       def acts_as(_), do: :map
 
+      def storage_stability(_constraints) do
+        __MODULE__
+        |> Ash.Resource.Info.attributes()
+        |> Enum.map(&Ash.Type.storage_stability(&1.type, &1.constraints))
+        |> Ash.Type.least_stable_storage()
+      end
+
       def cast_atomic(value, constraints) do
         with :ok <- check_atomic(value, constraints) do
           case cast_input(value, constraints) do

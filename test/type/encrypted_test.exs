@@ -40,6 +40,11 @@ defmodule Ash.Type.EncryptedTest do
 
     actions do
       defaults [:read, create: :*]
+
+      update :require_note do
+        require_atomic? false
+        validate attribute_equals(:note, "hello")
+      end
     end
 
     attributes do
@@ -52,11 +57,23 @@ defmodule Ash.Type.EncryptedTest do
         sortable? false
       end
 
+      attribute :note, :encrypted do
+        constraints keys: {Ash.Type.EncryptedTest.Keys, :v1, []}, decrypt?: false
+        public? true
+      end
+
       attribute :born_on, EncryptedDate, public?: true
 
       attribute :ssns, {:array, :encrypted},
         constraints: [items: [keys: {Ash.Type.EncryptedTest.Keys, :v1, []}]],
         public?: true
+    end
+
+    calculations do
+      calculate :ssn_length, :integer, expr(string_length(ssn))
+      calculate :ssn_has_dash?, :boolean, expr(contains(ssn, "-"))
+      calculate :born_this_millennium?, :boolean, expr(born_on >= type("2000-01-01", :date))
+      calculate :note_length, :integer, expr(string_length(note))
     end
   end
 
@@ -78,6 +95,17 @@ defmodule Ash.Type.EncryptedTest do
   test "is registered as :encrypted" do
     assert Ash.Type.get_type(:encrypted) == Ash.Type.Encrypted
     assert Ash.Type.Encrypted.storage_type(constraints()) == :binary
+  end
+
+  test "has unstable storage" do
+    assert Ash.Type.storage_stability(:encrypted, constraints()) == :runtime
+
+    assert Ash.Type.storage_stability(
+             :encrypted,
+             constraints(:encrypted, keys: {Keys, :v1, []}, decrypt?: false)
+           ) == :opaque
+
+    assert Ash.Type.storage_stability(EncryptedDate, []) == :runtime
   end
 
   test "requires the keys constraint" do
@@ -265,6 +293,44 @@ defmodule Ash.Type.EncryptedTest do
 
     test "without it, fails to read values in other formats" do
       assert :error = Ash.Type.Encrypted.cast_stored("legacy:secret", constraints())
+    end
+  end
+
+  test "runs expression calculations on the decrypted values" do
+    Person
+    |> Ash.Changeset.for_create(:create, %{ssn: "123-45-6789", born_on: ~D[2001-02-03]})
+    |> Ash.create!()
+
+    assert [%{ssn_length: 11, ssn_has_dash?: true, born_this_millennium?: true}] =
+             Person
+             |> Ash.Query.load([:ssn_length, :ssn_has_dash?, :born_this_millennium?])
+             |> Ash.read!()
+  end
+
+  test "rejects functions on values that are not decrypted" do
+    assert_raise Ash.Error.Unknown, ~r/`string_length` cannot be applied to `note`/, fn ->
+      Person |> Ash.Query.load(:note_length) |> Ash.read!()
+    end
+  end
+
+  test "cannot compare values that are not decrypted" do
+    encrypted = %Ash.Encrypted{ciphertext: "x", constraints: []}
+
+    assert_raise ArgumentError, ~r/Cannot compare a value that is not decrypted/, fn ->
+      Comp.equal?(encrypted, "x")
+    end
+
+    assert_raise ArgumentError, ~r/Cannot compare a value that is not decrypted/, fn ->
+      Comp.equal?("x", encrypted)
+    end
+  end
+
+  test "validations fail instead of comparing values that are not decrypted" do
+    person =
+      Person |> Ash.Changeset.for_create(:create, %{note: "hello"}) |> Ash.create!()
+
+    assert_raise Ash.Error.Unknown, ~r/Cannot compare a value that is not decrypted/, fn ->
+      person |> Ash.Changeset.for_update(:require_note, %{}) |> Ash.update!()
     end
   end
 
