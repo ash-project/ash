@@ -348,12 +348,54 @@ defmodule Ash.Test.CodeInterfaceTest do
     end
   end
 
+  defmodule Elixir.CodeInterfaceStacktraceTestInterface do
+    @moduledoc false
+    # Named outside `Ash.*` so Splode's `"Ash."` stacktrace filter treats it like a user module.
+    require Ash.CodeInterface
+
+    Ash.CodeInterface.define_interface(Ash.Test.Domain, Ash.Test.CodeInterfaceTest.User, [
+      %Ash.Resource.Interface{name: :read_users, action: :read},
+      %Ash.Resource.Interface{name: :get_by_id, action: :by_id, get?: true, args: [:id]}
+    ])
+  end
+
+  defmodule HandBuilt do
+    @moduledoc false
+    # Interfaces built by hand rather than by the `code_interface` DSL. Their `get?`
+    # and `not_found_error?` are `nil`, where the DSL always sets a boolean.
+    require Ash.CodeInterface
+
+    Ash.CodeInterface.define_interface(Ash.Test.Domain, User, [
+      %Ash.Resource.Interface{name: :list, action: :read},
+      %Ash.Resource.Interface{name: :rename, action: :update},
+      %Ash.Resource.Interface{name: :remove, action: :destroy},
+      %Ash.Resource.Interface{
+        name: :auth_only,
+        action: :read,
+        functions: [:can?],
+        exclude_inputs: nil
+      }
+    ])
+  end
+
   @context %{test: "value"}
 
   setup do
     Application.put_env(Notifier, :notifier_test_pid, self())
 
     :ok
+  end
+
+  # The `{module, function, arity}` of each frame in the stacktrace of what `fun` raises.
+  defp frames_of_raise(fun) do
+    fun.()
+  rescue
+    _ ->
+      for {module, function, arity, _location} <- __STACKTRACE__ do
+        {module, function, arity}
+      end
+  else
+    result -> flunk("expected an exception, got: #{inspect(result)}")
   end
 
   test "generated functions record the line of their `define`" do
@@ -452,6 +494,86 @@ defmodule Ash.Test.CodeInterfaceTest do
     end
   end
 
+  describe "stacktraces" do
+    test "include the generated function when its inputs are rejected" do
+      rejected = %{name: "fred"}
+
+      for {frame, fun} <- [
+            {{User, :hello_excluded, 2}, fn -> User.hello_excluded(rejected) end},
+            {{User, :hello_excluded!, 2}, fn -> User.hello_excluded!(rejected) end},
+            {{User, :input_to_hello_excluded, 2},
+             fn -> User.input_to_hello_excluded(rejected) end},
+            {{User, :can_hello_excluded, 3}, fn -> User.can_hello_excluded(nil, rejected) end},
+            {{User, :can_hello_excluded?, 3}, fn -> User.can_hello_excluded?(nil, rejected) end},
+            # With a positional argument, and defined on a domain.
+            {{User, :hello_to_user, 3}, fn -> User.hello_to_user(rejected, rejected) end},
+            {{Domain, :hello_to_user!, 3}, fn -> Domain.hello_to_user!(rejected, rejected) end}
+          ] do
+        assert frame in frames_of_raise(fun)
+      end
+    end
+
+    test "include the generated function when its subject cannot be built" do
+      assert {User, :read_users!, 2} in frames_of_raise(fn ->
+               User.read_users!(query: :not_a_query)
+             end)
+    end
+
+    test "include the generated function when the action raises" do
+      id = Ash.UUID.generate()
+
+      for {frame, fun} <- [
+            {{User, :get_user!, 3}, fn -> User.get_user!(id) end},
+            {{Domain, :get_user!, 3}, fn -> Domain.get_user!(id) end},
+            {{User, :update_user_by_id!, 3}, fn -> User.update_user_by_id!(id, %{}) end},
+            {{User, :destroy_user_by_id!, 3}, fn -> User.destroy_user_by_id!(id) end}
+          ] do
+        assert frame in frames_of_raise(fun)
+      end
+    end
+  end
+
+  describe "interfaces built without the DSL" do
+    test "read interfaces whose `get?` is `nil` return lists" do
+      %{id: id} = User.create!("bob")
+
+      assert {:ok, [%User{id: ^id}]} = HandBuilt.list()
+      assert [%User{id: ^id}] = HandBuilt.list!()
+      assert %Ash.Query{action: %{name: :read}} = HandBuilt.query_to_list()
+      assert HandBuilt.can_list?(nil)
+    end
+
+    test "update and destroy interfaces whose `get?` is `nil` take a record or an id" do
+      bob = User.create!("bob")
+      fred = User.create!("fred")
+
+      assert {:ok, %User{first_name: "robert"}} = HandBuilt.rename(bob, %{first_name: "robert"})
+      assert %User{first_name: "rob"} = HandBuilt.rename!(bob.id, %{first_name: "rob"})
+      assert HandBuilt.can_rename?(nil, bob)
+
+      assert :ok = HandBuilt.remove(bob)
+      assert :ok = HandBuilt.remove!(fred.id)
+      assert [] = HandBuilt.list!()
+    end
+
+    test "option hints name the module that defines the interface" do
+      bob = User.create!("bob")
+
+      error =
+        assert_raise Spark.Options.ValidationError, fn ->
+          HandBuilt.rename(bob, first_name: "fred")
+        end
+
+      assert Exception.message(error) =~ "Ash.Test.CodeInterfaceTest.HandBuilt.rename/3"
+    end
+
+    test "authorization-only interfaces keep raw `exclude_inputs: nil`" do
+      assert_raise Protocol.UndefinedError, fn ->
+        HandBuilt.can_auth_only?(nil)
+      end
+    end
+  end
+
   describe "generic actions" do
     test "can be invoked" do
       assert "Hello fred" == User.hello!("fred")
@@ -496,6 +618,20 @@ defmodule Ash.Test.CodeInterfaceTest do
       assert function_exported?(User, :user_exists?, 1)
       refute function_exported?(User, :user_exists!, 1)
       refute function_exported?(User, :"user_exists?!", 1)
+    end
+
+    test "option hints name the function that was called" do
+      for {name, fun} <- [
+            {"user_exists/3", fn -> User.user_exists("alice", first_name: "alice") end},
+            {"user_exists?/3", fn -> User.user_exists?("alice", first_name: "alice") end},
+            {"input_to_user_exists?/3",
+             fn -> User.input_to_user_exists?("alice", first_name: "alice") end}
+          ] do
+        error = assert_raise Spark.Options.ValidationError, fun
+
+        assert Exception.message(error) =~
+                 "given as an option to `Ash.Test.CodeInterfaceTest.User.#{name}`"
+      end
     end
 
     test "authorization helpers do not double the question mark" do
@@ -1472,5 +1608,78 @@ defmodule Ash.Test.CodeInterfaceTest do
              product_id: 123,
              event: "product enabled"
            } = log_event
+  end
+end
+
+defmodule Ash.Test.CodeInterfaceStacktraceDepthTest do
+  @moduledoc false
+  # `async: false` because `:erlang.system_flag(:backtrace_depth, 8)` is VM-wide.
+  use ExUnit.Case, async: false
+
+  alias Ash.Test.CodeInterfaceTest.User
+
+  defp frames_of_raise(fun) do
+    fun.()
+  rescue
+    _ ->
+      for {module, function, arity, _location} <- __STACKTRACE__ do
+        {module, function, arity}
+      end
+  else
+    result -> flunk("expected an exception, got: #{inspect(result)}")
+  end
+
+  defp stored_frames_of(errors) do
+    for nested <- errors,
+        %{stacktrace: stacktrace} <- [nested.stacktrace],
+        is_list(stacktrace),
+        {module, function, arity, _location} <- stacktrace do
+      {module, function, arity}
+    end
+  end
+
+  test "keep generated frames at the VM default backtrace depth of 8" do
+    previous_depth = :erlang.system_flag(:backtrace_depth, 8)
+
+    try do
+      assert {User, :read_users!, 2} in frames_of_raise(fn -> User.read_users!(42) end)
+
+      assert {User, :query_to_read_users, 2} in frames_of_raise(fn ->
+               User.query_to_read_users(42)
+             end)
+
+      load_error =
+        assert_raise Ash.Error.Invalid, fn ->
+          CodeInterfaceStacktraceTestInterface.read_users!(query: [load: [bogus: "wrong"]])
+        end
+
+      assert {CodeInterfaceStacktraceTestInterface, :read_users!, 2} in stored_frames_of(
+               load_error.errors
+             )
+
+      invalid_arg_error =
+        assert_raise Ash.Error.Invalid, fn ->
+          CodeInterfaceStacktraceTestInterface.get_by_id!("invalid uuid")
+        end
+
+      assert {CodeInterfaceStacktraceTestInterface, :get_by_id!, 3} in stored_frames_of(
+               invalid_arg_error.errors
+             )
+
+      assert {:error, %Ash.Error.Invalid{errors: get_by_id_errors}} =
+               CodeInterfaceStacktraceTestInterface.get_by_id("invalid uuid")
+
+      assert {CodeInterfaceStacktraceTestInterface, :get_by_id, 3} in stored_frames_of(
+               get_by_id_errors
+             )
+
+      query = CodeInterfaceStacktraceTestInterface.query_to_get_by_id("invalid uuid")
+
+      assert {CodeInterfaceStacktraceTestInterface, :query_to_get_by_id, 3} in stored_frames_of(
+               query.errors
+             )
+    after
+      :erlang.system_flag(:backtrace_depth, previous_depth)
+    end
   end
 end
