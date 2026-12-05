@@ -351,6 +351,33 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
       default_accept :*
       defaults [:read, :destroy, create: :*, update: :*]
 
+      update :update_requiring_atomic do
+        require_atomic? false
+        minimum_bulk_strategy(:atomic)
+
+        change after_action(fn _changeset, result, _context ->
+                 {:ok, result}
+               end)
+      end
+
+      update :update_requiring_atomic_batches do
+        require_atomic? false
+        minimum_bulk_strategy(:atomic_batches)
+
+        change after_action(fn _changeset, result, _context ->
+                 {:ok, result}
+               end)
+      end
+
+      update :update_requiring_stream do
+        require_atomic? false
+        minimum_bulk_strategy(:stream)
+
+        change after_action(fn _changeset, result, _context ->
+                 {:ok, result}
+               end)
+      end
+
       read :query_with_after_action do
         pagination keyset?: true
 
@@ -836,33 +863,6 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
     actions do
       default_accept :*
       defaults [:read, :destroy, create: :*, update: :*]
-
-      update :update_requiring_atomic do
-        require_atomic? false
-        minimum_bulk_strategy(:atomic)
-
-        change after_action(fn _changeset, result, _context ->
-                 {:ok, result}
-               end)
-      end
-
-      update :update_requiring_atomic_batches do
-        require_atomic? false
-        minimum_bulk_strategy(:atomic_batches)
-
-        change after_action(fn _changeset, result, _context ->
-                 {:ok, result}
-               end)
-      end
-
-      update :update_requiring_stream do
-        require_atomic? false
-        minimum_bulk_strategy(:stream)
-
-        change after_action(fn _changeset, result, _context ->
-                 {:ok, result}
-               end)
-      end
 
       update :add_related_tags do
         require_atomic? false
