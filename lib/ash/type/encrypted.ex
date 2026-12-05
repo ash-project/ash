@@ -58,19 +58,11 @@ defmodule Ash.Type.Encrypted do
   attribute :ssn, :encrypted do
     constraints keys: {MyApp.Keys, :encryption_keys, []}
     sensitive? true
-    filterable? false
-    sortable? false
   end
   ```
 
   Set `sensitive? true` on the attribute, so the decrypted value does not
   show up in logs and error reports.
-
-  Encrypting the same value twice gives different results, so the data layer
-  cannot compare encrypted values. Set `filterable? false` and
-  `sortable? false` on the attribute, so nobody filters or sorts on it. To
-  look up encrypted values, store their HMAC in a separate attribute with
-  `Ash.Type.HMAC`.
 
   ### Encrypting other values
 
@@ -123,30 +115,42 @@ defmodule Ash.Type.Encrypted do
   Do not make these attributes public. The struct holds the ciphertext, and
   an API could expose it.
 
-  ### Calculations
+  Expressions can use these attributes only in `is_nil` checks, because Ash
+  cannot read their values. Comparing an `Ash.Encrypted` struct, for example
+  in a validation, raises an error.
 
-  Expression calculations cannot use the decrypted values of encrypted
-  attributes. Data layers that run them in the database, such as
-  `AshPostgres`, only see the ciphertext. For example, `expr(ssn)` returns the ciphertext. Functions such
-  as `contains/2` and `string_length/1` do not accept encrypted attributes.
-  Only `is_nil/1` works.
+  ### Querying and updating
 
-  To calculate with the decrypted value, use a module calculation that loads
-  the attribute:
+  Encrypting the same value twice gives different results, so the data layer
+  cannot compare encrypted values. Ash only lets the data layer check whether
+  they are `nil`, count them, and return them. Ash does everything else in
+  Elixir, on the decrypted values. See `c:Ash.Type.storage_stability/1`.
 
-  ```elixir
-  defmodule MyApp.Calculations.SSNLastFour do
-    use Ash.Resource.Calculation
-
-    @impl true
-    def load(_query, _opts, _context), do: [:ssn]
-
-    @impl true
-    def calculate(records, _opts, _context) do
-      Enum.map(records, &(&1.ssn && String.slice(&1.ssn, -4..-1//1)))
-    end
-  end
-  ```
+  * **Sorting:** You cannot sort on encrypted attributes. Ash sets
+    `sortable?` to `false` for them.
+  * **Filtering:** Filters can use encrypted attributes only in `is_nil`
+    checks. To look up encrypted values, store their HMAC in a separate
+    attribute with `Ash.Type.HMAC`, and filter on it.
+  * **Calculations:** Ash runs expression calculations that use encrypted
+    attributes in Elixir, on the decrypted values. Functions accept an
+    encrypted attribute like a value of its `inner_type`. For example,
+    `expr(string_length(ssn))` works.
+  * **Aggregates:** `count`, `first`, `list` and `exists` aggregates work on
+    encrypted attributes. `max`, `min`, `sum`, `avg` and `uniq?` do not. The
+    results of `first` and `list` follow the same rules as encrypted
+    attributes.
+  * **Atomic updates:** The data layer cannot encrypt values. If an atomic
+    update calculates a value for an encrypted attribute, or uses an
+    encrypted attribute, Ash calculates it in Elixir, from the loaded
+    record. Actions that must be atomic (`require_atomic? true`) cannot do
+    this. Set `require_atomic? false` on them. Bulk updates need the
+    `:stream` strategy for them, for example `strategy: [:atomic, :stream]`.
+  * **Identities, primary keys, relationships and multitenancy:** Encrypted
+    attributes cannot be identity keys, primary keys or tenant attributes,
+    and relationships cannot join on them. Use an HMAC of the value instead.
+  * **Embedded resources, maps and unions:** These follow the same rules if
+    they contain an encrypted value. Filters can still use their other
+    fields, for example `profile[:name]`.
 
   ### Constraints
 
@@ -169,6 +173,18 @@ defmodule Ash.Type.Encrypted do
 
   @impl Ash.Type
   def storage_type(_), do: :binary
+
+  @impl Ash.Type
+  def storage_stability(constraints) do
+    if Keyword.get(constraints, :decrypt?, true), do: :runtime, else: :opaque
+  end
+
+  @impl Ash.Type
+  def acts_as(constraints) do
+    if Keyword.get(constraints, :decrypt?, true) do
+      Keyword.get(constraints, :inner_type, Ash.Type.String)
+    end
+  end
 
   @impl Ash.Type
   def generator(constraints) do

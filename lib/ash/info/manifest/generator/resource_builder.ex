@@ -74,7 +74,23 @@ defmodule Ash.Info.Manifest.Generator.ResourceBuilder do
         select_by_default?: Map.get(attr, :select_by_default?, true)
       }
       |> resolve_filter_lists(filterable?, type, filter_capabilities, data_layer)
+      |> restrict_to_nil_checks(
+        Ash.Type.storage_stability(attr.type, attr.constraints || []) == :stable
+      )
     end)
+  end
+
+  defp restrict_to_nil_checks(field, true), do: field
+
+  defp restrict_to_nil_checks(%Field{filter_operators: nil} = field, false), do: field
+
+  defp restrict_to_nil_checks(field, false) do
+    %{
+      field
+      | filter_operators: Enum.filter(field.filter_operators, &(&1.name == :is_nil)),
+        filter_functions: [],
+        filter_custom_expressions: []
+    }
   end
 
   defp build_calculations(resource, opts, filter_capabilities, data_layer) do
@@ -124,6 +140,9 @@ defmodule Ash.Info.Manifest.Generator.ResourceBuilder do
       type = TypeResolver.resolve(type_in, constraints)
       filterable? = Map.get(aggregate, :filterable?, true)
 
+      stable? =
+        is_nil(type_in) or Ash.Type.storage_stability(type_in, constraints) == :stable
+
       %Field{
         name: aggregate.name,
         kind: :aggregate,
@@ -133,13 +152,14 @@ defmodule Ash.Info.Manifest.Generator.ResourceBuilder do
         has_default?: false,
         description: Map.get(aggregate, :description),
         filterable?: filterable? != false,
-        sortable?: Map.get(aggregate, :sortable?, true),
+        sortable?: Map.get(aggregate, :sortable?, true) && stable?,
         primary_key?: false,
         sensitive?: false,
         select_by_default?: Map.get(aggregate, :select_by_default?, true),
         aggregate_kind: aggregate.kind
       }
       |> resolve_filter_lists(filterable?, type, filter_capabilities, data_layer)
+      |> restrict_to_nil_checks(stable?)
     end)
   end
 

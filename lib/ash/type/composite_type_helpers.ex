@@ -508,4 +508,15 @@ defmodule Ash.Type.CompositeTypeHelpers do
 
   defp finish({:ok, acc}, opts), do: {:ok, Keyword.get(opts, :finish, & &1).(acc)}
   defp finish(other, _opts), do: other
+
+  @doc false
+  def storage_stability(constraints) do
+    constraints
+    |> Keyword.get(:fields, [])
+    |> List.wrap()
+    |> Enum.map(fn {_name, config} ->
+      Ash.Type.storage_stability(config[:type], config[:constraints] || [])
+    end)
+    |> Ash.Type.least_stable_storage()
+  end
 end

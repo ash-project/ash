@@ -61,8 +61,31 @@ defmodule Ash.Resource.Verifiers.ValidateMultitenancy do
            location: attribute_anno
          )}
 
+      strategy == :attribute && unstable_storage?(attributes, attribute) ->
+        attribute_anno = Extension.get_opt_anno(dsl_state, [:multitenancy], :attribute)
+
+        {:error,
+         DslError.exception(
+           module: resource,
+           path: [:multitenancy, :attribute],
+           message:
+             "Attribute #{attribute} used in multitenancy configuration has unstable storage, " <>
+               "so the data layer cannot filter on it. Use an attribute with stable storage instead.",
+           location: attribute_anno
+         )}
+
       true ->
         :ok
+    end
+  end
+
+  defp unstable_storage?(attributes, name) do
+    case Enum.find(attributes, &(&1.name == name)) do
+      %{type: type, constraints: constraints} ->
+        Ash.Type.storage_stability(type, constraints) != :stable
+
+      nil ->
+        false
     end
   end
 end

@@ -459,6 +459,17 @@ defmodule Ash.Type.Union do
   @impl true
   def acts_as(_), do: :map
 
+  @impl true
+  def storage_stability(constraints) do
+    constraints
+    |> Keyword.get(:types, [])
+    |> List.wrap()
+    |> Enum.map(fn {_name, config} ->
+      Ash.Type.storage_stability(config[:type], config[:constraints] || [])
+    end)
+    |> Ash.Type.least_stable_storage()
+  end
+
   def loaded?(%Ash.Union{type: type, value: value}, path_to_load, constraints, opts) do
     config = constraints[:types][type]
 

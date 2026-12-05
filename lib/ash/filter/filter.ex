@@ -394,32 +394,18 @@ defmodule Ash.Filter do
           ]
 
         ref ->
-          field = ref.attribute
-
-          # This handles manually added calculations and aggregates
-          case Map.fetch(field, :filterable?) do
-            :error ->
-              []
-
-            {:ok, true} ->
-              []
-
-            {:ok, false} ->
-              [Ash.Error.Query.InvalidFilterReference.exception(field: field.name)]
-
-            {:ok, :simple_equality} ->
-              if ref.simple_equality? do
-                []
-              else
-                [
-                  Ash.Error.Query.InvalidFilterReference.exception(
-                    field: field.name,
-                    simple_equality?: true
-                  )
-                ]
-              end
-          end
+          filterable_errors(ref)
       end)
+
+    unstable_storage_errors =
+      expression
+      |> unstable_storage_refs()
+      |> Enum.map(
+        &Ash.Error.Query.InvalidFilterReference.exception(
+          field: &1.attribute.name,
+          nil_check?: true
+        )
+      )
 
     multiple_filter_errors =
       refs
@@ -444,12 +430,281 @@ defmodule Ash.Filter do
           ]
       end)
 
-    case Enum.concat(errors, multiple_filter_errors) do
+    case Enum.concat([errors, multiple_filter_errors, unstable_storage_errors]) do
       [] ->
         :ok
 
       errors ->
         {:error, Enum.uniq(errors)}
+    end
+  end
+
+  @doc """
+  Whether an expression references attributes with unstable storage outside
+  of `is_nil` checks. The data layer cannot evaluate these expressions.
+
+  See `c:Ash.Type.storage_stability/1`.
+  """
+  @spec references_unstable_storage?(term()) :: boolean()
+  def references_unstable_storage?(expression), do: unstable_storage_refs(expression) != []
+
+  @doc false
+  # Walks the expression once. Expands calculations and looks into unrelated
+  # `exists`, because their expressions end up in the data layer too.
+  def unstable_storage_refs(expression) do
+    {refs, _cache} = do_unstable_storage_refs(expression, %{})
+    Enum.uniq(refs)
+  end
+
+  @doc false
+  def unstable_storage_refs(expression, resource) do
+    {refs, _cache} = unstable_storage_refs_in(expression, resource, %{})
+    Enum.uniq(refs)
+  end
+
+  # Hydrates the expression first. If that fails, looks the referenced
+  # attributes up by name, so that a failure never hides unstable storage.
+  defp unstable_storage_refs_in(expression, resource, cache) do
+    case hydrate_refs(expression, %{resource: resource, relationship_path: [], public?: false}) do
+      {:ok, expression} ->
+        do_unstable_storage_refs(expression, cache)
+
+      _ ->
+        refs =
+          expression
+          |> list_refs()
+          |> Enum.flat_map(fn
+            %Ref{attribute: name, relationship_path: path} = ref
+            when is_atom(name) or is_binary(name) ->
+              related = Ash.Resource.Info.related(resource, path)
+              attribute = related && Ash.Resource.Info.attribute(related, name)
+
+              if attribute &&
+                   Ash.Type.storage_stability(attribute.type, attribute.constraints) != :stable do
+                [%{ref | attribute: attribute, resource: related}]
+              else
+                []
+              end
+
+            _ ->
+              []
+          end)
+
+        {refs, cache}
+    end
+  end
+
+  defp do_unstable_storage_refs(expression, cache) do
+    {refs, cache} = reduce(expression, {[], cache}, &unstable_storage_step/2)
+    {Enum.reverse(refs), cache}
+  end
+
+  defp unstable_storage_step(%Ash.Query.Operator.IsNil{left: left, right: right}, acc) do
+    if nil_check_target?(left) do
+      {:skip, reduce(right, acc, &unstable_storage_step/2)}
+    else
+      {:cont, acc}
+    end
+  end
+
+  defp unstable_storage_step(
+         %Ash.Query.Function.GetPath{
+           arguments: [%Ref{attribute: %Ash.Resource.Attribute{} = attribute} = ref, path]
+         },
+         {refs, cache} = acc
+       )
+       when is_list(path) do
+    case type_at_path(attribute.type, attribute.constraints, path) do
+      {:ok, type, constraints} ->
+        if Ash.Type.storage_stability(type, constraints) == :stable,
+          do: {:skip, acc},
+          else: {:skip, {[ref | refs], cache}}
+
+      :error ->
+        {:cont, acc}
+    end
+  end
+
+  defp unstable_storage_step(
+         %Ref{attribute: %Calculation{} = calculation, resource: resource},
+         {refs, cache}
+       ) do
+    {nested, cache} = calculation_unstable_storage_refs(calculation, resource, cache)
+    {:skip, {Enum.reverse(nested, refs), cache}}
+  end
+
+  defp unstable_storage_step(
+         %Ref{attribute: %struct{type: type, constraints: constraints}} = ref,
+         {refs, cache} = acc
+       )
+       when struct in [Ash.Resource.Attribute, Ash.Query.Aggregate] and not is_nil(type) do
+    if Ash.Type.storage_stability(type, constraints || []) == :stable,
+      do: {:skip, acc},
+      else: {:skip, {[ref | refs], cache}}
+  end
+
+  defp unstable_storage_step(%Ash.Query.Exists{expr: expr}, acc),
+    do: {:skip, reduce(expr, acc, &unstable_storage_step/2)}
+
+  defp unstable_storage_step(%Ash.Query.Parent{expr: expr}, acc),
+    do: {:skip, reduce(expr, acc, &unstable_storage_step/2)}
+
+  defp unstable_storage_step(
+         %Ash.Query.UpsertConflict{attribute: name, resource: resource},
+         {refs, cache} = acc
+       )
+       when not is_nil(resource) do
+    case Ash.Resource.Info.attribute(resource, name) do
+      %Ash.Resource.Attribute{type: type, constraints: constraints} = attribute ->
+        if Ash.Type.storage_stability(type, constraints) == :stable,
+          do: {:skip, acc},
+          else: {:skip, {[%Ref{attribute: attribute, resource: resource} | refs], cache}}
+
+      nil ->
+        {:skip, acc}
+    end
+  end
+
+  defp unstable_storage_step(_expression, acc), do: {:cont, acc}
+
+  defp nil_check_target?(%Ref{attribute: %Calculation{}}), do: false
+  defp nil_check_target?(%Ref{}), do: true
+
+  defp nil_check_target?(%Ash.Query.Function.GetPath{
+         arguments: [%Ref{attribute: %Ash.Resource.Attribute{} = attribute}, path]
+       })
+       when is_list(path),
+       do: type_at_path(attribute.type, attribute.constraints, path) != :error
+
+  defp nil_check_target?(_), do: false
+
+  # A calculation can be referenced from many places. `cache` holds the result
+  # for each calculation, found with `===` like in `calculation_refs/4`.
+  defp calculation_unstable_storage_refs(calculation, resource, cache) do
+    if Ash.Resource.Calculation.has_expression?(calculation.module) do
+      bucket = {resource, calculation.name}
+      key = {resource, calculation}
+      entries = Map.get(cache, bucket, [])
+
+      case Enum.find(entries, fn {entry_key, _} -> entry_key === key end) do
+        {_, refs} ->
+          {refs, cache}
+
+        nil ->
+          {refs, cache} =
+            calculation.module
+            |> Ash.Resource.Calculation.expression(calculation.opts, calculation.context)
+            |> unstable_storage_refs_in(resource, cache)
+
+          refs = Enum.uniq(refs)
+          {refs, Map.update(cache, bucket, [{key, refs}], &[{key, refs} | &1])}
+      end
+    else
+      {[], cache}
+    end
+  end
+
+  # `profile[:name]` only reads one field of `profile`. Gives the reference the
+  # type of that field, so that a stable field of a container with unstable
+  # storage can still be used. Keeps the reference when the type of the field
+  # is unknown.
+  @doc false
+  def resolve_get_path_types(expression) do
+    map(expression, fn
+      %Ash.Query.Function.GetPath{
+        arguments: [%Ref{attribute: %Ash.Resource.Attribute{} = attribute} = ref, path]
+      } = get_path
+      when is_list(path) ->
+        case type_at_path(attribute.type, attribute.constraints, path) do
+          {:ok, type, constraints} ->
+            # A container with an unstable value is not sortable, but its
+            # stable fields can still be sorted on.
+            sortable? =
+              attribute.sortable? or
+                (Ash.Type.storage_stability(attribute.type, attribute.constraints) != :stable and
+                   Ash.Type.storage_stability(type, constraints) == :stable)
+
+            %{
+              ref
+              | attribute: %{
+                  attribute
+                  | type: type,
+                    constraints: constraints,
+                    sortable?: sortable?
+                }
+            }
+
+          :error ->
+            get_path
+        end
+
+      other ->
+        other
+    end)
+  end
+
+  defp type_at_path(type, constraints, []), do: {:ok, type, constraints}
+
+  defp type_at_path({:array, type}, constraints, [index | rest]) when is_integer(index),
+    do: type_at_path(type, constraints[:items] || [], rest)
+
+  defp type_at_path(type, constraints, [key | rest] = path) do
+    type = Ash.Type.get_type(type)
+
+    cond do
+      not is_atom(type) ->
+        :error
+
+      Ash.Type.storage_stability(type, constraints) == :stable ->
+        {:ok, type, constraints}
+
+      Ash.Type.NewType.new_type?(type) ->
+        type_at_path(
+          Ash.Type.NewType.subtype_of(type),
+          Ash.Type.NewType.constraints(type, constraints),
+          path
+        )
+
+      Ash.Type.embedded_type?(type) ->
+        case Ash.Resource.Info.attribute(type, key) do
+          %{type: type, constraints: constraints} -> type_at_path(type, constraints, rest)
+          nil -> :error
+        end
+
+      Keyword.has_key?(constraints, :fields) ->
+        case Enum.find(constraints[:fields], fn {name, _} -> to_string(name) == to_string(key) end) do
+          {_name, config} -> type_at_path(config[:type], config[:constraints] || [], rest)
+          nil -> :error
+        end
+
+      true ->
+        :error
+    end
+  end
+
+  # This handles manually added calculations and aggregates
+  defp filterable_errors(%{attribute: field} = ref) do
+    case Map.fetch(field, :filterable?) do
+      :error ->
+        []
+
+      {:ok, true} ->
+        []
+
+      {:ok, false} ->
+        [Ash.Error.Query.InvalidFilterReference.exception(field: field.name)]
+
+      {:ok, :simple_equality} ->
+        if ref.simple_equality? do
+          []
+        else
+          [
+            Ash.Error.Query.InvalidFilterReference.exception(
+              field: field.name,
+              simple_equality?: true
+            )
+          ]
+        end
     end
   end
 
@@ -708,132 +963,84 @@ defmodule Ash.Filter do
   Expressions of calculations and aggregates referenced by the expression are checked as well.
   """
   @spec has_parent_expr?(term) :: boolean
-  def has_parent_expr?(expr), do: do_has_parent_expr?(expr, 0)
+  def has_parent_expr?(expr), do: has_parent_expr?(expr, 0)
 
   # `depth` is how many scopes (`exists` or aggregates) deep we are.
-  defp do_has_parent_expr?(%Ash.Query.Parent{expr: expr}, depth),
-    do: depth == 0 || do_has_parent_expr?(expr, depth - 1)
+  defp has_parent_expr?(expr, depth) do
+    reduce(expr, false, fn expr, false -> has_parent_step(expr, depth) end)
+  end
 
-  defp do_has_parent_expr?(%Call{name: :parent, args: [expr]}, depth),
-    do: depth == 0 || do_has_parent_expr?(expr, depth - 1)
+  defp has_parent_step(%Ash.Query.Parent{expr: expr}, depth),
+    do: parent_found(depth == 0 || has_parent_expr?(expr, depth - 1))
 
-  defp do_has_parent_expr?(%Ash.Query.Exists{expr: expr}, depth),
-    do: do_has_parent_expr?(expr, depth + 1)
+  defp has_parent_step(%Call{name: :parent, args: [expr]}, depth),
+    do: parent_found(depth == 0 || has_parent_expr?(expr, depth - 1))
 
-  defp do_has_parent_expr?(%Ref{attribute: attribute}, depth),
-    do: do_has_parent_expr?(attribute, depth)
+  defp has_parent_step(%Ash.Query.Exists{expr: expr}, depth),
+    do: parent_found(has_parent_expr?(expr, depth + 1))
 
-  defp do_has_parent_expr?(%Aggregate{} = aggregate, depth) do
+  defp has_parent_step(%Ref{attribute: attribute}, depth),
+    do: parent_found(has_parent_expr?(attribute, depth))
+
+  defp has_parent_step(%Aggregate{} = aggregate, depth) do
     query_has_parent_expr? =
       case aggregate.query do
-        %Ash.Query{filter: filter, sort: sort} -> do_has_parent_expr?([filter, sort], depth + 1)
+        %Ash.Query{filter: filter, sort: sort} -> has_parent_expr?([filter, sort], depth + 1)
         _ -> false
       end
 
-    query_has_parent_expr? ||
-      do_has_parent_expr?(aggregate.field, depth + 1) ||
-      do_has_parent_expr?(Map.values(aggregate.join_filters || %{}), depth + 1)
+    parent_found(
+      query_has_parent_expr? ||
+        has_parent_expr?(aggregate.field, depth + 1) ||
+        has_parent_expr?(Map.values(aggregate.join_filters || %{}), depth + 1)
+    )
   end
 
-  defp do_has_parent_expr?(%Calculation{module: module, opts: opts, context: context}, depth) do
-    Ash.Resource.Calculation.has_expression?(module) &&
-      module
-      |> Ash.Resource.Calculation.expression(opts, context)
-      |> do_has_parent_expr?(depth)
+  defp has_parent_step(%Calculation{module: module, opts: opts, context: context}, depth) do
+    parent_found(
+      Ash.Resource.Calculation.has_expression?(module) &&
+        module
+        |> Ash.Resource.Calculation.expression(opts, context)
+        |> has_parent_expr?(depth)
+    )
   end
 
-  defp do_has_parent_expr?(%__MODULE__{expression: expression}, depth),
-    do: do_has_parent_expr?(expression, depth)
+  defp has_parent_step(_expr, _depth), do: {:cont, false}
 
-  defp do_has_parent_expr?(%BooleanExpression{left: left, right: right}, depth),
-    do: do_has_parent_expr?(left, depth) || do_has_parent_expr?(right, depth)
-
-  defp do_has_parent_expr?(%Not{expression: expression}, depth),
-    do: do_has_parent_expr?(expression, depth)
-
-  defp do_has_parent_expr?(
-         %Ash.CustomExpression{expression: expression, simple_expression: simple_expression},
-         depth
-       ),
-       do: do_has_parent_expr?(expression, depth) || do_has_parent_expr?(simple_expression, depth)
-
-  defp do_has_parent_expr?(%Call{args: args}, depth),
-    do: do_has_parent_expr?(args, depth)
-
-  defp do_has_parent_expr?(%{__operator__?: true, left: left, right: right}, depth),
-    do: do_has_parent_expr?(left, depth) || do_has_parent_expr?(right, depth)
-
-  defp do_has_parent_expr?(%{__function__?: true, arguments: arguments}, depth),
-    do: do_has_parent_expr?(arguments, depth)
-
-  defp do_has_parent_expr?(list, depth) when is_list(list),
-    do: Enum.any?(list, &do_has_parent_expr?(&1, depth))
-
-  defp do_has_parent_expr?(tuple, depth) when is_tuple(tuple),
-    do: tuple |> Tuple.to_list() |> do_has_parent_expr?(depth)
-
-  # Map literals are expressions, but other structs (queries, contexts, actors, records) are not.
-  defp do_has_parent_expr?(map, depth) when is_map(map) and not is_struct(map),
-    do: map |> Map.to_list() |> do_has_parent_expr?(depth)
-
-  defp do_has_parent_expr?(_other, _depth), do: false
+  defp parent_found(true), do: {:halt, true}
+  defp parent_found(_), do: {:skip, false}
 
   defp do_find(expr, pred, value?, ors?, ands?, structures?) do
-    if value = pred.(expr) do
-      if value? do
-        value
+    reduce(expr, nil, fn expr, nil ->
+      if value = pred.(expr) do
+        {:halt, if(value?, do: value, else: expr)}
       else
-        expr
+        find_step(expr, pred, value?, ors?, ands?, structures?)
       end
+    end)
+  end
+
+  defp find_step(%BooleanExpression{op: :or}, _, _, false, _, _), do: {:skip, nil}
+  defp find_step(%BooleanExpression{op: :and}, _, _, _, false, _), do: {:skip, nil}
+  defp find_step(%Ash.CustomExpression{}, _, _, _, _, false), do: {:skip, nil}
+  defp find_step(%MapSet{}, _, _, _, _, false), do: {:skip, nil}
+
+  defp find_step(expr, _, _, _, _, false)
+       when is_list(expr) or is_tuple(expr) or (is_map(expr) and not is_struct(expr)),
+       do: {:skip, nil}
+
+  defp find_step(expr, pred, value?, ors?, ands?, true) when is_struct(expr) do
+    if reduce_traverses?(expr) do
+      {:cont, nil}
     else
-      case expr do
-        %__MODULE__{expression: expression} ->
-          find(expression, pred, ors?, ands?, structures?)
-
-        %Not{expression: expression} ->
-          find(expression, pred, ors?, ands?, structures?)
-
-        %BooleanExpression{op: op, left: left, right: right} ->
-          cond do
-            op == :or && !ors? ->
-              nil
-
-            op == :and && !ands? ->
-              nil
-
-            true ->
-              find(left, pred, ors?, ands?, structures?) ||
-                find(right, pred, ors?, ands?, structures?)
-          end
-
-        %Call{args: arguments} ->
-          Enum.find(arguments, &find(&1, pred, ors?, ands?, structures?))
-
-        %{__operator__?: true, left: left, right: right} ->
-          find(left, pred, ors?, ands?, structures?) ||
-            find(right, pred, ors?, ands?, structures?)
-
-        %{__function__?: true, arguments: arguments} ->
-          Enum.find(arguments, &find(&1, pred, ors?, ands?, structures?))
-
-        tuple when is_tuple(tuple) and structures? ->
-          tuple
-          |> Tuple.to_list()
-          |> find(pred, ors?, ands?, structures?)
-
-        list when is_list(list) and structures? ->
-          Enum.find(list, &find(&1, pred, ors?, ands?, structures?))
-
-        map when is_map(map) and structures? ->
-          map
-          |> Map.to_list()
-          |> find(pred, ors?, ands?, structures?)
-
-        _ ->
-          nil
+      case do_find(Map.to_list(expr), pred, value?, ors?, ands?, true) do
+        nil -> {:skip, nil}
+        found -> {:halt, found}
       end
     end
   end
+
+  defp find_step(_expr, _, _, _, _, _), do: {:cont, nil}
 
   defp get_predicates(expr, skip_invalid?, acc \\ [])
 
@@ -1914,6 +2121,110 @@ defmodule Ash.Filter do
     end
   end
 
+  @doc """
+  Walks an expression and reduces it to a single value, like `Enum.reduce/3`.
+
+  `func` receives each expression before the expressions inside of it, and
+  returns one of:
+
+    * `{:cont, acc}` to continue with the expressions inside of it.
+    * `{:skip, acc}` to continue, but skip the expressions inside of it.
+    * `{:halt, acc}` to stop the walk and return `acc`.
+
+  As with `map/2`, the internals of `parent/1`, `exists/2` and refs are not
+  traversed. Handle those in `func` yourself if needed. Structs other than
+  expressions are not traversed either.
+
+  ```elixir
+  Ash.Filter.reduce(expression, 0, fn
+    %Ash.Query.Ref{}, count -> {:cont, count + 1}
+    _other, count -> {:cont, count}
+  end)
+  ```
+  """
+  @spec reduce(term, acc, (term, acc -> {:cont | :skip | :halt, acc})) :: acc when acc: term
+  def reduce(expression, acc, func) do
+    {_, acc} = do_reduce(expression, acc, func)
+    acc
+  end
+
+  defp do_reduce(expression, acc, func) do
+    case func.(expression, acc) do
+      {:cont, acc} -> reduce_inner(expression, acc, func)
+      {:skip, acc} -> {:cont, acc}
+      {:halt, acc} -> {:halt, acc}
+    end
+  end
+
+  @compile {:inline, reduce_inner: 3}
+  defp reduce_inner(expression, acc, func) do
+    case expression do
+      %__MODULE__{expression: expression} ->
+        do_reduce(expression, acc, func)
+
+      %BooleanExpression{left: left, right: right} ->
+        reduce_pair(left, right, acc, func)
+
+      %Not{expression: expression} ->
+        do_reduce(expression, acc, func)
+
+      %Ash.CustomExpression{expression: expression, simple_expression: simple_expression} ->
+        reduce_pair(expression, simple_expression, acc, func)
+
+      %Call{args: args} ->
+        reduce_list(args, acc, func)
+
+      %{__operator__?: true, left: left, right: right} ->
+        reduce_pair(left, right, acc, func)
+
+      %{__function__?: true, arguments: arguments} ->
+        reduce_list(arguments, acc, func)
+
+      %MapSet{} = set ->
+        reduce_list(MapSet.to_list(set), acc, func)
+
+      list when is_list(list) ->
+        reduce_list(list, acc, func)
+
+      tuple when is_tuple(tuple) ->
+        reduce_list(Tuple.to_list(tuple), acc, func)
+
+      map when is_map(map) and not is_struct(map) ->
+        reduce_list(Map.to_list(map), acc, func)
+
+      _ ->
+        {:cont, acc}
+    end
+  end
+
+  defp reduce_pair(left, right, acc, func) do
+    case do_reduce(left, acc, func) do
+      {:cont, acc} -> do_reduce(right, acc, func)
+      halted -> halted
+    end
+  end
+
+  defp reduce_list([], acc, _func), do: {:cont, acc}
+
+  defp reduce_list([expression | rest], acc, func) do
+    case do_reduce(expression, acc, func) do
+      {:cont, acc} -> reduce_list(rest, acc, func)
+      halted -> halted
+    end
+  end
+
+  # Whether `reduce/3` goes into the expressions inside of `expression`.
+  defp reduce_traverses?(%__MODULE__{}), do: true
+  defp reduce_traverses?(%BooleanExpression{}), do: true
+  defp reduce_traverses?(%Not{}), do: true
+  defp reduce_traverses?(%Ash.CustomExpression{}), do: true
+  defp reduce_traverses?(%Call{}), do: true
+  defp reduce_traverses?(%MapSet{}), do: true
+  defp reduce_traverses?(%{__operator__?: true}), do: true
+  defp reduce_traverses?(%{__function__?: true}), do: true
+  defp reduce_traverses?(value) when is_struct(value), do: false
+  defp reduce_traverses?(value), do: is_list(value) or is_tuple(value) or is_map(value)
+
   def flat_map(%__MODULE__{expression: nil}, _) do
     []
   end
@@ -1923,51 +2234,20 @@ defmodule Ash.Filter do
   end
 
   def flat_map(expression, func) do
-    do_flat_map(expression, func)
-  end
-
-  defp do_flat_map(expression, func) do
-    case expression do
-      %BooleanExpression{left: left, right: right} ->
-        func.(expression) ++ flat_map(left, func) ++ flat_map(right, func)
-
-      %Not{expression: not_expr} ->
-        func.(expression) ++ flat_map(not_expr, func)
-
-      %Ash.Query.Parent{} = this ->
-        # you have to flat_map over the internals of this yourself
-        func.(this)
-
-      %Ash.CustomExpression{expression: expression, simple_expression: simple_expression} ->
-        flat_map(expression, func) ++ flat_map(simple_expression, func)
-
-      %Ash.Query.Exists{} = expr ->
-        # you have to flat_map over the internals of exists yourself
-        func.(expr)
-
-      %{__operator__?: true, left: left, right: right} = op ->
-        func.(op) ++ flat_map(left, func) ++ flat_map(right, func)
-
-      %{__function__?: true, arguments: arguments} = function ->
-        func.(function) ++ Enum.flat_map(arguments, &flat_map(&1, func))
-
-      value when is_tuple(value) ->
-        value
-        |> Tuple.to_list()
-        |> flat_map(func)
-
-      value when is_list(value) ->
-        Enum.flat_map(value, &flat_map(&1, func))
-
-      %MapSet{} = value ->
-        Enum.flat_map(value, &flat_map(&1, func))
-
-      %Ash.Query.Call{args: args} ->
-        flat_map(args, func)
-
-      other ->
-        func.(other)
-    end
+    expression
+    |> reduce([], fn
+      %BooleanExpression{} = expression, acc -> {:cont, [func.(expression) | acc]}
+      %Not{} = expression, acc -> {:cont, [func.(expression) | acc]}
+      %{__operator__?: true} = expression, acc -> {:cont, [func.(expression) | acc]}
+      %{__function__?: true} = expression, acc -> {:cont, [func.(expression) | acc]}
+      %Ash.CustomExpression{}, acc -> {:cont, acc}
+      %Call{}, acc -> {:cont, acc}
+      %MapSet{}, acc -> {:cont, acc}
+      value, acc when is_list(value) or is_tuple(value) -> {:cont, acc}
+      other, acc -> {:skip, [func.(other) | acc]}
+    end)
+    |> Enum.reverse()
+    |> Enum.concat()
   end
 
   @doc false
@@ -2646,7 +2926,39 @@ defmodule Ash.Filter do
 
   # `cache` holds the paths inside of each calculation visited so far (see
   # `calculation_relationship_paths/5`).
-  defp do_relationship_paths(
+  defp do_relationship_paths(expression, include_exists?, with_refs?, expand_aggregates?, cache) do
+    {paths, cache} =
+      reduce(expression, {[], cache}, fn
+        expression, {paths, cache}
+        when is_struct(expression, Ref) or is_struct(expression, Ash.Query.Exists) ->
+          {new_paths, cache} =
+            relationship_paths_node(
+              expression,
+              include_exists?,
+              with_refs?,
+              expand_aggregates?,
+              cache
+            )
+
+          {:skip, {Enum.reverse(List.flatten(new_paths), paths), cache}}
+
+        %Call{}, acc ->
+          {:skip, acc}
+
+        %MapSet{}, acc ->
+          {:skip, acc}
+
+        tuple, acc when is_tuple(tuple) and not is_atom(elem(tuple, 0)) ->
+          {:skip, acc}
+
+        _expression, acc ->
+          {:cont, acc}
+      end)
+
+    {Enum.reverse(paths), cache}
+  end
+
+  defp relationship_paths_node(
          %Ref{
            relationship_path: path,
            attribute: %Ash.Query.Calculation{module: module}
@@ -2719,7 +3031,7 @@ defmodule Ash.Filter do
     end
   end
 
-  defp do_relationship_paths(
+  defp relationship_paths_node(
          %Ref{
            relationship_path: path,
            attribute: %Ash.Query.Aggregate{} = aggregate
@@ -2740,51 +3052,15 @@ defmodule Ash.Filter do
     {[this_agg_ref | agg_refs], cache}
   end
 
-  defp do_relationship_paths(%Ref{relationship_path: path} = ref, _, true, _, cache) do
+  defp relationship_paths_node(%Ref{relationship_path: path} = ref, _, true, _, cache) do
     {[{path, ref}], cache}
   end
 
-  defp do_relationship_paths(%Ref{relationship_path: path}, _, false, _, cache) do
+  defp relationship_paths_node(%Ref{relationship_path: path}, _, false, _, cache) do
     {[{path}], cache}
   end
 
-  defp do_relationship_paths(
-         %BooleanExpression{left: left, right: right},
-         include_exists?,
-         with_refs?,
-         expand_aggregates?,
-         cache
-       ) do
-    {left, cache} =
-      do_relationship_paths(left, include_exists?, with_refs?, expand_aggregates?, cache)
-
-    {right, cache} =
-      do_relationship_paths(right, include_exists?, with_refs?, expand_aggregates?, cache)
-
-    {left ++ right, cache}
-  end
-
-  defp do_relationship_paths(
-         %Not{expression: expression},
-         include_exists?,
-         with_refs?,
-         expand_aggregates?,
-         cache
-       ) do
-    do_relationship_paths(expression, include_exists?, with_refs?, expand_aggregates?, cache)
-  end
-
-  defp do_relationship_paths(
-         %Ash.CustomExpression{expression: expression},
-         include_exists?,
-         with_refs?,
-         expand_aggregates?,
-         cache
-       ) do
-    do_relationship_paths(expression, include_exists?, with_refs?, expand_aggregates?, cache)
-  end
-
-  defp do_relationship_paths(
+  defp relationship_paths_node(
          %Ash.Query.Exists{at_path: at_path, related?: related?, expr: expression},
          false,
          with_refs?,
@@ -2808,7 +3084,7 @@ defmodule Ash.Filter do
      ), cache}
   end
 
-  defp do_relationship_paths(
+  defp relationship_paths_node(
          %Ash.Query.Exists{
            path: path,
            expr: expression,
@@ -2845,7 +3121,7 @@ defmodule Ash.Filter do
     end
   end
 
-  defp do_relationship_paths(
+  defp relationship_paths_node(
          %Ash.Query.Exists{
            path: path,
            expr: expression,
@@ -2880,63 +3156,6 @@ defmodule Ash.Filter do
       {[], cache}
     end
   end
-
-  defp do_relationship_paths(
-         %{__operator__?: true, left: left, right: right},
-         include_exists?,
-         with_refs?,
-         expand_aggregates?,
-         cache
-       ) do
-    Enum.flat_map_reduce(
-      [left, right],
-      cache,
-      &do_relationship_paths(&1, include_exists?, with_refs?, expand_aggregates?, &2)
-    )
-  end
-
-  defp do_relationship_paths({key, value}, include_exists?, with_refs?, expand_aggregates?, cache)
-       when is_atom(key) do
-    do_relationship_paths(value, include_exists?, with_refs?, expand_aggregates?, cache)
-  end
-
-  defp do_relationship_paths(
-         %{__function__?: true, arguments: arguments},
-         include_exists?,
-         with_refs?,
-         expand_aggregates?,
-         cache
-       ) do
-    Enum.flat_map_reduce(
-      arguments,
-      cache,
-      &do_relationship_paths(&1, include_exists?, with_refs?, expand_aggregates?, &2)
-    )
-  end
-
-  defp do_relationship_paths(value, include_exists?, with_refs?, expand_aggregates?, cache)
-       when is_list(value) do
-    Enum.flat_map_reduce(
-      value,
-      cache,
-      &do_relationship_paths(&1, include_exists?, with_refs?, expand_aggregates?, &2)
-    )
-  end
-
-  defp do_relationship_paths(value, include_exists?, with_references?, expand_aggregates?, cache)
-       when is_map(value) and not is_struct(value) do
-    Enum.flat_map_reduce(value, cache, fn {key, value}, cache ->
-      {key_paths, cache} =
-        do_relationship_paths(key, include_exists?, with_references?, expand_aggregates?, cache)
-
-      {value_paths, cache} =
-        do_relationship_paths(value, include_exists?, with_references?, expand_aggregates?, cache)
-
-      {key_paths ++ value_paths, cache}
-    end)
-  end
-
-  defp do_relationship_paths(_, _, _, _, cache), do: {[], cache}
 
   # The paths inside of the expression of the calculation of `ref`, relative to `ref`. They are
   # cached, deduplicated, and found by comparing with `===`, for the reasons given in
