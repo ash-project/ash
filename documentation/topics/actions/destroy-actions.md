@@ -70,6 +70,18 @@ There are three strategies for bulk destroying data. They are, in order of prefe
 >
 > Like `Ash.destroy/2`, the `:stream` strategy loads the `load` option and any notifier loads (like a PubSub publication's `load`) before destroying each record. The `:atomic` and `:atomic_batches` strategies never read the records first, so they load after the records are destroyed, with the caveats above: aggregates won't be loaded, and Ash logs a warning when you ask for them.
 
+### Minimum bulk strategy
+
+You can require a bulk destroy action to use at least a specific strategy:
+
+```elixir
+destroy :fast_destroy do
+  minimum_bulk_strategy :atomic
+end
+```
+If the required strategy cannot be used, the bulk destroy fails instead of falling back to a slower strategy.
+Supported values are `:atomic`, `:atomic_batches`, and `:stream`.
+
 ## Atomic
 
 Atomic bulk destroys are used when the subject of the bulk destroy is a query and the data layer supports destroying a query. They map to a single statement to the data layer to destroy all matching records.
