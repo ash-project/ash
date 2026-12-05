@@ -520,6 +520,11 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
       calculate :hidden_calc, :string, expr("something") do
         public?(true)
       end
+
+      # Reports the context its query ran with, so tests can check what a reload sees.
+      calculate :reload_context, :term, fn records, %{source_context: context} ->
+        Enum.map(records, fn _ -> context end)
+      end
     end
 
     field_policies do
@@ -1888,6 +1893,42 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
   end
 
   describe "load" do
+    for strategy <- [:atomic, :stream] do
+      test "reloads the updated records with the action's context with the #{inspect(strategy)} strategy" do
+        post = Ash.create!(Post, %{title: "title"}, authorize?: false)
+
+        assert %Ash.BulkResult{records: [post]} =
+                 Post
+                 |> Ash.Query.filter(id == ^post.id)
+                 |> Ash.bulk_update!(:update, %{title2: "updated"},
+                   strategy: unquote(strategy),
+                   context: %{caller: :value, shared: %{tag: :shared}, private: %{marked?: true}},
+                   return_records?: true,
+                   authorize?: false,
+                   load: [:reload_context]
+                 )
+
+        assert %{caller: :value, shared: %{tag: :shared}, private: %{marked?: true}} =
+                 post.reload_context
+
+        refute Map.has_key?(post.reload_context, :bulk_update)
+        refute post.reload_context[:data_layer][:use_atomic_update_data?]
+      end
+    end
+
+    test "the reload leaves out the keys a bulk or atomic write keeps for itself" do
+      context = %{
+        caller: :value,
+        bulk_create: %{index: 0, ref: make_ref()},
+        bulk_update: %{index: 0, ref: make_ref()},
+        bulk_destroy: %{index: 0, ref: make_ref()},
+        data_layer: %{use_atomic_update_data?: true, table: "other"}
+      }
+
+      assert Ash.Actions.Helpers.reload_context(context) ==
+               %{caller: :value, data_layer: %{table: "other"}}
+    end
+
     test "allows loading has_many relationship" do
       author =
         Author

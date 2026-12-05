@@ -987,13 +987,7 @@ defmodule Ash.Actions.Helpers do
 
   defp drop_write_data_layer_context(%{data_layer: data_layer} = context)
        when is_map(data_layer) do
-    data_layer = Map.delete(data_layer, :use_atomic_update_data?)
-
-    if data_layer == %{} do
-      Map.delete(context, :data_layer)
-    else
-      %{context | data_layer: data_layer}
-    end
+    %{context | data_layer: Map.delete(data_layer, :use_atomic_update_data?)}
   end
 
   defp drop_write_data_layer_context(context), do: context

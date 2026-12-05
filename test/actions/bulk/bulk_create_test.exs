@@ -243,18 +243,18 @@ defmodule Ash.Test.Actions.BulkCreateTest do
     end
   end
 
-  defmodule CaptureSharedContext do
+  defmodule CaptureContext do
     @moduledoc false
     use Ash.Resource.Preparation
 
     @impl true
     def prepare(query, _opts, _context) do
-      send(self(), {:shared_context, query.context[:shared]})
+      send(self(), {:query_context, query.context})
       query
     end
   end
 
-  defmodule PostWithSharedContextPreparation do
+  defmodule PostWithContextPreparation do
     @moduledoc false
     use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
 
@@ -268,7 +268,7 @@ defmodule Ash.Test.Actions.BulkCreateTest do
     end
 
     preparations do
-      prepare CaptureSharedContext
+      prepare CaptureContext
     end
 
     attributes do
@@ -837,16 +837,18 @@ defmodule Ash.Test.Actions.BulkCreateTest do
              )
   end
 
-  test "passes shared context to preparations when returning created records" do
+  test "reloads the created records with the action's context" do
     shared_context = %{some_id: Ash.UUID.generate()}
 
     assert %Ash.BulkResult{records: [%{title: "title"}]} =
-             Ash.bulk_create!([%{title: "title"}], PostWithSharedContextPreparation, :create,
+             Ash.bulk_create!([%{title: "title"}], PostWithContextPreparation, :create,
                return_records?: true,
-               context: %{shared: shared_context}
+               context: %{caller: :value, shared: shared_context, private: %{marked?: true}}
              )
 
-    assert_receive {:shared_context, ^shared_context}
+    assert_receive {:query_context, context}
+    assert %{caller: :value, shared: ^shared_context, private: %{marked?: true}} = context
+    refute Map.has_key?(context, :bulk_create)
   end
 
   test "runs before action hooks" do

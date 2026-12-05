@@ -261,6 +261,10 @@ defmodule Ash.Test.Actions.UpdateTest do
     actions do
       default_accept :*
       defaults [:read, :destroy, create: :*, update: :*]
+
+      update :update_atomic do
+        require_atomic? true
+      end
     end
 
     attributes do
@@ -276,6 +280,13 @@ defmodule Ash.Test.Actions.UpdateTest do
 
       attribute :score, :decimal do
         public? true
+      end
+    end
+
+    calculations do
+      # Reports the context its query ran with, so tests can check what a reload sees.
+      calculate :reload_context, :term, fn records, %{source_context: context} ->
+        Enum.map(records, fn _ -> context end)
       end
     end
 
@@ -602,6 +613,24 @@ defmodule Ash.Test.Actions.UpdateTest do
   end
 
   describe "load" do
+    for action <- [:update, :update_atomic] do
+      test "reloads the record with the action's context in #{inspect(action)}" do
+        post =
+          Post
+          |> Ash.create!(%{title: "title"})
+          |> Ash.Changeset.for_update(unquote(action), %{title: "new"},
+            context: %{caller: :value, shared: %{tag: :shared}, private: %{marked?: true}}
+          )
+          |> Ash.update!(load: [:reload_context])
+
+        assert %{caller: :value, shared: %{tag: :shared}, private: %{marked?: true}} =
+                 post.reload_context
+
+        refute Map.has_key?(post.reload_context, :bulk_update)
+        refute post.reload_context[:data_layer][:use_atomic_update_data?]
+      end
+    end
+
     test "should not unload already loaded relationships when load option is not provided" do
       author =
         Author
@@ -1003,6 +1032,71 @@ defmodule Ash.Test.Actions.UpdateTest do
   end
 
   describe "atomics" do
+    defmodule AlwaysAuthorizeDomain do
+      @moduledoc false
+      use Ash.Domain, validate_config_inclusion?: false
+
+      authorization do
+        authorize :always
+      end
+
+      resources do
+        allow_unregistered? true
+      end
+    end
+
+    defmodule AlwaysAuthorizePost do
+      @moduledoc false
+      use Ash.Resource,
+        domain: AlwaysAuthorizeDomain,
+        data_layer: Ash.DataLayer.Ets,
+        authorizers: [Ash.Policy.Authorizer]
+
+      ets do
+        private? true
+      end
+
+      actions do
+        default_accept :*
+        defaults [:read, create: :*]
+
+        update :update do
+          primary? true
+          require_atomic? true
+        end
+      end
+
+      policies do
+        policy always() do
+          authorize_if always()
+        end
+      end
+
+      # field policies make the update reload the record it wrote
+      field_policies do
+        field_policy :* do
+          authorize_if always()
+        end
+      end
+
+      attributes do
+        uuid_primary_key :id
+        attribute :title, :string, public?: true
+      end
+    end
+
+    # A domain that always authorizes accepts `authorize?: false` only with the `internal?`
+    # flag, so a reload without it refused the record the update had already written.
+    test "an atomic update run internally on a domain that always authorizes" do
+      internal = [authorize?: false, context: %{private: %{internal?: true}}]
+
+      assert %{title: "new"} =
+               AlwaysAuthorizePost
+               |> Ash.create!(%{title: "title"}, internal)
+               |> Ash.Changeset.for_update(:update, %{title: "new"}, internal)
+               |> Ash.update!()
+    end
+
     test "atomics can be added to a changeset" do
       author =
         Author
