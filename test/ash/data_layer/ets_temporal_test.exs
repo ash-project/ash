@@ -427,6 +427,22 @@ defmodule Ash.DataLayer.EtsTemporalTest do
       end
     end
 
+    for action <- [:bulk_update, :bulk_destroy] do
+      test "an atomic #{action} of a query reads as of the instant it writes at" do
+        Ash.Seed.seed!(%Precise{id: 1, name: "first", valid_at: @open})
+        opts = [strategy: :atomic, read_action: :capture_as_of, return_records?: true]
+
+        %Ash.BulkResult{status: :success, records: [written]} =
+          case unquote(action) do
+            :bulk_update -> Ash.bulk_update(Precise, :update, %{name: "second"}, opts)
+            :bulk_destroy -> Ash.bulk_destroy(Precise, :destroy, %{}, opts)
+          end
+
+        assert_received {:captured_as_of, read_as_of}
+        assert read_as_of == written_as_of(written)
+      end
+    end
+
     for strategy <- [:atomic, :stream] do
       test "a bulk destroy closes every record's version at one instant, #{strategy}" do
         %Ash.BulkResult{status: :success, records: records} =

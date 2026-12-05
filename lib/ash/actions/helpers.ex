@@ -493,7 +493,9 @@ defmodule Ash.Actions.Helpers do
   defp resolve_query_as_of(_query, :now), do: DateTime.utc_now()
 
   defp resolve_query_as_of(query, nil) do
-    if Ash.Resource.Info.temporal?(query.resource), do: DateTime.utc_now()
+    if Ash.Resource.Info.temporal?(query.resource) do
+      query.context[:private][:temporal_now] || DateTime.utc_now()
+    end
   end
 
   # Anything else is passed through, so the read refuses what names no instant by name.

@@ -2,6 +2,22 @@
 #
 # SPDX-License-Identifier: MIT
 
+defmodule Ash.Test.Temporal.Precise.CaptureAsOf do
+  @moduledoc """
+  Reports the instant a read is made as of back to the caller.
+  """
+  use Ash.Resource.Preparation
+
+  @impl true
+  def temporal_safe?(_opts), do: true
+
+  @impl true
+  def prepare(query, _opts, _context) do
+    send(self(), {:captured_as_of, query.as_of})
+    query
+  end
+end
+
 defmodule Ash.Test.Temporal.Precise do
   @moduledoc """
   A temporal resource whose period is to the microsecond.
@@ -21,6 +37,10 @@ defmodule Ash.Test.Temporal.Precise do
 
   actions do
     defaults [:read, :destroy, create: [:id, :name], update: [:name]]
+
+    read :capture_as_of do
+      prepare Ash.Test.Temporal.Precise.CaptureAsOf
+    end
   end
 
   attributes do
