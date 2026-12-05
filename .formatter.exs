@@ -223,6 +223,7 @@ spark_locals_without_parens = [
   metadata: 3,
   min: 3,
   min: 4,
+  minimum_bulk_strategy: 1,
   modify_query: 1,
   module: 1,
   multitenancy: 1,
