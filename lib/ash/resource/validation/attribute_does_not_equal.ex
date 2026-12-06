@@ -72,7 +72,17 @@ defmodule Ash.Resource.Validation.AttributeDoesNotEqual do
         atomic_ref(opts[:attribute])
       end
 
-    {:atomic, [opts[:attribute]], expr(^atomic_ref(opts[:attribute]) == ^opts[:value]),
+    condition =
+      if is_nil(opts[:value]) do
+        expr(is_nil(^atomic_ref(opts[:attribute])))
+      else
+        expr(
+          not is_nil(^atomic_ref(opts[:attribute])) and
+            ^atomic_ref(opts[:attribute]) == ^opts[:value]
+        )
+      end
+
+    {:atomic, [opts[:attribute]], condition,
      expr(
        error(^InvalidAttribute, %{
          field: ^opts[:attribute],

@@ -104,6 +104,58 @@ defmodule Ash.Test.Actions.AtomicUpdateTest do
         accept [:name]
         change filter(expr(is_nil(bio)))
       end
+
+      update :require_no_bio do
+        accept []
+        validate attribute_equals(:bio, nil)
+      end
+
+      update :require_bio do
+        accept []
+        validate attribute_does_not_equal(:bio, nil)
+      end
+
+      update :change_if_no_bio do
+        accept []
+
+        change set_attribute(:name, "changed") do
+          where attribute_equals(:bio, nil)
+        end
+      end
+
+      update :change_if_bio do
+        accept []
+
+        change set_attribute(:name, "changed") do
+          where attribute_does_not_equal(:bio, nil)
+        end
+      end
+
+      update :require_hello_bio do
+        accept []
+        validate attribute_equals(:bio, "hello")
+      end
+
+      update :forbid_hello_bio do
+        accept []
+        validate attribute_does_not_equal(:bio, "hello")
+      end
+
+      update :change_if_hello_bio do
+        accept []
+
+        change set_attribute(:name, "changed") do
+          where attribute_equals(:bio, "hello")
+        end
+      end
+
+      update :change_unless_hello_bio do
+        accept []
+
+        change set_attribute(:name, "changed") do
+          where attribute_does_not_equal(:bio, "hello")
+        end
+      end
     end
 
     attributes do
@@ -489,6 +541,54 @@ defmodule Ash.Test.Actions.AtomicUpdateTest do
              trigger_condition_attrs
              |> Map.put(:score, 9_000)
              |> with_conditional_validation_fn.()
+  end
+
+  test "attribute_equals and attribute_does_not_equal handle nil in atomic updates" do
+    update = fn bio, action ->
+      author =
+        Author
+        |> Ash.Changeset.for_create(:create, %{name: "fred", bio: bio})
+        |> Ash.create!()
+
+      Author
+      |> Ash.Query.filter(id == ^author.id)
+      |> Ash.bulk_update(action, %{},
+        strategy: :atomic,
+        return_records?: true,
+        return_errors?: true
+      )
+      |> case do
+        %Ash.BulkResult{status: :success, records: [%{name: name}]} -> {:ok, name}
+        %Ash.BulkResult{status: :error} -> :error
+      end
+    end
+
+    expected = [
+      {"hello", :require_no_bio, :error},
+      {nil, :require_no_bio, {:ok, "fred"}},
+      {"hello", :require_bio, {:ok, "fred"}},
+      {nil, :require_bio, :error},
+      {"hello", :change_if_no_bio, {:ok, "fred"}},
+      {nil, :change_if_no_bio, {:ok, "changed"}},
+      {"hello", :change_if_bio, {:ok, "changed"}},
+      {nil, :change_if_bio, {:ok, "fred"}},
+      {"hello", :require_hello_bio, {:ok, "fred"}},
+      {"other", :require_hello_bio, :error},
+      {nil, :require_hello_bio, :error},
+      {"hello", :forbid_hello_bio, :error},
+      {"other", :forbid_hello_bio, {:ok, "fred"}},
+      {nil, :forbid_hello_bio, {:ok, "fred"}},
+      {"hello", :change_if_hello_bio, {:ok, "changed"}},
+      {"other", :change_if_hello_bio, {:ok, "fred"}},
+      {nil, :change_if_hello_bio, {:ok, "fred"}},
+      {"hello", :change_unless_hello_bio, {:ok, "fred"}},
+      {"other", :change_unless_hello_bio, {:ok, "changed"}},
+      {nil, :change_unless_hello_bio, {:ok, "changed"}}
+    ]
+
+    actual = Enum.map(expected, fn {bio, action, _} -> {bio, action, update.(bio, action)} end)
+
+    assert actual == expected
   end
 
   describe "update_timestamp with nullable atomic changes" do
