@@ -59,7 +59,7 @@ defmodule Ash.CodeInterface.Runtime do
       default_options,
       interface_options,
       arg_params,
-      exclude_inputs || [],
+      exclude_inputs,
       resource,
       interface_name,
       action_name,
@@ -99,7 +99,7 @@ defmodule Ash.CodeInterface.Runtime do
       default_options,
       interface_options,
       arg_params,
-      exclude_inputs || [],
+      exclude_inputs,
       resource,
       interface_name,
       action_name,
@@ -121,7 +121,7 @@ defmodule Ash.CodeInterface.Runtime do
     %{
       resource: resource,
       interface_name: interface_name,
-      can_arity: can_arity,
+      action_arity: action_arity,
       interface_options: interface_options,
       exclude_inputs: exclude_inputs,
       custom_inputs: custom_inputs
@@ -134,7 +134,7 @@ defmodule Ash.CodeInterface.Runtime do
       resource,
       interface_name,
       exclude_inputs,
-      can_arity,
+      action_arity,
       custom_inputs,
       interface_options,
       actor_or_scope

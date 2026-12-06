@@ -348,17 +348,6 @@ defmodule Ash.Test.CodeInterfaceTest do
     end
   end
 
-  defmodule Elixir.CodeInterfaceStacktraceTestInterface do
-    @moduledoc false
-    # Named outside `Ash.*` so Splode's `"Ash."` stacktrace filter treats it like a user module.
-    require Ash.CodeInterface
-
-    Ash.CodeInterface.define_interface(Ash.Test.Domain, Ash.Test.CodeInterfaceTest.User, [
-      %Ash.Resource.Interface{name: :read_users, action: :read},
-      %Ash.Resource.Interface{name: :get_by_id, action: :by_id, get?: true, args: [:id]}
-    ])
-  end
-
   defmodule HandBuilt do
     @moduledoc false
     # Interfaces built by hand rather than by the `code_interface` DSL. Their `get?`
@@ -368,6 +357,11 @@ defmodule Ash.Test.CodeInterfaceTest do
     Ash.CodeInterface.define_interface(Ash.Test.Domain, User, [
       %Ash.Resource.Interface{name: :list, action: :read},
       %Ash.Resource.Interface{name: :rename, action: :update},
+      %Ash.Resource.Interface{
+        name: :rename_keeping_first_name,
+        action: :update,
+        exclude_inputs: [:first_name]
+      },
       %Ash.Resource.Interface{name: :remove, action: :destroy},
       %Ash.Resource.Interface{
         name: :auth_only,
@@ -567,9 +561,20 @@ defmodule Ash.Test.CodeInterfaceTest do
       assert Exception.message(error) =~ "Ash.Test.CodeInterfaceTest.HandBuilt.rename/3"
     end
 
-    test "authorization-only interfaces keep raw `exclude_inputs: nil`" do
-      assert_raise Protocol.UndefinedError, fn ->
-        HandBuilt.can_auth_only?(nil)
+    test "authorization helpers accept `exclude_inputs: nil`" do
+      assert HandBuilt.can_auth_only?(nil)
+    end
+
+    test "rejected inputs name the interface with its full arity" do
+      bob = User.create!("bob")
+      message = ~r/`first_name` not accepted by .*User\.rename_keeping_first_name\/3/
+
+      assert_raise ArgumentError, message, fn ->
+        HandBuilt.rename_keeping_first_name(bob, %{first_name: "robert"})
+      end
+
+      assert_raise ArgumentError, message, fn ->
+        HandBuilt.can_rename_keeping_first_name?(nil, bob, %{first_name: "robert"})
       end
     end
   end
@@ -1609,6 +1614,17 @@ defmodule Ash.Test.CodeInterfaceTest do
              event: "product enabled"
            } = log_event
   end
+end
+
+defmodule CodeInterfaceStacktraceTestInterface do
+  @moduledoc false
+  # Named outside `Ash.*` so Splode's `"Ash."` stacktrace filter treats it like a user module.
+  require Ash.CodeInterface
+
+  Ash.CodeInterface.define_interface(Ash.Test.Domain, Ash.Test.CodeInterfaceTest.User, [
+    %Ash.Resource.Interface{name: :read_users, action: :read},
+    %Ash.Resource.Interface{name: :get_by_id, action: :by_id, get?: true, args: [:id]}
+  ])
 end
 
 defmodule Ash.Test.CodeInterfaceStacktraceDepthTest do

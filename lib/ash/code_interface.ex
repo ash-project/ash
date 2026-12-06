@@ -746,8 +746,6 @@ defmodule Ash.CodeInterface do
 
       first_opts_location = Enum.count(subject_args) + Enum.count(arg_vars_function)
       action_arity = length(common_args) + 2
-      # The arity that `can_*` functions give for the interface when they reject inputs.
-      can_arity = Enum.count(interface.args || []) + 2
 
       predicate? = interface.name |> to_string() |> String.ends_with?("?")
 
@@ -783,10 +781,9 @@ defmodule Ash.CodeInterface do
           bang_fn: bang_fn,
           subject_fn: subject_fn,
           action_arity: action_arity,
-          can_arity: can_arity,
           interface_options: interface_options,
           default_options: interface.default_options,
-          exclude_inputs: interface.exclude_inputs,
+          exclude_inputs: interface.exclude_inputs || [],
           custom_inputs: interface.custom_inputs,
           require_reference?: interface.require_reference?,
           filter_keys?: filter_keys?,
