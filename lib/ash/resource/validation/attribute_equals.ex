@@ -36,21 +36,20 @@ defmodule Ash.Resource.Validation.AttributeEquals do
 
   @impl true
   def atomic(changeset, opts, context) do
+    attribute = atomic_ref(opts[:attribute])
+
     error_value =
       if Ash.Resource.Validation.should_redact?(changeset, opts[:attribute]) do
         Ash.Helpers.redact(nil)
       else
-        atomic_ref(opts[:attribute])
+        attribute
       end
 
     condition =
       if is_nil(opts[:value]) do
-        expr(not is_nil(^atomic_ref(opts[:attribute])))
+        expr(not is_nil(^attribute))
       else
-        expr(
-          is_nil(^atomic_ref(opts[:attribute])) or
-            ^atomic_ref(opts[:attribute]) != ^opts[:value]
-        )
+        expr(is_nil(^attribute) or ^attribute != ^opts[:value])
       end
 
     {:atomic, [opts[:attribute]], condition,
