@@ -42,24 +42,27 @@ defmodule Ash.Policy.Check.ChangingAttributes do
 
             {{:ok, from}, {:ok, to}} ->
               if expr == true do
-                {:cont, expr(^ref(attribute) == ^from and ^atomic_ref(attribute) == ^to)}
+                {:cont,
+                 expr(^ref_matches(attribute, from) and ^atomic_ref_matches(attribute, to))}
               else
                 {:cont,
-                 expr(^expr and ^ref(attribute) == ^from and ^atomic_ref(attribute) == ^to)}
+                 expr(
+                   ^expr and ^ref_matches(attribute, from) and ^atomic_ref_matches(attribute, to)
+                 )}
               end
 
             {{:ok, from}, :error} ->
               if expr == true do
-                {:cont, expr(^ref(attribute) == ^from)}
+                {:cont, expr(^ref_matches(attribute, from))}
               else
-                {:cont, expr(^expr and ^ref(attribute) == ^from)}
+                {:cont, expr(^expr and ^ref_matches(attribute, from))}
               end
 
             {:error, {:ok, to}} ->
               if expr == true do
-                {:cont, expr(^atomic_ref(attribute) == ^to)}
+                {:cont, expr(^atomic_ref_matches(attribute, to))}
               else
-                {:cont, expr(^expr and ^atomic_ref(attribute) == ^to)}
+                {:cont, expr(^expr and ^atomic_ref_matches(attribute, to))}
               end
           end
         else
@@ -70,4 +73,10 @@ defmodule Ash.Policy.Check.ChangingAttributes do
   end
 
   def filter(_, _, _), do: false
+
+  defp ref_matches(attribute, nil), do: expr(is_nil(^ref(attribute)))
+  defp ref_matches(attribute, value), do: expr(^ref(attribute) == ^value)
+
+  defp atomic_ref_matches(attribute, nil), do: expr(is_nil(^atomic_ref(attribute)))
+  defp atomic_ref_matches(attribute, value), do: expr(^atomic_ref(attribute) == ^value)
 end
