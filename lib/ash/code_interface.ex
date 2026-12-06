@@ -727,312 +727,16 @@ defmodule Ash.CodeInterface do
 
       interface_options = Ash.Resource.Interface.interface_options(action.type, interface)
 
-      custom_inputs = Macro.escape(interface.custom_inputs)
-
-      resolve_params_and_opts =
-        quote do
-          # Used in opts validation error hints so messages name the exact code interface function.
-          {function_name, function_arity} = __ENV__.function
-
-          {params, opts, arg_params, filter_params, custom_input_errors} =
-            Ash.CodeInterface.resolve_params_and_opts(
-              params_or_opts,
-              opts,
-              unquote(Macro.escape(interface.default_options)),
-              unquote(interface_options),
-              unquote(arg_params),
-              unquote(interface.exclude_inputs || []),
-              unquote(resource),
-              unquote(interface.name),
-              unquote(action.name),
-              unquote(action.type),
-              unquote(interface.require_reference?),
-              __MODULE__,
-              function_name,
-              function_arity,
-              unquote(custom_inputs),
-              unquote(filter_params)
-            )
-        end
-
-      {subject, subject_args, resolve_subject, act, act!} =
+      subject_name =
         case action.type do
-          :action ->
-            subject = quote do: input
-
-            resolve_subject =
-              quote do
-                {input, input_opts, opts} =
-                  Ash.CodeInterface.resolve_action_subject(
-                    opts,
-                    params,
-                    unquote(domain),
-                    unquote(resource),
-                    unquote(action.name),
-                    custom_input_errors
-                  )
-              end
-
-            act = quote do: Ash.run_action(input, opts)
-            act! = quote do: Ash.run_action!(input, opts)
-
-            {subject, [], resolve_subject, act, act!}
-
-          :read ->
-            subject = quote do: query
-
-            filter_subject =
-              if filter_keys && !Enum.empty?(filter_keys) do
-                quote do
-                  require Ash.Query
-
-                  query
-                  |> Ash.Query.for_read(unquote(action.name), params, query_opts)
-                  |> Ash.CodeInterface.apply_get_by_filter(
-                    unquote(resource),
-                    unquote(filter_params)
-                  )
-                  |> Ash.Query.add_error(custom_input_errors)
-                end
-              else
-                quote do
-                  query
-                  |> Ash.Query.for_read(unquote(action.name), params, query_opts)
-                  |> Ash.Query.add_error(custom_input_errors)
-                end
-              end
-
-            resolve_subject =
-              quote do
-                {query, query_opts, opts} =
-                  Ash.CodeInterface.resolve_read_subject(
-                    opts,
-                    unquote(domain),
-                    unquote(resource),
-                    custom_input_errors
-                  )
-
-                query =
-                  unquote(filter_subject)
-              end
-
-            act =
-              if interface.get? do
-                quote do
-                  Ash.CodeInterface.read_get_act(
-                    query,
-                    unquote(interface.not_found_error?),
-                    opts
-                  )
-                end
-              else
-                quote do
-                  Ash.CodeInterface.read_list_act(
-                    query,
-                    opts
-                  )
-                end
-              end
-
-            act! =
-              if interface.get? do
-                quote do
-                  Ash.CodeInterface.read_get_act!(
-                    query,
-                    unquote(interface.not_found_error?),
-                    opts
-                  )
-                end
-              else
-                quote do
-                  Ash.CodeInterface.read_list_act!(query, opts)
-                end
-              end
-
-            {subject, [], resolve_subject, act, act!}
-
-          :create ->
-            subject = quote do: changeset
-
-            resolve_subject =
-              quote do
-                {changeset, changeset_opts, opts} =
-                  Ash.CodeInterface.resolve_create_subject(
-                    opts,
-                    params,
-                    custom_input_errors,
-                    unquote(domain),
-                    unquote(resource),
-                    unquote(action.name)
-                  )
-              end
-
-            act =
-              quote do
-                Ash.CodeInterface.create_act(
-                  changeset,
-                  custom_input_errors,
-                  opts,
-                  changeset_opts,
-                  unquote(resource),
-                  unquote(action.name)
-                )
-              end
-
-            act! =
-              quote do
-                Ash.CodeInterface.create_act!(
-                  changeset,
-                  custom_input_errors,
-                  opts,
-                  changeset_opts,
-                  unquote(resource),
-                  unquote(action.name)
-                )
-              end
-
-            {subject, [], resolve_subject, act, act!}
-
-          :update ->
-            subject = quote do: changeset
-
-            subject_args =
-              if interface.require_reference? do
-                quote do: [record]
-              else
-                []
-              end
-
-            resolve_subject =
-              if Enum.empty?(filter_keys) and interface.require_reference? do
-                quote do
-                  {changeset, changeset_opts, opts} =
-                    Ash.CodeInterface.resolve_update_subject_with_record(
-                      opts,
-                      params,
-                      unquote(domain),
-                      unquote(resource),
-                      unquote(action.name),
-                      record,
-                      unquote(filter_params),
-                      custom_input_errors
-                    )
-                end
-              else
-                quote do
-                  {changeset, changeset_opts, opts} =
-                    Ash.CodeInterface.resolve_update_subject_without_record(
-                      opts,
-                      unquote(domain),
-                      unquote(resource),
-                      unquote(filter_params)
-                    )
-                end
-              end
-
-            act =
-              quote do
-                Ash.CodeInterface.update_act(
-                  changeset,
-                  custom_input_errors,
-                  params,
-                  opts,
-                  changeset_opts,
-                  unquote(filter_params),
-                  unquote(resource),
-                  unquote(action.name),
-                  unquote(interface.get?)
-                )
-              end
-
-            act! =
-              quote do
-                Ash.CodeInterface.update_act!(
-                  changeset,
-                  custom_input_errors,
-                  params,
-                  opts,
-                  changeset_opts,
-                  unquote(filter_params),
-                  unquote(resource),
-                  unquote(action.name),
-                  unquote(interface.get?)
-                )
-              end
-
-            {subject, subject_args, resolve_subject, act, act!}
-
-          :destroy ->
-            subject = quote do: changeset
-
-            subject_args =
-              if interface.require_reference? do
-                quote do: [record]
-              else
-                []
-              end
-
-            resolve_subject =
-              if interface.require_reference? do
-                quote do
-                  {changeset, changeset_opts, opts} =
-                    Ash.CodeInterface.resolve_destroy_subject_with_record(
-                      opts,
-                      params,
-                      unquote(domain),
-                      unquote(resource),
-                      unquote(action.name),
-                      record,
-                      unquote(filter_params),
-                      custom_input_errors
-                    )
-                end
-              else
-                quote do
-                  {changeset, changeset_opts, opts} =
-                    Ash.CodeInterface.resolve_destroy_subject_without_record(
-                      opts,
-                      unquote(domain),
-                      unquote(resource),
-                      unquote(filter_params)
-                    )
-                end
-              end
-
-            act =
-              quote do
-                Ash.CodeInterface.destroy_act(
-                  changeset,
-                  custom_input_errors,
-                  params,
-                  opts,
-                  changeset_opts,
-                  unquote(filter_params),
-                  unquote(resource),
-                  unquote(action.name),
-                  unquote(interface.get?)
-                )
-              end
-
-            act! =
-              quote do
-                Ash.CodeInterface.destroy_act!(
-                  changeset,
-                  custom_input_errors,
-                  params,
-                  opts,
-                  changeset_opts,
-                  unquote(filter_params),
-                  unquote(resource),
-                  unquote(action.name),
-                  unquote(interface.get?)
-                )
-              end
-
-            {subject, subject_args, resolve_subject, act, act!}
+          :action -> :input
+          :read -> :query
+          _ -> :changeset
         end
 
-      subject_name = elem(subject, 0)
+      has_record? = action.type in [:update, :destroy] and !!interface.require_reference?
+      subject_args = if has_record?, do: quote(do: [record]), else: []
+      record_arg = if has_record?, do: quote(do: record), else: nil
 
       common_args =
         quote do: [
@@ -1041,17 +745,9 @@ defmodule Ash.CodeInterface do
               ]
 
       first_opts_location = Enum.count(subject_args) + Enum.count(arg_vars_function)
-
-      params_handling_bulk_empty_params =
-        if action.type == :create do
-          quote do
-            Ash.CodeInterface.create_params_and_opts(params, opts, __MODULE__, __ENV__.function)
-          end
-        else
-          quote do
-            Ash.CodeInterface.normalize_params_and_opts(params, opts)
-          end
-        end
+      action_arity = length(common_args) + 2
+      # The arity that `can_*` functions give for the interface when they reject inputs.
+      can_arity = Enum.count(interface.args || []) + 2
 
       predicate? = interface.name |> to_string() |> String.ends_with?("?")
 
@@ -1070,10 +766,218 @@ defmodule Ash.CodeInterface do
           {:"can_#{interface.name}", :"can_#{interface.name}?"}
         end
 
+      subject_fn = :"#{subject_name}_to_#{interface.name}"
+      filter_keys? = not Enum.empty?(filter_keys)
+
+      # Everything `Ash.CodeInterface.Runtime` needs to know about this `define`.
+      # All of it is known here, so the map is a literal in the generated functions.
+      config =
+        Macro.escape(%{
+          module: interface_env.module,
+          domain: domain,
+          resource: resource,
+          action_name: action.name,
+          action_type: action.type,
+          interface_name: interface.name,
+          action_fn: action_fn,
+          bang_fn: bang_fn,
+          subject_fn: subject_fn,
+          action_arity: action_arity,
+          can_arity: can_arity,
+          interface_options: interface_options,
+          default_options: interface.default_options,
+          exclude_inputs: interface.exclude_inputs,
+          custom_inputs: interface.custom_inputs,
+          require_reference?: interface.require_reference?,
+          filter_keys?: filter_keys?,
+          get?: interface.get?,
+          not_found_error?: interface.not_found_error?
+        })
+
+      has_args? = not Enum.empty?(arg_names)
+
+      prepare_args =
+        if filter_keys? or has_args? do
+          [config, arg_params, filter_params]
+        else
+          [config]
+        end
+
+      can_prepare_args =
+        if has_args? do
+          [config, arg_params]
+        else
+          [config]
+        end
+
+      subject_call_args =
+        if has_record? do
+          [config, record_arg]
+        else
+          [config]
+        end
+
+      can_subject_call_args =
+        if has_record? or filter_keys? do
+          [config, record_arg, filter_params]
+        else
+          [config]
+        end
+
+      read_query_steps = fn input_var, filter_arg ->
+        filter_step =
+          if filter_keys? do
+            quote location: :keep, generated: true do
+              query =
+                Ash.CodeInterface.Runtime.apply_get_by_filter(
+                  unquote(config),
+                  query,
+                  unquote(filter_arg)
+                )
+            end
+          end
+
+        quote location: :keep, generated: true do
+          subject =
+            Ash.CodeInterface.Runtime.resolve_read_subject(unquote(config), unquote(input_var))
+
+          query = Ash.CodeInterface.Runtime.for_read(unquote(config), subject, unquote(input_var))
+          unquote(filter_step)
+        end
+      end
+
+      action_body = fn bang? ->
+        if action.type == :read do
+          quote location: :keep, generated: true do
+            resolved =
+              Ash.CodeInterface.Runtime.prepare_action(
+                unquote_splicing(prepare_args),
+                params,
+                opts,
+                unquote(bang?)
+              )
+
+            unquote(read_query_steps.(quote(do: resolved), quote(do: resolved)))
+            query = Ash.CodeInterface.Runtime.add_query_errors(query, resolved)
+
+            Ash.CodeInterface.Runtime.return(
+              Ash.CodeInterface.Runtime.act_read(unquote(config), query, subject, unquote(bang?))
+            )
+          end
+        else
+          quote location: :keep, generated: true do
+            resolved =
+              Ash.CodeInterface.Runtime.prepare_action(
+                unquote_splicing(prepare_args),
+                params,
+                opts,
+                unquote(bang?)
+              )
+
+            subject =
+              Ash.CodeInterface.Runtime.resolve_subject(
+                unquote_splicing(subject_call_args),
+                resolved
+              )
+
+            Ash.CodeInterface.Runtime.return(
+              Ash.CodeInterface.Runtime.act(unquote(config), subject, resolved, unquote(bang?))
+            )
+          end
+        end
+      end
+
+      subject_body =
+        if action.type == :read do
+          quote location: :keep, generated: true do
+            resolved =
+              Ash.CodeInterface.Runtime.prepare_subject(
+                unquote_splicing(prepare_args),
+                params_or_opts,
+                opts
+              )
+
+            unquote(read_query_steps.(quote(do: resolved), quote(do: resolved)))
+
+            Ash.CodeInterface.Runtime.return(
+              Ash.CodeInterface.Runtime.add_query_errors(query, resolved)
+            )
+          end
+        else
+          quote location: :keep, generated: true do
+            resolved =
+              Ash.CodeInterface.Runtime.prepare_subject(
+                unquote_splicing(prepare_args),
+                params_or_opts,
+                opts
+              )
+
+            elem(
+              Ash.CodeInterface.Runtime.resolve_subject(
+                unquote_splicing(subject_call_args),
+                resolved
+              ),
+              0
+            )
+          end
+        end
+
+      can_body = fn question_mark? ->
+        if action.type == :read do
+          quote location: :keep, generated: true do
+            prepared =
+              Ash.CodeInterface.Runtime.prepare_can(
+                unquote_splicing(can_prepare_args),
+                actor_or_scope,
+                params_or_opts,
+                opts
+              )
+
+            unquote(read_query_steps.(quote(do: prepared), filter_params))
+            query = Ash.CodeInterface.Runtime.add_query_errors(query, prepared)
+
+            Ash.CodeInterface.Runtime.return(
+              Ash.CodeInterface.Runtime.finish_can_read(
+                unquote(config),
+                prepared,
+                query,
+                subject,
+                unquote(question_mark?)
+              )
+            )
+          end
+        else
+          quote location: :keep, generated: true do
+            prepared =
+              Ash.CodeInterface.Runtime.prepare_can(
+                unquote_splicing(can_prepare_args),
+                actor_or_scope,
+                params_or_opts,
+                opts
+              )
+
+            subject =
+              Ash.CodeInterface.Runtime.resolve_can_subject(
+                unquote_splicing(can_subject_call_args),
+                prepared
+              )
+
+            Ash.CodeInterface.Runtime.return(
+              Ash.CodeInterface.Runtime.finish_can(
+                unquote(config),
+                prepared,
+                subject,
+                unquote(question_mark?)
+              )
+            )
+          end
+        end
+      end
+
       if :action in interface.functions do
         Ash.CodeInterface.Define.put_dialyzer(
           interface_env,
-          {:nowarn_function, {action_fn, length(common_args) + 2}}
+          {:nowarn_function, {action_fn, action_arity}}
         )
 
         Ash.CodeInterface.Define.put_doc(
@@ -1104,11 +1008,7 @@ defmodule Ash.CodeInterface do
                   params \\ nil,
                   opts \\ nil
                 ) do
-              {params_or_opts, opts} = unquote(params_handling_bulk_empty_params)
-
-              unquote(resolve_params_and_opts)
-              unquote(resolve_subject)
-              unquote(act)
+              unquote(action_body.(false))
             end
           end
         )
@@ -1118,7 +1018,7 @@ defmodule Ash.CodeInterface do
       if :action! in interface.functions do
         Ash.CodeInterface.Define.put_dialyzer(
           interface_env,
-          {:nowarn_function, {bang_fn, length(common_args) + 2}}
+          {:nowarn_function, {bang_fn, action_arity}}
         )
 
         Ash.CodeInterface.Define.put_doc(
@@ -1150,10 +1050,7 @@ defmodule Ash.CodeInterface do
                   params \\ nil,
                   opts \\ nil
                 ) do
-              {params_or_opts, opts} = unquote(params_handling_bulk_empty_params)
-              unquote(resolve_params_and_opts)
-              unquote(resolve_subject)
-              unquote(act!)
+              unquote(action_body.(true))
             end
           end
         )
@@ -1176,14 +1073,7 @@ defmodule Ash.CodeInterface do
 
         Ash.CodeInterface.Define.put_dialyzer(
           interface_env,
-          {:nowarn_function, {:"#{subject_name}_to_#{interface.name}", length(common_args) + 2}}
-        )
-
-        Ash.CodeInterface.Define.put_doc(interface_env,
-          spark_opts: [
-            {first_opts_location, interface_options.schema()},
-            {first_opts_location + 1, interface_options.schema()}
-          ]
+          {:nowarn_function, {subject_fn, action_arity}}
         )
 
         Ash.CodeInterface.Define.put_doc(
@@ -1202,14 +1092,12 @@ defmodule Ash.CodeInterface do
           interface,
           interface_env,
           quote location: :keep, generated: true do
-            def unquote(:"#{subject_name}_to_#{interface.name}")(
+            def unquote(subject_fn)(
                   unquote_splicing(common_args),
                   params_or_opts \\ %{},
                   opts \\ []
                 ) do
-              unquote(resolve_params_and_opts)
-              unquote(resolve_subject)
-              unquote(subject)
+              unquote(subject_body)
             end
           end
         )
@@ -1244,35 +1132,7 @@ defmodule Ash.CodeInterface do
                   params_or_opts \\ %{},
                   opts \\ []
                 ) do
-              {params, opts, custom_input_errors} =
-                Ash.CodeInterface.can_opts(
-                  params_or_opts,
-                  opts,
-                  unquote(arg_params),
-                  unquote(resource),
-                  unquote(interface.name),
-                  unquote(interface.exclude_inputs),
-                  unquote(Enum.count(interface.args || []) + 2),
-                  unquote(custom_inputs),
-                  unquote(interface_options),
-                  actor_or_scope
-                )
-
-              actor = opts[:actor]
-              shared_opts = Keyword.take(opts, [:tenant, :as_of, :context])
-
-              # Subject resolution removes these shared options from `opts`. Atomic
-              # authorization still needs them to build its query and changeset.
-              unquote(resolve_subject)
-
-              Ash.CodeInterface.can(
-                params,
-                Keyword.merge(shared_opts, opts),
-                actor,
-                unquote(subject),
-                unquote(action.name),
-                unquote(interface.name)
-              )
+              unquote(can_body.(false))
             end
           end
         )
@@ -1307,35 +1167,7 @@ defmodule Ash.CodeInterface do
                   params_or_opts \\ %{},
                   opts \\ []
                 ) do
-              {params, opts, custom_input_errors} =
-                Ash.CodeInterface.can_opts(
-                  params_or_opts,
-                  opts,
-                  unquote(arg_params),
-                  unquote(resource),
-                  unquote(interface.name),
-                  unquote(interface.exclude_inputs),
-                  unquote(Enum.count(interface.args || []) + 2),
-                  unquote(custom_inputs),
-                  unquote(interface_options),
-                  actor_or_scope
-                )
-
-              actor = opts[:actor]
-              shared_opts = Keyword.take(opts, [:tenant, :as_of, :context])
-
-              # Subject resolution removes these shared options from `opts`. Atomic
-              # authorization still needs them to build its query and changeset.
-              unquote(resolve_subject)
-
-              Ash.CodeInterface.can?(
-                params,
-                Keyword.merge(shared_opts, opts),
-                actor,
-                unquote(subject),
-                unquote(action.name),
-                unquote(interface.name)
-              )
+              unquote(can_body.(true))
             end
           end
         )
