@@ -1321,6 +1321,7 @@ defmodule Ash.Actions.Update.Bulk do
 
   # Enforce the action's minimum bulk strategy.
   # Atomic operations must fail instead of falling back.
+  # Shared by bulk destroy.
   @doc false
   def enforce_min_bulk_strategy(opts, resource, action) do
     action =
