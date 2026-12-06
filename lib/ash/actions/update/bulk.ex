@@ -1321,7 +1321,8 @@ defmodule Ash.Actions.Update.Bulk do
 
   # Enforce the action's minimum bulk strategy.
   # Atomic operations must fail instead of falling back.
-  defp enforce_min_bulk_strategy(opts, resource, action) do
+  @doc false
+  def enforce_min_bulk_strategy(opts, resource, action) do
     action =
       if is_atom(action) do
         Ash.Resource.Info.action(resource, action)

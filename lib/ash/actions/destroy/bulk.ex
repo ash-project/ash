@@ -98,7 +98,7 @@ defmodule Ash.Actions.Destroy.Bulk do
           opts
           |> set_strategy(query.resource)
           |> select(query.resource)
-          |> enforce_min_bulk_strategy(query.resource, action)
+          |> Ash.Actions.Update.Bulk.enforce_min_bulk_strategy(query.resource, action)
 
         opts =
           if opts[:return_notifications?] do
@@ -490,7 +490,7 @@ defmodule Ash.Actions.Destroy.Bulk do
     opts =
       opts
       |> set_strategy(resource, Keyword.get(opts, :input_was_stream?, true))
-      |> enforce_min_bulk_strategy(resource, action)
+      |> Ash.Actions.Update.Bulk.enforce_min_bulk_strategy(resource, action)
 
     not_atomic_reason =
       not_atomic_reason ||
@@ -933,35 +933,6 @@ defmodule Ash.Actions.Destroy.Bulk do
 
     if inputs_is_enumerable? && :atomic in List.wrap(opts[:strategy]) do
       Keyword.put(opts, :strategy, Enum.uniq([:atomic_batches | List.wrap(opts[:strategy])]))
-    else
-      opts
-    end
-  end
-
-  # Enforce the action's minimum bulk strategy.
-  # Atomic operations must fail instead of falling back.
-  defp enforce_min_bulk_strategy(opts, resource, action) do
-    action =
-      if is_atom(action) do
-        Ash.Resource.Info.action(resource, action, :destroy)
-      else
-        action
-      end
-
-    allowed =
-      case action.minimum_bulk_strategy do
-        nil -> nil
-        :atomic -> [:atomic]
-        :atomic_batches -> [:atomic, :atomic_batches]
-        :stream -> [:atomic, :atomic_batches, :stream]
-      end
-
-    if allowed do
-      Keyword.update(opts, :strategy, allowed, fn existing ->
-        existing
-        |> List.wrap()
-        |> Enum.filter(&(&1 in allowed))
-      end)
     else
       opts
     end
