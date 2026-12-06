@@ -351,6 +351,33 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
       default_accept :*
       defaults [:read, :destroy, create: :*, update: :*]
 
+      update :update_requiring_atomic do
+        require_atomic? false
+        minimum_bulk_strategy(:atomic)
+
+        change after_action(fn _changeset, result, _context ->
+                 {:ok, result}
+               end)
+      end
+
+      update :update_requiring_atomic_batches do
+        require_atomic? false
+        minimum_bulk_strategy(:atomic_batches)
+
+        change after_action(fn _changeset, result, _context ->
+                 {:ok, result}
+               end)
+      end
+
+      update :update_requiring_stream do
+        require_atomic? false
+        minimum_bulk_strategy(:stream)
+
+        change after_action(fn _changeset, result, _context ->
+                 {:ok, result}
+               end)
+      end
+
       read :query_with_after_action do
         pagination keyset?: true
 
@@ -617,6 +644,64 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
 
     actions do
       defaults [:read, create: [:body, :post_id]]
+    end
+  end
+
+  # Atomic
+  test "does not fall back when the action requires atomic bulk updates" do
+    post = Ash.create!(Post, %{title: "title1"}, authorize?: false)
+
+    assert_raise Ash.Error.Invalid, fn ->
+      Ash.bulk_update!(
+        [post],
+        :update_requiring_atomic,
+        %{title2: "updated"},
+        strategy: [:atomic, :atomic_batches, :stream]
+      )
+    end
+  end
+
+  # Atomic Batches
+  test "does not fall back when the action requires atomic batches" do
+    post = Ash.create!(Post, %{title: "title1"}, authorize?: false)
+
+    assert_raise Ash.Error.Invalid, fn ->
+      Ash.bulk_update!(
+        [post],
+        :update_requiring_atomic_batches,
+        %{title2: "updated"},
+        strategy: [:atomic, :atomic_batches, :stream]
+      )
+    end
+  end
+
+  # Stream
+  test "allows falling back to stream when minimum_bulk_strategy is :stream" do
+    post = Ash.create!(Post, %{title: "title1"}, authorize?: false)
+
+    assert %Ash.BulkResult{status: :success, records: [updated]} =
+             Ash.bulk_update!(
+               [post],
+               :update_requiring_stream,
+               %{title2: "updated"},
+               strategy: [:atomic, :atomic_batches, :stream],
+               return_records?: true
+             )
+
+    assert updated.title2 == "updated"
+  end
+
+  # Blocks caller from passing a weaker strategy
+  test "raises when caller requests :stream on an action requiring :atomic" do
+    Ash.create!(Post, %{title: "title1"}, authorize?: false)
+
+    assert_raise Ash.Error.Invalid, fn ->
+      Ash.bulk_update!(
+        Post,
+        :update_requiring_atomic,
+        %{title2: "updated"},
+        strategy: [:stream]
+      )
     end
   end
 

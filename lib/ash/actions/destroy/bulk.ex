@@ -98,6 +98,7 @@ defmodule Ash.Actions.Destroy.Bulk do
           opts
           |> set_strategy(query.resource)
           |> select(query.resource)
+          |> Ash.Actions.Update.Bulk.enforce_min_bulk_strategy(query.resource, action)
 
         opts =
           if opts[:return_notifications?] do
@@ -486,7 +487,10 @@ defmodule Ash.Actions.Destroy.Bulk do
         opts
       end
 
-    opts = set_strategy(opts, resource, Keyword.get(opts, :input_was_stream?, true))
+    opts =
+      opts
+      |> set_strategy(resource, Keyword.get(opts, :input_was_stream?, true))
+      |> Ash.Actions.Update.Bulk.enforce_min_bulk_strategy(resource, action)
 
     not_atomic_reason =
       not_atomic_reason ||
