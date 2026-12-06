@@ -323,6 +323,21 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
     end
   end
 
+  defmodule Address do
+    @moduledoc false
+    use Ash.Resource, data_layer: :embedded
+
+    attributes do
+      attribute :street, :string, public?: true
+    end
+
+    calculations do
+      calculate :formatted, :string, expr(street <> "!") do
+        public? true
+      end
+    end
+  end
+
   defmodule Author do
     @moduledoc false
     use Ash.Resource,
@@ -338,6 +353,7 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
       uuid_primary_key :id
       attribute :name, :string, public?: true
       attribute :visible, :boolean, public?: true, default: true
+      attribute :address, Address, public?: true
     end
 
     relationships do
@@ -395,6 +411,11 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
                 :boolean,
                 expr(exists(edited_posts, gated_author_name == "g2")) do
         public? true
+      end
+
+      calculate :home, Address, fn authors, _ -> Enum.map(authors, & &1.address) end do
+        public? true
+        load [:address]
       end
     end
 
@@ -503,6 +524,19 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
     end
   end
 
+  defmodule CommentBodies do
+    @moduledoc false
+    use Ash.Resource.Calculation
+
+    @impl true
+    def load(_query, _opts, _context), do: [comments: [:body]]
+
+    @impl true
+    def calculate(records, _opts, _context) do
+      {:ok, Enum.map(records, &(&1.comments |> Enum.map(fn c -> c.body end) |> Enum.sort()))}
+    end
+  end
+
   defmodule Post do
     @moduledoc false
     use Ash.Resource,
@@ -593,6 +627,53 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
       calculate :trusted_loaded_author_name, :string, AuthorName do
         public? true
       end
+
+      calculate :loaded_comment_bodies, {:array, :string}, CommentBodies do
+        public? true
+        authorize? true
+      end
+
+      calculate :loaded_author_byline,
+                :string,
+                fn posts, _ ->
+                  Enum.map(posts, &(&1.loaded_author_name && "by #{&1.loaded_author_name}"))
+                end do
+        public? true
+        load [:loaded_author_name]
+      end
+
+      calculate :loaded_author_street,
+                :string,
+                fn posts, _ ->
+                  Enum.map(posts, &(&1.author && &1.author.address.formatted))
+                end do
+        public? true
+        authorize? true
+        load author: [address: [:formatted]]
+      end
+
+      calculate :loaded_author_home_street,
+                :string,
+                fn posts, _ ->
+                  Enum.map(posts, &(&1.author && &1.author.home.formatted))
+                end do
+        public? true
+        authorize? true
+        load author: [home: {%{}, [:formatted]}]
+      end
+
+      calculate :loaded_author_edited_post_count,
+                :integer,
+                fn posts, _ ->
+                  Enum.map(
+                    posts,
+                    &(&1.author && &1.author.count_of_edited_posts_with_named_author)
+                  )
+                end do
+        public? true
+        authorize? true
+        load author: [:count_of_edited_posts_with_named_author]
+      end
     end
 
     policies do
@@ -673,6 +754,24 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
   end
 
   defp titles(posts), do: Enum.map(posts, & &1.title)
+
+  defp post_with_addressed_author do
+    author =
+      Ash.create!(Author, %{name: "d", address: %{street: "x"}}, authorize?: false)
+
+    Ash.create!(Post, %{title: "4", author_id: author.id}, authorize?: false)
+  end
+
+  # How many reads of `resource` the traced action ran, its loads included.
+  defp reads_of(resource) do
+    name = "domain:#{Ash.Resource.Info.short_name(resource)}.read"
+
+    Ash.Tracer.Simple.gather_spans()
+    |> spans()
+    |> Enum.count(&(&1.type == :action and &1.name == name))
+  end
+
+  defp spans(spans), do: Enum.flat_map(spans, &[&1 | spans(&1.spans)])
 
   describe "sort_input on a related field" do
     setup :create_posts
@@ -910,15 +1009,122 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
       assert ["c", "b", "a"] = Enum.map(posts, & &1.trusted_loaded_author_name)
     end
 
-    test "authorized loads are kept apart from the query's own loads" do
+    test "authorized loads share the query's own load of the relationship" do
       posts =
         Post
         |> Ash.Query.sort(:title)
         |> Ash.Query.load([:loaded_author_name, :author])
-        |> Ash.read!(authorize?: true)
+        |> Ash.read!(authorize?: true, tracer: Ash.Tracer.Simple)
 
       assert [nil, "b", nil] = Enum.map(posts, & &1.loaded_author_name)
       assert [nil, "b", nil] = Enum.map(posts, &(&1.author && &1.author.name))
+      assert reads_of(Author) == 1
+    end
+
+    test "authorized loads share the query's own load when loaded through another calculation" do
+      posts =
+        Post
+        |> Ash.Query.sort(:title)
+        |> Ash.Query.load([:loaded_author_byline, :author])
+        |> Ash.read!(authorize?: true, tracer: Ash.Tracer.Simple)
+
+      assert [nil, "by b", nil] = Enum.map(posts, & &1.loaded_author_byline)
+      assert [nil, "b", nil] = Enum.map(posts, &(&1.author && &1.author.name))
+      assert reads_of(Author) == 1
+    end
+
+    test "unauthorized loads keep their own read beside the query's own load" do
+      posts =
+        Post
+        |> Ash.Query.sort(:title)
+        |> Ash.Query.load([:trusted_loaded_author_name, :author])
+        |> Ash.read!(authorize?: true, tracer: Ash.Tracer.Simple)
+
+      assert ["c", "b", "a"] = Enum.map(posts, & &1.trusted_loaded_author_name)
+      assert [nil, "b", nil] = Enum.map(posts, &(&1.author && &1.author.name))
+      assert reads_of(Author) == 2
+    end
+
+    test "authorized loads do not share a limited load of the relationship", %{post_2: post_2} do
+      Ash.create!(Comment, %{body: "also shown", visible: true, post_id: post_2.id},
+        authorize?: false
+      )
+
+      posts =
+        Post
+        |> Ash.Query.sort(:title)
+        |> Ash.Query.load([:loaded_comment_bodies, comments: Ash.Query.limit(Comment, 1)])
+        |> Ash.read!(authorize?: true)
+
+      assert [[], ["also shown", "shown"], []] = Enum.map(posts, & &1.loaded_comment_bodies)
+      assert [0, 1, 0] = Enum.map(posts, &length(&1.comments))
+    end
+
+    test "authorized loads do not share a load whose hooks change its records", %{
+      post_2: post_2
+    } do
+      Ash.create!(Comment, %{body: "also shown", visible: true, post_id: post_2.id},
+        authorize?: false
+      )
+
+      first_only =
+        Ash.Query.after_action(Comment, fn _query, comments -> {:ok, Enum.take(comments, 1)} end)
+
+      posts =
+        Post
+        |> Ash.Query.sort(:title)
+        |> Ash.Query.load([:loaded_comment_bodies, comments: first_only])
+        |> Ash.read!(authorize?: true)
+
+      assert [[], ["also shown", "shown"], []] = Enum.map(posts, & &1.loaded_comment_bodies)
+      assert [0, 1, 0] = Enum.map(posts, &length(&1.comments))
+    end
+
+    test "authorized loads do not share a relationship the records already have, loaded lazily" do
+      posts =
+        Post
+        |> Ash.Query.sort(:title)
+        |> Ash.Query.load(:author)
+        |> Ash.read!(authorize?: false)
+        |> Ash.load!([:loaded_author_name, :author], lazy?: true, authorize?: true)
+
+      assert [nil, "b", nil] = Enum.map(posts, & &1.loaded_author_name)
+    end
+
+    test "authorized loads do not share a relationship the records already have, reusing values" do
+      posts =
+        Post
+        |> Ash.Query.sort(:title)
+        |> Ash.Query.load(author: [:count_of_edited_posts_with_named_author])
+        |> Ash.read!(authorize?: false)
+        |> Ash.load!([:loaded_author_edited_post_count, :author],
+          reuse_values?: true,
+          authorize?: true
+        )
+
+      assert [nil, 3, nil] = Enum.map(posts, & &1.loaded_author_edited_post_count)
+    end
+
+    for authorize? <- [true, false] do
+      test "a shared load keeps what is loaded through an attribute (authorize?: #{authorize?})" do
+        post = post_with_addressed_author()
+
+        assert [%{loaded_author_street: "x!"}] =
+                 Post
+                 |> Ash.Query.filter(id == ^post.id)
+                 |> Ash.Query.load([:loaded_author_street, :author])
+                 |> Ash.read!(authorize?: unquote(authorize?))
+      end
+
+      test "a shared load keeps what is loaded through a calculation (authorize?: #{authorize?})" do
+        post = post_with_addressed_author()
+
+        assert [%{loaded_author_home_street: "x!"}] =
+                 Post
+                 |> Ash.Query.filter(id == ^post.id)
+                 |> Ash.Query.load([:loaded_author_home_street, :author])
+                 |> Ash.read!(authorize?: unquote(authorize?))
+      end
     end
 
     test "relationships they load are not authorized when the query is not authorized" do
