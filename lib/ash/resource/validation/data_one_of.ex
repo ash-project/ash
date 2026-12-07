@@ -79,7 +79,16 @@ defmodule Ash.Resource.Validation.DataOneOf do
         value
       end
 
-    {:atomic, [opts[:attribute]], expr(^value not in ^opts[:values]),
+    {nils, values} = Enum.split_with(opts[:values], &is_nil/1)
+
+    condition =
+      cond do
+        nils == [] -> expr(is_nil(^value) or ^value not in ^values)
+        values == [] -> expr(not is_nil(^value))
+        true -> expr(not is_nil(^value) and ^value not in ^values)
+      end
+
+    {:atomic, [opts[:attribute]], condition,
      expr(
        error(
          Ash.Error.Changes.InvalidAttribute,
