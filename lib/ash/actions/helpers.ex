@@ -521,6 +521,9 @@ defmodule Ash.Actions.Helpers do
   defp internal?(%{context: %{private: %{internal?: true}}}), do: true
   defp internal?(_), do: false
 
+  defp internal_scope?(%{context: %{private: %{internal_scope?: true}}}), do: true
+  defp internal_scope?(_), do: false
+
   defp skip_requiring_actor?(%{context: %{private: %{require_actor?: false}}}), do: true
   defp skip_requiring_actor?(_), do: false
 
@@ -532,7 +535,8 @@ defmodule Ash.Actions.Helpers do
 
     case Ash.Domain.Info.authorize(domain) do
       :always ->
-        if opts[:authorize?] == false && internal?(query_or_changeset) do
+        if opts[:authorize?] == false &&
+             (internal?(query_or_changeset) || internal_scope?(query_or_changeset)) do
           opts
         else
           if opts[:authorize?] == false do

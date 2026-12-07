@@ -185,8 +185,22 @@ defmodule Ash.Scope do
     def get_actor(%{actor: actor}), do: {:ok, actor}
     def get_tenant(%{tenant: tenant}), do: {:ok, tenant}
 
-    def get_context(%{source_context: source_context}),
-      do: {:ok, Map.take(source_context, [:shared])}
+    # A call made with the scope of an internal call that skips authorization may skip it
+    # too, even on a domain that always authorizes. `internal_scope?` only lifts that
+    # refusal: the call is not internal, so one that authorizes keeps its field policies.
+    def get_context(%{source_context: source_context} = context) do
+      shared = Map.take(source_context, [:shared])
+
+      if Map.get(context, :authorize?) == false and internal_or_internal_scope?(source_context) do
+        {:ok, Map.put(shared, :private, %{internal_scope?: true})}
+      else
+        {:ok, shared}
+      end
+    end
+
+    defp internal_or_internal_scope?(%{private: %{internal?: true}}), do: true
+    defp internal_or_internal_scope?(%{private: %{internal_scope?: true}}), do: true
+    defp internal_or_internal_scope?(_), do: false
 
     def get_tracer(%{tracer: tracer}), do: {:ok, tracer}
     def get_authorize?(%{authorize?: authorize?}), do: {:ok, authorize?}

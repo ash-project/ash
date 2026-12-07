@@ -92,6 +92,84 @@ defmodule Ash.ScopeTest do
     end
   end
 
+  defmodule AlwaysAuthorizeDomain do
+    use Ash.Domain, validate_config_inclusion?: false
+
+    authorization do
+      authorize :always
+    end
+
+    resources do
+      allow_unregistered? true
+    end
+  end
+
+  defmodule Note do
+    use Ash.Resource,
+      domain: AlwaysAuthorizeDomain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, create: :*]
+
+      action :count_notes, :integer do
+        run fn _input, context ->
+          {:ok, __MODULE__ |> Ash.read!(scope: context) |> length()}
+        end
+      end
+
+      action :count_notes_twice_removed, :integer do
+        run fn _input, context ->
+          __MODULE__
+          |> Ash.ActionInput.for_action(:count_notes, %{}, scope: context)
+          |> Ash.run_action()
+        end
+      end
+
+      action :secret_read_with_authorization, :term do
+        run fn _input, context ->
+          [note] = Ash.read!(__MODULE__, scope: context, actor: :someone, authorize?: true)
+          {:ok, note.secret}
+        end
+      end
+
+      create :create_with_copy do
+        change after_action(fn _changeset, note, context ->
+                 Ash.create!(__MODULE__, %{body: "copy"}, scope: context)
+                 {:ok, note}
+               end)
+      end
+    end
+
+    policies do
+      policy always() do
+        authorize_if actor_present()
+      end
+    end
+
+    field_policies do
+      field_policy :secret do
+        forbid_if always()
+      end
+
+      field_policy :* do
+        authorize_if always()
+      end
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :body, :string, public?: true
+      attribute :secret, :string, public?: true
+    end
+  end
+
   describe "Ash.Scope.to_opts/1 with Map" do
     test "handles nested shared context pattern" do
       context = %{
@@ -412,6 +490,64 @@ defmodule Ash.ScopeTest do
       span = Enum.find(Ash.Tracer.Simple.gather_spans(), &(&1.type == :bulk_destroy))
       assert span, "expected a :bulk_destroy span"
       assert span.metadata.actor == actor
+    end
+  end
+
+  describe "the scope of an internal call in a domain that always authorizes" do
+    @internal [authorize?: false, context: %{private: %{internal?: true}}]
+
+    test "a generic action's call with its scope skips authorization too" do
+      Ash.create!(Note, %{body: "note"}, @internal)
+
+      assert 1 ==
+               Note
+               |> Ash.ActionInput.for_action(:count_notes, %{}, @internal)
+               |> Ash.run_action!()
+    end
+
+    test "a change's call with its scope skips authorization too" do
+      Note
+      |> Ash.Changeset.for_create(:create_with_copy, %{body: "note"}, @internal)
+      |> Ash.create!()
+
+      assert ["copy", "note"] ==
+               Note |> Ash.read!(@internal) |> Enum.map(& &1.body) |> Enum.sort()
+    end
+
+    test "so does a call made with the scope of such a call" do
+      Ash.create!(Note, %{body: "note"}, @internal)
+
+      assert 1 ==
+               Note
+               |> Ash.ActionInput.for_action(:count_notes_twice_removed, %{}, @internal)
+               |> Ash.run_action!()
+    end
+
+    test "a call with its scope that authorizes keeps its field policies" do
+      Ash.create!(Note, %{body: "note", secret: "secret"}, @internal)
+
+      assert %Ash.ForbiddenField{} =
+               Note
+               |> Ash.ActionInput.for_action(:secret_read_with_authorization, %{}, @internal)
+               |> Ash.run_action!()
+    end
+
+    test "the scope of an authorized call does not skip authorization" do
+      context = %Ash.Resource.Change.Context{
+        authorize?: true,
+        source_context: %{shared: %{a: 1}, private: %{internal?: true}}
+      }
+
+      assert {:ok, %{shared: %{a: 1}}} == Ash.Scope.ToOpts.get_context(context)
+    end
+
+    test "the scope of an unauthorized call that is not internal does not skip it" do
+      context = %Ash.Resource.Change.Context{
+        authorize?: false,
+        source_context: %{shared: %{a: 1}, private: %{internal?: false}}
+      }
+
+      assert {:ok, %{shared: %{a: 1}}} == Ash.Scope.ToOpts.get_context(context)
     end
   end
 end
