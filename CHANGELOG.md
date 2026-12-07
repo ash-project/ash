@@ -8,6 +8,29 @@ SPDX-License-Identifier: MIT
 
 <!-- changelog -->
 
+## [v3.40.0](https://github.com/ash-project/ash/compare/v3.39.2...v3.40.0) (2026-12-07)
+
+
+
+
+### Features:
+
+* add `minimum_bulk_strategy` DSL (#3173) by Andrew McKenzie [(#3173)](https://github.com/ash-project/ash/pull/3173)
+
+### Improvements:
+
+* cut Ash domain compile time by delegating code interface bodies to Ash.CodeInterface.Runtime (#3178) by [@ricotrevisan](https://github.com/ricotrevisan) [(#3178)](https://github.com/ash-project/ash/pull/3178)
+
+### Bug Fixes:
+
+* [security] apply the read policies when an atomic bulk update falls back to stream ([CVE-2026-141127](https://cna.erlef.org/cves/CVE-2026-141127.html), [GHSA-c5mm-c94g-vcg5](https://github.com/ash-project/ash/security/advisories/GHSA-c5mm-c94g-vcg5)) by Paul Schoenfelder
+
+* handle nil in atomic confirm, data_one_of and changing_attributes (#3180) by [@ariesclark](https://github.com/ariesclark) [(#3180)](https://github.com/ash-project/ash/pull/3180)
+
+* handle nil in atomic attribute_equals/does_not_equal (#3179) by [@ariesclark](https://github.com/ariesclark) [(#3179)](https://github.com/ash-project/ash/pull/3179)
+
+* a temporal bulk write of a query reads as of the instant it writes at (#3177) by Zachary Hanham [(#3177)](https://github.com/ash-project/ash/pull/3177)
+
 ## [v3.39.2](https://github.com/ash-project/ash/compare/v3.39.1...v3.39.2) (2026-12-05)
 
 
