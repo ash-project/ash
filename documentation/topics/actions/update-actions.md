@@ -164,11 +164,20 @@ Validations can be enhanced to support atomics by defining `c:Ash.Resource.Valid
 ```elixir
 @impl true
 def atomic(_changeset, opts, context) do
-  {:atomic, [opts[:attribute]], expr(^atomic_ref(opts[:attribute]) != ^opts[:value]),
+  attribute = atomic_ref(opts[:attribute])
+
+  condition =
+    if is_nil(opts[:value]) do
+      expr(not is_nil(^attribute))
+    else
+      expr(is_nil(^attribute) or ^attribute != ^opts[:value])
+    end
+
+  {:atomic, [opts[:attribute]], condition,
    expr(
      error(^InvalidAttribute, %{
        field: ^opts[:attribute],
-       value: ^atomic_ref(opts[:attribute]),
+       value: ^attribute,
        message: ^(context.message || "must equal %{value}"),
        vars: %{field: ^opts[:attribute], value: ^opts[:value]}
      })
