@@ -609,10 +609,20 @@ defmodule Ash.Filter do
   defp resource_calculation?(_calculation, _resource), do: false
 
   defp resource_calculation_unstable_storage_refs(calculation, resource, cache) do
-    if CacheStableStorageFields.stable_storage_field?(resource, calculation_name(calculation)) do
+    name = calculation_name(calculation)
+
+    if CacheStableStorageFields.stable_storage_field?(resource, name) do
       {[], cache}
     else
-      expand_calculation_unstable_storage_refs(calculation, resource, cache)
+      case CacheStableStorageFields.cached_unstable_storage_refs(resource, name) do
+        {:ok, refs} ->
+          {refs, cache}
+
+        :error ->
+          {refs, cache} = expand_calculation_unstable_storage_refs(calculation, resource, cache)
+          CacheStableStorageFields.cache_unstable_storage_refs(resource, name, refs)
+          {refs, cache}
+      end
     end
   end
 
