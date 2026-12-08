@@ -98,4 +98,40 @@ defmodule Ash.Resource.Transformers.CacheStableStorageFields do
         {:cont, acc}
     end)
   end
+
+  # The unstable references of the other calculations of a resource can depend
+  # on any module, so they are only cached by default in `:embedded` mode, a
+  # release, where no module changes while the VM runs.
+  @runtime_cache_flag {__MODULE__, :runtime_cache?}
+
+  @doc false
+  @spec cached_unstable_storage_refs(Ash.Resource.t(), atom()) :: {:ok, list()} | :error
+  def cached_unstable_storage_refs(resource, name) do
+    case :persistent_term.get(cache_key(resource, name), :error) do
+      :error -> :error
+      refs -> {:ok, refs}
+    end
+  end
+
+  @doc false
+  @spec cache_unstable_storage_refs(Ash.Resource.t(), atom(), list()) :: :ok
+  def cache_unstable_storage_refs(resource, name, refs) do
+    if :persistent_term.get(@runtime_cache_flag, :code.get_mode() == :embedded) do
+      :persistent_term.put(cache_key(resource, name), refs)
+    end
+
+    :ok
+  end
+
+  @doc false
+  @spec runtime_cache(boolean()) :: :ok
+  def runtime_cache(enabled?) when is_boolean(enabled?) do
+    for {{__MODULE__, :unstable_storage_refs, _, _} = key, _} <- :persistent_term.get() do
+      :persistent_term.erase(key)
+    end
+
+    :persistent_term.put(@runtime_cache_flag, enabled?)
+  end
+
+  defp cache_key(resource, name), do: {__MODULE__, :unstable_storage_refs, resource, name}
 end
