@@ -255,6 +255,25 @@ defmodule Ash.Test.TracerTest.AsyncLoadTest do
     assert Enum.any?(spans, &(&1.name == "domain:author.read"))
   end
 
+  test "relationships loaded in a task nest their spans under the read that loads them" do
+    author = Ash.create!(Author, %{name: "author"})
+    category = Ash.create!(Category, %{name: "category"})
+    post = Ash.create!(Post, %{title: "title", author_id: author.id})
+    Ash.create!(PostCategory, %{post_id: post.id, category_id: category.id})
+    Ash.Tracer.Simple.gather_spans()
+
+    Post
+    |> Ash.Query.load([:author, :categories])
+    |> Ash.read!(tracer: Ash.Tracer.Simple)
+
+    assert [%Ash.Tracer.Simple.Span{name: "domain:post.read", spans: spans}] =
+             Ash.Tracer.Simple.gather_spans()
+
+    names = Enum.map(spans, & &1.name)
+    assert "domain:author.read" in names
+    assert "domain:category.read" in names
+  end
+
   test "a read with calculation loads calls the tracer" do
     Ash.Changeset.for_create(Author, :create, %{name: "anc"})
     |> Ash.create!()
