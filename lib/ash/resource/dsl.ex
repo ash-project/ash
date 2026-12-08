@@ -1951,6 +1951,7 @@ defmodule Ash.Resource.Dsl do
     Ash.Resource.Transformers.CacheRelationships,
     Ash.Resource.Transformers.ResolveAutoTypes,
     Ash.Resource.Transformers.CacheCalculations,
+    Ash.Resource.Transformers.CacheStableStorageFields,
     Ash.Resource.Transformers.AttributesByName,
     Ash.Resource.Transformers.ValidationsAndChangesForType,
     Ash.Resource.Transformers.CacheUniqueKeys,
