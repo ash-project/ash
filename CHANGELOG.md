@@ -8,6 +8,19 @@ SPDX-License-Identifier: MIT
 
 <!-- changelog -->
 
+## [v3.40.1](https://github.com/ash-project/ash/compare/v3.40.0...v3.40.1) (2026-12-08)
+
+
+
+
+### Bug Fixes:
+
+* [security] authorize relationships in merged load-throughs of `authorize? true` calculations ([CVE-2026-118894](https://cna.erlef.org/cves/CVE-2026-118894.html), [GHSA-xv53-f8w2-j667](https://github.com/ash-project/ash/security/advisories/GHSA-xv53-f8w2-j667)) by Paul Schoenfelder
+
+* transfer the tracer's span context to relationships and calculations loaded in a task by [@zachdaniel](https://github.com/zachdaniel)
+
+* detect related paths in map literals by [@zachdaniel](https://github.com/zachdaniel)
+
 ## [v3.40.0](https://github.com/ash-project/ash/compare/v3.39.2...v3.40.0) (2026-12-07)
 
 
