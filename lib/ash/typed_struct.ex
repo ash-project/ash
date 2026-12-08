@@ -144,13 +144,51 @@ defmodule Ash.TypedStruct do
       Describe the fields of the struct
       """,
       after_define: {__MODULE__, :after_define},
+      schema: [
+        define_struct?: [
+          type: :boolean,
+          default: true,
+          doc: """
+          Whether this `typed_struct` call should build the struct. When a struct's fields are added with more than one `typed_struct` call, for example by a shared helper you `use`, set this to `false` on every call except the last, so that the struct is built once, with every field.
+          """
+        ]
+      ],
       entities: [
         @field
       ]
     }
 
-    # sobelow_skip ["RCE.CodeModule"]
+    # Runs at the end of each `typed_struct` call
     def after_define do
+      quote do
+        if Ash.TypedStruct.Dsl.__define_struct__?(__MODULE__) do
+          unquote(define_struct())
+        end
+      end
+    end
+
+    # Spark keeps the options of a `typed_struct` call in the process dictionary until the
+    # module is compiled, and options from earlier calls carry over to later ones. So
+    # `define_struct? false` is removed once it has been read, so that it only skips the
+    # call that set it, and a later call still builds the struct.
+    @doc false
+    def __define_struct__?(module) do
+      config = Process.get({module, :spark, [:typed_struct]})
+
+      if config && Keyword.get(config.opts, :define_struct?) == false do
+        Process.put({module, :spark, [:typed_struct]}, %{
+          config
+          | opts: Keyword.delete(config.opts, :define_struct?)
+        })
+
+        false
+      else
+        true
+      end
+    end
+
+    # sobelow_skip ["RCE.CodeModule"]
+    defp define_struct do
       quote do
         fields = Spark.Dsl.Extension.get_entities(__MODULE__, [:typed_struct])
         fields_with_defaults = Enum.map(fields, &{&1.name, &1.default})

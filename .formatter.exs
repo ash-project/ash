@@ -116,6 +116,7 @@ spark_locals_without_parens = [
   define_attribute?: 1,
   define_calculation: 1,
   define_calculation: 2,
+  define_struct?: 1,
   delay_global_validations?: 1,
   delimiter: 1,
   delivery: 1,

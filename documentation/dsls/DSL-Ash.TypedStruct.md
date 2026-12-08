@@ -16,6 +16,14 @@ Describe the fields of the struct
 
 
 
+### Options
+
+| Name | Type | Default | Docs |
+|------|------|---------|------|
+| [`define_struct?`](#typed_struct-define_struct?){: #typed_struct-define_struct? } | `boolean` | `true` | Whether this `typed_struct` call should build the struct. When a struct's fields are added with more than one `typed_struct` call, for example by a shared helper you `use`, set this to `false` on every call except the last, so that the struct is built once, with every field. |
+
+
+
 ### typed_struct.field
 ```elixir
 field name, type
