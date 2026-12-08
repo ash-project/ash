@@ -119,6 +119,8 @@ defmodule Ash.Test.Type.StorageStabilityTest do
 
       calculate :hidden_copy, :string, expr(hidden), public?: true
       calculate :hidden_present?, :boolean, expr(not is_nil(hidden)), public?: true
+      calculate :name_shouted, :string, expr(name <> "!")
+      calculate :name_shouted_twice, :string, expr(name_shouted <> name_shouted)
     end
   end
 
@@ -156,6 +158,7 @@ defmodule Ash.Test.Type.StorageStabilityTest do
 
     calculations do
       calculate :first_secret_shouted, :string, expr(first_secret <> "!")
+      calculate :secret_count_plus_one, :integer, expr(secret_count + 1)
     end
   end
 
@@ -216,6 +219,79 @@ defmodule Ash.Test.Type.StorageStabilityTest do
              Ash.Filter.unstable_storage_refs(expr(secret == does_not_exist), Thing)
 
     assert [] = Ash.Filter.unstable_storage_refs(expr(name == does_not_exist), Thing)
+  end
+
+  test "remembers which fields only use stable storage" do
+    alias Ash.Resource.Transformers.CacheStableStorageFields
+
+    assert CacheStableStorageFields.stable_storage_field?(Thing, :name)
+    refute CacheStableStorageFields.stable_storage_field?(Thing, :secret)
+    assert CacheStableStorageFields.stable_storage_field?(Thing, :name_shouted)
+    assert CacheStableStorageFields.stable_storage_field?(Thing, :name_shouted_twice)
+    refute CacheStableStorageFields.stable_storage_field?(Thing, :secret_copy)
+    refute CacheStableStorageFields.stable_storage_field?(Thing, :profile_secret)
+    refute CacheStableStorageFields.stable_storage_field?(Thing, :hidden_present?)
+
+    assert CacheStableStorageFields.stable_storage_field?(Holder, :secret_count)
+    refute CacheStableStorageFields.stable_storage_field?(Holder, :first_secret)
+    assert CacheStableStorageFields.stable_storage_field?(Holder, :secret_count_plus_one)
+    refute CacheStableStorageFields.stable_storage_field?(Holder, :first_secret_shouted)
+  end
+
+  test "checks calculations that share their name with a calculation that only uses stable storage" do
+    {:ok, calculation} =
+      Ash.Query.Calculation.new(
+        :name_shouted,
+        Ash.Resource.Calculation.Expression,
+        [expr: expr(secret)],
+        :string,
+        []
+      )
+
+    assert [%{attribute: %{name: :secret}}] =
+             Ash.Filter.unstable_storage_refs(%Ash.Query.Ref{
+               attribute: calculation,
+               resource: Thing
+             })
+  end
+
+  describe "query calculations with the name of a resource calculation" do
+    defp query_calculation(name, expression) do
+      Thing
+      |> Ash.Query.calculate(name, :string, expression)
+      |> Map.fetch!(:calculations)
+      |> Map.fetch!(name)
+    end
+
+    defp check(calculation),
+      do:
+        Ash.Filter.unstable_storage_refs(%Ash.Query.Ref{attribute: calculation, resource: Thing})
+
+    test "are checked by their own expression" do
+      assert [%{attribute: %{name: :secret}}] =
+               check(query_calculation(:name_shouted, expr(secret)))
+
+      assert [] = check(query_calculation(:name_shouted, expr(name <> "!")))
+
+      assert [%{attribute: %{name: :secret}}] =
+               check(query_calculation(:not_a_calculation, expr(secret)))
+    end
+
+    test "cannot be sorted on if their own expression uses unstable storage" do
+      Thing |> Ash.Changeset.for_create(:create, %{name: "a", secret: "b"}) |> Ash.create!()
+
+      assert {:error, error} =
+               Thing
+               |> Ash.Query.sort([{query_calculation(:name_shouted, expr(secret)), :asc}])
+               |> Ash.read()
+
+      assert Exception.message(error) =~ "storage is unstable"
+
+      assert {:ok, [_]} =
+               Thing
+               |> Ash.Query.sort([{query_calculation(:name_shouted, expr(name <> "!")), :asc}])
+               |> Ash.read()
+    end
   end
 
   test "attributes with unstable storage cannot be sorted" do

@@ -7,6 +7,8 @@ defmodule Ash.Filter do
   @dialyzer {:nowarn_function, do_map: 2, map: 2}
   require Logger
 
+  alias Ash.Resource.Transformers.CacheStableStorageFields
+
   alias Ash.Error.Query.{
     InvalidFilterValue,
     NoSuchField,
@@ -578,29 +580,63 @@ defmodule Ash.Filter do
 
   defp nil_check_target?(_), do: false
 
-  # A calculation can be referenced from many places. `cache` holds the result
-  # for each calculation, found with `===` like in `calculation_refs/4`.
   defp calculation_unstable_storage_refs(calculation, resource, cache) do
-    if Ash.Resource.Calculation.has_expression?(calculation.module) do
-      bucket = {resource, calculation.name}
-      key = {resource, calculation}
-      entries = Map.get(cache, bucket, [])
+    cond do
+      not Ash.Resource.Calculation.has_expression?(calculation.module) ->
+        {[], cache}
 
-      case Enum.find(entries, fn {entry_key, _} -> entry_key === key end) do
-        {_, refs} ->
-          {refs, cache}
+      resource_calculation?(calculation, resource) ->
+        resource_calculation_unstable_storage_refs(calculation, resource, cache)
 
-        nil ->
-          {refs, cache} =
-            calculation.module
-            |> Ash.Resource.Calculation.expression(calculation.opts, calculation.context)
-            |> unstable_storage_refs_in(resource, cache)
+      true ->
+        expand_calculation_unstable_storage_refs(calculation, resource, cache)
+    end
+  end
 
-          refs = Enum.uniq(refs)
-          {refs, Map.update(cache, bucket, [{key, refs}], &[{key, refs} | &1])}
-      end
-    else
+  # `Ash.Query.calculate/4` can give a calculation the name of a calculation of
+  # the resource, so the expression must be the same too.
+  defp resource_calculation?(
+         %Calculation{module: Ash.Resource.Calculation.Expression, opts: opts} = calculation,
+         resource
+       )
+       when not is_nil(resource) do
+    match?(
+      %{calculation: {Ash.Resource.Calculation.Expression, ^opts}},
+      Ash.Resource.Info.calculation(resource, calculation_name(calculation))
+    )
+  end
+
+  defp resource_calculation?(_calculation, _resource), do: false
+
+  defp resource_calculation_unstable_storage_refs(calculation, resource, cache) do
+    if CacheStableStorageFields.stable_storage_field?(resource, calculation_name(calculation)) do
       {[], cache}
+    else
+      expand_calculation_unstable_storage_refs(calculation, resource, cache)
+    end
+  end
+
+  defp calculation_name(calculation), do: calculation.calc_name || calculation.name
+
+  # `cache` holds the result for each calculation that this check expanded,
+  # found with `===` like in `calculation_refs/4`.
+  defp expand_calculation_unstable_storage_refs(calculation, resource, cache) do
+    bucket = {resource, calculation.name}
+    key = {resource, calculation}
+    entries = Map.get(cache, bucket, [])
+
+    case Enum.find(entries, fn {entry_key, _} -> entry_key === key end) do
+      {_, refs} ->
+        {refs, cache}
+
+      nil ->
+        {refs, cache} =
+          calculation.module
+          |> Ash.Resource.Calculation.expression(calculation.opts, calculation.context)
+          |> unstable_storage_refs_in(resource, cache)
+
+        refs = Enum.uniq(refs)
+        {refs, Map.update(cache, bucket, [{key, refs}], &[{key, refs} | &1])}
     end
   end
 
