@@ -413,6 +413,33 @@ defmodule Ash.Test.Policy.ComplexTest do
       |> assert_consistent(["post by me"])
     end
 
+    test "filter_input across a relationship inside a map literal", %{me: me} do
+      Post
+      |> Ash.Query.filter_input(
+        Ash.Expr.expr(
+          %{text: comments.text} == %{text: "comment by a friend of a friend on my post"}
+        )
+      )
+      |> answers(me)
+      |> assert_consistent([])
+
+      Post
+      |> Ash.Query.filter_input(
+        Ash.Expr.expr(
+          %{"text" => comments.text} == %{"text" => "comment by a friend of a friend on my post"}
+        )
+      )
+      |> answers(me)
+      |> assert_consistent([])
+
+      Post
+      |> Ash.Query.filter_input(
+        Ash.Expr.expr(%{text: comments.text} == %{text: "comment by me on my own post"})
+      )
+      |> answers(me)
+      |> assert_consistent(["post by me"])
+    end
+
     # `me` can see 2 of the 3 comments on their post.
     test "filter_input on an aggregate", %{me: me} do
       Post

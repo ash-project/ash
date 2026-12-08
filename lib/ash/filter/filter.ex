@@ -1965,6 +1965,10 @@ defmodule Ash.Filter do
       %Ash.Query.Call{args: args} ->
         flat_map(args, func)
 
+      # Map literals are expressions, but other structs are not.
+      value when is_map(value) and not is_struct(value) ->
+        func.(value) ++ flat_map(Map.to_list(value), func)
+
       other ->
         func.(other)
     end
