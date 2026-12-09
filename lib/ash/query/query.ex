@@ -3561,13 +3561,13 @@ defmodule Ash.Query do
       agg_query =
         case agg_query do
           [] ->
-            read_action = Ash.Resource.Info.primary_action!(related, :read).name
+            read_action = read_action || Ash.Resource.Info.primary_action!(related, :read).name
 
             related
             |> for_read(read_action)
 
           options when is_list(options) ->
-            read_action = Ash.Resource.Info.primary_action!(related, :read).name
+            read_action = read_action || Ash.Resource.Info.primary_action!(related, :read).name
 
             related
             |> for_read(read_action)
