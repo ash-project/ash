@@ -176,7 +176,7 @@ defmodule Ash.Filter.Runtime do
              expression,
              opts[:parent],
              nil,
-             opts[:unknown_on_unknown_refs?]
+             runtime_context(opts)
            ) do
         {:error, error} ->
           {:halt, {:error, error}}
@@ -262,6 +262,13 @@ defmodule Ash.Filter.Runtime do
         actor \\ nil,
         tenant \\ nil
       ) do
+    ctx =
+      runtime_context(
+        unknown_on_unknown_refs?: unknown_on_unknown_refs?,
+        actor: actor,
+        tenant: tenant
+      )
+
     if domain && record do
       refs_to_load = paths_to_load(expression, resource, record)
 
@@ -284,10 +291,21 @@ defmodule Ash.Filter.Runtime do
             )
         end
 
-      do_match(record, expression, parent, resource, unknown_on_unknown_refs?)
+      do_match(record, expression, parent, resource, ctx)
     else
-      do_match(record, expression, parent, resource, unknown_on_unknown_refs?)
+      do_match(record, expression, parent, resource, ctx)
     end
+  end
+
+  # The context an expression is evaluated in. `unknown_on_unknown_refs?` decides what a
+  # reference to something that isn't loaded resolves to, and the actor and tenant are those of
+  # the query, which an unrelated `exists` is read with.
+  defp runtime_context(opts) do
+    %{
+      unknown_on_unknown_refs?: opts[:unknown_on_unknown_refs?] || false,
+      actor: opts[:actor],
+      tenant: opts[:tenant]
+    }
   end
 
   @doc false
@@ -296,7 +314,7 @@ defmodule Ash.Filter.Runtime do
         expression,
         parent \\ nil,
         resource \\ nil,
-        unknown_on_unknown_refs? \\ false,
+        ctx \\ runtime_context([]),
         conflicting_upsert_values \\ nil
       )
 
@@ -305,7 +323,7 @@ defmodule Ash.Filter.Runtime do
         %Ash.Filter.Simple{predicates: predicates},
         parent,
         resource,
-        unknown_on_unknown_refs?,
+        ctx,
         conflicting_upsert_values
       ) do
     {:ok,
@@ -315,7 +333,7 @@ defmodule Ash.Filter.Runtime do
          predicate,
          parent,
          resource,
-         unknown_on_unknown_refs?,
+         ctx,
          conflicting_upsert_values
        ) == {:ok, true}
      end)}
@@ -326,7 +344,7 @@ defmodule Ash.Filter.Runtime do
         expression,
         parent,
         resource,
-        unknown_on_unknown_refs?,
+        ctx,
         conflicting_upsert_values
       ) do
     hydrated =
@@ -353,14 +371,14 @@ defmodule Ash.Filter.Runtime do
       end
 
     with {:ok, hydrated} <- hydrated do
-      do_match_hydrated(record, hydrated, parent, resource, unknown_on_unknown_refs?)
+      do_match_hydrated(record, hydrated, parent, resource, ctx)
     end
   end
 
-  defp do_match_hydrated(record, hydrated, parent, resource, unknown_on_unknown_refs?) do
-    case resolve_expr(hydrated, record, parent, resource, unknown_on_unknown_refs?) do
+  defp do_match_hydrated(record, hydrated, parent, resource, ctx) do
+    case resolve_expr(hydrated, record, parent, resource, ctx) do
       :unknown ->
-        if unknown_on_unknown_refs? do
+        if ctx.unknown_on_unknown_refs? do
           :unknown
         else
           {:ok, nil}
@@ -467,10 +485,10 @@ defmodule Ash.Filter.Runtime do
     )
   end
 
-  defp resolve_exprs(exprs, record, parent, resource, unknown_on_unknown_refs?) do
+  defp resolve_exprs(exprs, record, parent, resource, ctx) do
     exprs
     |> Enum.reduce_while({:ok, []}, fn expr, {:ok, exprs} ->
-      case resolve_expr(expr, record, parent, resource, unknown_on_unknown_refs?) do
+      case resolve_expr(expr, record, parent, resource, ctx) do
         {:ok, resolved} ->
           {:cont, {:ok, [resolved | exprs]}}
 
@@ -503,14 +521,14 @@ defmodule Ash.Filter.Runtime do
          record,
          parent,
          resource,
-         unknown_on_unknown_refs?
+         ctx
        ) do
-    resolve_expr(expression, record, parent, resource, unknown_on_unknown_refs?)
+    resolve_expr(expression, record, parent, resource, ctx)
   end
 
-  defp resolve_expr({key, value}, record, parent, resource, unknown_on_unknown_refs?)
+  defp resolve_expr({key, value}, record, parent, resource, ctx)
        when is_atom(key) do
-    case resolve_expr(value, record, parent, resource, unknown_on_unknown_refs?) do
+    case resolve_expr(value, record, parent, resource, ctx) do
       {:ok, resolved} ->
         {:ok, {key, resolved}}
 
@@ -519,8 +537,8 @@ defmodule Ash.Filter.Runtime do
     end
   end
 
-  defp resolve_expr(%Ref{} = ref, record, parent, resource, unknown_on_unknown_refs?) do
-    resolve_ref(ref, record, parent, resource, unknown_on_unknown_refs?)
+  defp resolve_expr(%Ref{} = ref, record, parent, resource, ctx) do
+    resolve_ref(ref, record, parent, resource, ctx)
   end
 
   defp resolve_expr(
@@ -528,12 +546,12 @@ defmodule Ash.Filter.Runtime do
          record,
          parent,
          resource,
-         unknown_on_unknown_refs?
+         ctx
        ) do
     with {:ok, left_resolved} when left_resolved not in [nil, false] <-
-           resolve_expr(left, record, parent, resource, unknown_on_unknown_refs?),
+           resolve_expr(left, record, parent, resource, ctx),
          {:ok, right_resolved} <-
-           resolve_expr(right, record, parent, resource, unknown_on_unknown_refs?) do
+           resolve_expr(right, record, parent, resource, ctx) do
       if is_nil(right_resolved) do
         {:ok, nil}
       else
@@ -547,12 +565,12 @@ defmodule Ash.Filter.Runtime do
          record,
          parent,
          resource,
-         unknown_on_unknown_refs?
+         ctx
        ) do
     with {:ok, left_resolved} when left_resolved in [nil, false] <-
-           resolve_expr(left, record, parent, resource, unknown_on_unknown_refs?),
+           resolve_expr(left, record, parent, resource, ctx),
          {:ok, right_resolved} <-
-           resolve_expr(right, record, parent, resource, unknown_on_unknown_refs?) do
+           resolve_expr(right, record, parent, resource, ctx) do
       if is_nil(right_resolved) do
         {:ok, right_resolved}
       else
@@ -566,9 +584,9 @@ defmodule Ash.Filter.Runtime do
          record,
          parent,
          resource,
-         unknown_on_unknown_refs?
+         ctx
        ) do
-    case resolve_expr(expression, record, parent, resource, unknown_on_unknown_refs?) do
+    case resolve_expr(expression, record, parent, resource, ctx) do
       {:ok, nil} -> {:ok, nil}
       {:ok, resolved} -> {:ok, !resolved}
       other -> other
@@ -580,9 +598,9 @@ defmodule Ash.Filter.Runtime do
          record,
          parent,
          resource,
-         unknown_on_unknown_refs?
+         ctx
        ) do
-    case resolve_expr(expression, record, parent, resource, unknown_on_unknown_refs?) do
+    case resolve_expr(expression, record, parent, resource, ctx) do
       {:ok, resolved} -> {:ok, resolved}
       other -> other
     end
@@ -593,9 +611,9 @@ defmodule Ash.Filter.Runtime do
          record,
          parent,
          resource,
-         unknown_on_unknown_refs?
+         ctx
        ) do
-    case resolve_expr(expression, record, parent, resource, unknown_on_unknown_refs?) do
+    case resolve_expr(expression, record, parent, resource, ctx) do
       {:ok, resolved} -> {:ok, resolved}
       other -> other
     end
@@ -606,10 +624,10 @@ defmodule Ash.Filter.Runtime do
          _,
          parent,
          _resource,
-         unknown_on_unknown_refs?
+         ctx
        )
        when is_nil(parent) or parent == [] do
-    if unknown_on_unknown_refs? do
+    if ctx.unknown_on_unknown_refs? do
       :unknown
     else
       {:ok, nil}
@@ -621,10 +639,10 @@ defmodule Ash.Filter.Runtime do
          record,
          parent,
          resource,
-         unknown_on_unknown_refs?
+         ctx
        )
        when not is_list(parent) do
-    resolve_expr(parent_expr, record, [parent], resource, unknown_on_unknown_refs?)
+    resolve_expr(parent_expr, record, [parent], resource, ctx)
   end
 
   defp resolve_expr(
@@ -632,9 +650,9 @@ defmodule Ash.Filter.Runtime do
          _,
          [parent | rest],
          resource,
-         unknown_on_unknown_refs?
+         ctx
        ) do
-    resolve_expr(expr, parent, rest, resource, unknown_on_unknown_refs?)
+    resolve_expr(expr, parent, rest, resource, ctx)
   end
 
   defp resolve_expr(
@@ -642,13 +660,13 @@ defmodule Ash.Filter.Runtime do
          _record,
          _parent,
          _resource,
-         _unknown_on_unknown_refs?
+         _ctx
        ) do
     {:error, "#{inspect(expr)} not implemented for data source"}
   end
 
-  defp resolve_expr(%Ash.Query.Exists{}, nil, _parent, _resource, unknown_on_unknown_refs?) do
-    if unknown_on_unknown_refs? do
+  defp resolve_expr(%Ash.Query.Exists{}, nil, _parent, _resource, ctx) do
+    if ctx.unknown_on_unknown_refs? do
       :unknown
     else
       {:ok, nil}
@@ -666,13 +684,13 @@ defmodule Ash.Filter.Runtime do
          record,
          parent,
          resource,
-         unknown_on_unknown_refs?
+         ctx
        ) do
     if related? do
       record
       |> flatten_relationships([path])
       |> load_unflattened(path)
-      |> get_related(path, unknown_on_unknown_refs?)
+      |> get_related(path, ctx.unknown_on_unknown_refs?)
       |> case do
         :unknown ->
           :unknown
@@ -686,7 +704,7 @@ defmodule Ash.Filter.Runtime do
                    related,
                    [record | List.wrap(parent)],
                    resource,
-                   unknown_on_unknown_refs?
+                   ctx
                  ) do
               {:ok, falsy} when falsy in [nil, false] ->
                 {:cont, {:ok, false}}
@@ -705,7 +723,7 @@ defmodule Ash.Filter.Runtime do
         expr,
         record,
         parent,
-        unknown_on_unknown_refs?
+        ctx
       )
     end
   end
@@ -715,11 +733,11 @@ defmodule Ash.Filter.Runtime do
          record,
          parent,
          resource,
-         unknown_on_unknown_refs?
+         ctx
        ) do
     record
     |> flatten_relationships([at_path])
-    |> get_related(at_path, unknown_on_unknown_refs?)
+    |> get_related(at_path, ctx.unknown_on_unknown_refs?)
     |> case do
       :unknown ->
         :unknown
@@ -732,7 +750,7 @@ defmodule Ash.Filter.Runtime do
                  related,
                  parent,
                  resource,
-                 unknown_on_unknown_refs?
+                 ctx
                ) do
             {:ok, true} ->
               {:halt, {:ok, true}}
@@ -755,29 +773,29 @@ defmodule Ash.Filter.Runtime do
          record,
          parent,
          resource,
-         unknown_on_unknown_refs?
+         ctx
        ) do
     case partial_evaluate(
            pred,
            record,
            parent,
            resource,
-           unknown_on_unknown_refs?
+           ctx
          ) do
       {:ok, ^pred} ->
         with {:ok, [left, right]} <-
-               resolve_exprs([left, right], record, parent, resource, unknown_on_unknown_refs?),
+               resolve_exprs([left, right], record, parent, resource, ctx),
              {:op, {:ok, new_pred}} <-
                {:op, Ash.Query.Operator.try_cast_with_ref(mod, left, right)},
              {:known, val} <-
-               evaluate(new_pred, record, parent, resource, unknown_on_unknown_refs?) do
+               evaluate(new_pred, record, parent, resource, ctx) do
           {:ok, val}
         else
           {:op, {:error, error}} ->
             {:error, error}
 
           {:op, {:ok, expr}} ->
-            resolve_expr(expr, record, parent, resource, unknown_on_unknown_refs?)
+            resolve_expr(expr, record, parent, resource, ctx)
 
           {:op, {:known, value}} ->
             {:ok, value}
@@ -796,7 +814,7 @@ defmodule Ash.Filter.Runtime do
         end
 
       {:ok, other} ->
-        resolve_expr(other, record, parent, resource, unknown_on_unknown_refs?)
+        resolve_expr(other, record, parent, resource, ctx)
 
       {:error, error} ->
         {:error, error}
@@ -808,14 +826,14 @@ defmodule Ash.Filter.Runtime do
          record,
          parent,
          resource,
-         unknown_on_unknown_refs?
+         ctx
        ) do
     case partial_evaluate(
            pred,
            record,
            parent,
            resource,
-           unknown_on_unknown_refs?
+           ctx
          ) do
       {:ok, ^pred} ->
         # resolve arguments one at a time from left to right, and attempt to partial evaluate again.
@@ -829,7 +847,7 @@ defmodule Ash.Filter.Runtime do
                    record,
                    parent,
                    resource,
-                   unknown_on_unknown_refs?
+                   ctx
                  ) do
               {:ok, new_value} ->
                 resolve_expr(
@@ -840,7 +858,7 @@ defmodule Ash.Filter.Runtime do
                   record,
                   parent,
                   resource,
-                  unknown_on_unknown_refs?
+                  ctx
                 )
 
               {:error, error} ->
@@ -852,7 +870,7 @@ defmodule Ash.Filter.Runtime do
 
           nil ->
             with {:ok, args} <-
-                   resolve_exprs(args, record, parent, resource, unknown_on_unknown_refs?),
+                   resolve_exprs(args, record, parent, resource, ctx),
                  {:args, args} when not is_nil(args) <-
                    {:args, try_cast_arguments(Ash.Query.Function.initialized_args(mod), args)},
                  {:known, val} <-
@@ -861,7 +879,7 @@ defmodule Ash.Filter.Runtime do
                      record,
                      parent,
                      resource,
-                     unknown_on_unknown_refs?
+                     ctx
                    ) do
               {:ok, val}
             else
@@ -881,18 +899,18 @@ defmodule Ash.Filter.Runtime do
         end
 
       {:ok, other} ->
-        resolve_expr(other, record, parent, resource, unknown_on_unknown_refs?)
+        resolve_expr(other, record, parent, resource, ctx)
 
       {:error, error} ->
         {:error, error}
     end
   end
 
-  defp resolve_expr(list, record, parent, resource, unknown_on_unknown_refs?)
+  defp resolve_expr(list, record, parent, resource, ctx)
        when is_list(list) do
     list
     |> Enum.reduce_while({:ok, []}, fn item, {:ok, acc} ->
-      case resolve_expr(item, record, parent, resource, unknown_on_unknown_refs?) do
+      case resolve_expr(item, record, parent, resource, ctx) do
         {:ok, result} ->
           {:cont, {:ok, [result | acc]}}
 
@@ -909,11 +927,11 @@ defmodule Ash.Filter.Runtime do
     end
   end
 
-  defp resolve_expr(map, record, parent, resource, unknown_on_unknown_refs?)
+  defp resolve_expr(map, record, parent, resource, ctx)
        when is_map(map) and not is_struct(map) do
     Enum.reduce_while(map, {:ok, %{}}, fn {key, value}, {:ok, acc} ->
-      with {:ok, key} <- resolve_expr(key, record, parent, resource, unknown_on_unknown_refs?),
-           {:ok, value} <- resolve_expr(value, record, parent, resource, unknown_on_unknown_refs?) do
+      with {:ok, key} <- resolve_expr(key, record, parent, resource, ctx),
+           {:ok, value} <- resolve_expr(value, record, parent, resource, ctx) do
         {:cont, {:ok, Map.put(acc, key, value)}}
       else
         other ->
@@ -959,15 +977,15 @@ defmodule Ash.Filter.Runtime do
          record,
          parent,
          _resource,
-         unknown_on_unknown_refs?
+         ctx
        )
        when combinations? != true do
     result =
       record
-      |> get_related(relationship_path, unknown_on_unknown_refs?)
+      |> get_related(relationship_path, ctx.unknown_on_unknown_refs?)
       |> case do
         :unknown ->
-          if unknown_on_unknown_refs? do
+          if ctx.unknown_on_unknown_refs? do
             :unknown
           else
             {:ok, nil}
@@ -1046,10 +1064,10 @@ defmodule Ash.Filter.Runtime do
 
             hydrated
             |> Ash.Filter.prefix_refs(relationship_path)
-            |> resolve_expr(record, parent, resource, unknown_on_unknown_refs?)
+            |> resolve_expr(record, parent, resource, ctx)
           end
         else
-          if unknown_on_unknown_refs? do
+          if ctx.unknown_on_unknown_refs? do
             :unknown
           else
             # We need to rewrite this
@@ -1076,8 +1094,8 @@ defmodule Ash.Filter.Runtime do
     end
   end
 
-  defp resolve_ref(_ref, nil, _, _resource, unknown_on_unknown_refs?) do
-    if unknown_on_unknown_refs? do
+  defp resolve_ref(_ref, nil, _, _resource, ctx) do
+    if ctx.unknown_on_unknown_refs? do
       :unknown
     else
       {:ok, nil}
@@ -1093,11 +1111,11 @@ defmodule Ash.Filter.Runtime do
          record,
          _,
          _,
-         unknown_on_unknown_refs?
+         ctx
        ) do
     with :error <- Map.fetch(record.calculations, name),
          :error <- Map.fetch(record, name) do
-      if unknown_on_unknown_refs? do
+      if ctx.unknown_on_unknown_refs? do
         :unknown
       else
         {:ok, nil}
@@ -1118,19 +1136,19 @@ defmodule Ash.Filter.Runtime do
          record,
          _parent,
          _resource,
-         unknown_on_unknown_refs?
+         ctx
        ) do
     if load do
       case Map.get(record, load) do
         %Ash.ForbiddenField{} ->
-          if unknown_on_unknown_refs? do
+          if ctx.unknown_on_unknown_refs? do
             :unknown
           else
             {:ok, nil}
           end
 
         %Ash.NotLoaded{} ->
-          if unknown_on_unknown_refs? do
+          if ctx.unknown_on_unknown_refs? do
             :unknown
           else
             {:ok, nil}
@@ -1145,7 +1163,7 @@ defmodule Ash.Filter.Runtime do
           {:ok, value}
 
         :error ->
-          if unknown_on_unknown_refs? do
+          if ctx.unknown_on_unknown_refs? do
             :unknown
           else
             {:ok, nil}
@@ -1159,7 +1177,7 @@ defmodule Ash.Filter.Runtime do
          record,
          _parent,
          _resource,
-         unknown_on_unknown_refs?
+         ctx
        ) do
     name =
       case attribute do
@@ -1168,10 +1186,10 @@ defmodule Ash.Filter.Runtime do
       end
 
     record
-    |> get_related(path, unknown_on_unknown_refs?)
+    |> get_related(path, ctx.unknown_on_unknown_refs?)
     |> case do
       :unknown ->
-        if unknown_on_unknown_refs? do
+        if ctx.unknown_on_unknown_refs? do
           :unknown
         else
           {:ok, nil}
@@ -1186,7 +1204,7 @@ defmodule Ash.Filter.Runtime do
             if Ash.Resource.selected?(record, name) do
               {:ok, Map.get(record, name)}
             else
-              if unknown_on_unknown_refs? do
+              if ctx.unknown_on_unknown_refs? do
                 :unknown
               else
                 {:ok, nil}
@@ -1196,7 +1214,7 @@ defmodule Ash.Filter.Runtime do
             if Ash.Resource.loaded?(record, name) do
               {:ok, Map.get(record, name)}
             else
-              if unknown_on_unknown_refs? do
+              if ctx.unknown_on_unknown_refs? do
                 :unknown
               else
                 {:ok, nil}
@@ -1515,7 +1533,7 @@ defmodule Ash.Filter.Runtime do
          _record,
          _parent,
          _resource,
-         _unknown_on_unknown_refs?
+         _ctx
        ),
        do: Ash.Query.Function.evaluate(func)
 
@@ -1524,12 +1542,12 @@ defmodule Ash.Filter.Runtime do
          _record,
          _parent,
          _resource,
-         _unknown_on_unknown_refs?
+         _ctx
        ),
        do: Ash.Query.Operator.evaluate(op)
 
-  defp evaluate(other, record, parent, resource, unknown_on_unknown_refs?) do
-    case resolve_expr(other, record, parent, resource, unknown_on_unknown_refs?) do
+  defp evaluate(other, record, parent, resource, ctx) do
+    case resolve_expr(other, record, parent, resource, ctx) do
       {:ok, value} -> {:known, value}
       other -> other
     end
@@ -1540,7 +1558,7 @@ defmodule Ash.Filter.Runtime do
          _record,
          _parent,
          _resource,
-         _unknown_on_unknown_refs?
+         _ctx
        ) do
     if mod.has_partial_evaluate?() do
       mod.partial_evaluate(pred)
@@ -1549,7 +1567,7 @@ defmodule Ash.Filter.Runtime do
     end
   end
 
-  defp partial_evaluate(other, _record, _parent, _resource, _unknown_on_unknown_refs?) do
+  defp partial_evaluate(other, _record, _parent, _resource, _ctx) do
     {:ok, other}
   end
 
@@ -1558,9 +1576,9 @@ defmodule Ash.Filter.Runtime do
          expr,
          record,
          parent,
-         unknown_on_unknown_refs?
+         ctx
        ) do
-    resolved_expr = resolve_parent_expressions(expr, record, parent, unknown_on_unknown_refs?)
+    resolved_expr = resolve_parent_expressions(expr, record, parent, ctx)
 
     query =
       unrelated_resource
@@ -1568,13 +1586,19 @@ defmodule Ash.Filter.Runtime do
       |> Ash.Query.set_context(%{private: %{internal?: true}})
       |> Ash.Query.do_filter(resolved_expr)
 
-    Ash.exists(query, authorize?: false)
+    # The unrelated resource is read in the tenant of the query that the expression belongs to,
+    # as a data layer that runs it as a subquery would.
+    Ash.exists(query,
+      authorize?: false,
+      tenant: ctx.tenant,
+      actor: ctx.actor
+    )
   end
 
-  defp resolve_parent_expressions(expr, record, parent, unknown_on_unknown_refs?) do
+  defp resolve_parent_expressions(expr, record, parent, ctx) do
     Ash.Filter.map(expr, fn
       %Ash.Query.Parent{expr: parent_expr} ->
-        case resolve_expr(parent_expr, record, List.wrap(parent), nil, unknown_on_unknown_refs?) do
+        case resolve_expr(parent_expr, record, List.wrap(parent), nil, ctx) do
           {:ok, value} -> value
           _ -> nil
         end
