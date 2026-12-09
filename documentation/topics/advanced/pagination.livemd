@@ -99,13 +99,27 @@ control. You can generate one with `mix phx.gen.secret` or
 application uses Phoenix, you can derive it from `SECRET_KEY_BASE` instead; see
 [`keyset_signing_secret`](/documentation/topics/development/backwards-compatibility-config.md#keyset_signing_secret).
 
-**Without a signing secret**, Ash encodes the record's sort values as JSON, after dumping
-them with `Ash.Type.dump_to_embedded/3`. Decoding JSON can only produce plain data, never
-structs, functions or atoms, and each value is cast back to its field's type with
-`Ash.Type.coerce/3`, the same way values in a client-supplied filter are cast. Values that
-can't be encoded as JSON, such as tuples stored in a `:term` attribute, can't be encoded
-this way, so building a keyset page sorted by them raises an error that names the field. Reads that don't build a keyset page are unaffected; those records just
-have no keyset.
+**Without a signing secret**, Ash encodes the record's sort values as JSON. This only works
+if you sort by fields of these types, or lists of them:
+
+* `:string`, `:ci_string`, `:atom` and `:module`
+* `:integer`, `:float`, `:decimal` and `:boolean`
+* `:date`, `:time`, `:time_usec`, `:datetime`, `:naive_datetime`, `:utc_datetime`,
+  `:utc_datetime_usec` and `:duration`
+* `:uuid`, `:uuid_v7`, `:binary` and `:hmac`
+* `Ash.Type.Enum` types
+
+If you sort by a field of another type, such as `:map`, `:term` or a custom type, Ash raises
+an error that names the field when it builds a keyset page. Set a signing secret to sort by
+these fields. Reads that don't build a keyset page are unaffected; their records just have
+no keyset.
+
+If you sort by an expression, Ash uses the type of the expression. Some expressions, such
+as fragments, have no type. Give them one:
+
+```elixir
+Ash.Query.sort(query, [{Ash.Sort.expr_sort(fragment("lower(?)", name), :string), :asc}])
+```
 
 Unsigned keysets are limited in size, defaulting to 10 KiB. Legitimate keysets only
 encode a single record's sort values and are far smaller than this. If you sort on
