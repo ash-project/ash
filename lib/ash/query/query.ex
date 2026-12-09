@@ -2166,7 +2166,8 @@ defmodule Ash.Query do
         :error,
         context[:strict_loads?],
         context[:reuse_values?],
-        context[:authorize?]
+        context[:authorize?],
+        context[:authorize_relationships?] || false
       )
     else
       load(left, right)
@@ -3560,13 +3561,13 @@ defmodule Ash.Query do
       agg_query =
         case agg_query do
           [] ->
-            read_action = Ash.Resource.Info.primary_action!(related, :read).name
+            read_action = read_action || Ash.Resource.Info.primary_action!(related, :read).name
 
             related
             |> for_read(read_action)
 
           options when is_list(options) ->
-            read_action = Ash.Resource.Info.primary_action!(related, :read).name
+            read_action = read_action || Ash.Resource.Info.primary_action!(related, :read).name
 
             related
             |> for_read(read_action)

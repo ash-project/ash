@@ -404,7 +404,11 @@ defmodule Ash.Query.Aggregate do
             end
 
           with :ok <- validate_uniq(uniq?, kind),
-               :ok <- if(related?, do: validate_path(resource, relationship_path), else: :ok),
+               :ok <-
+                 if(related?,
+                   do: validate_path(resource, relationship_path, read_action),
+                   else: :ok
+                 ),
                {:ok, type, constraints} <-
                  get_type(kind, type, attribute_type, attribute_constraints, constraints),
                %{valid?: true} = query <- build_query(related, resource, query) do
@@ -510,41 +514,52 @@ defmodule Ash.Query.Aggregate do
     kind_to_type(kind, attribute_type, attribute_constraints || provided_constraints)
   end
 
-  defp validate_path(_, []), do: :ok
+  defp validate_path(_, [], _read_action), do: :ok
 
-  defp validate_path(resource, [relationship | rest]) do
+  defp validate_path(resource, [relationship | rest], read_action) do
     case Ash.Resource.Info.relationship(resource, relationship) do
       nil ->
         {:error, NoSuchRelationship.exception(resource: resource, relationship: relationship)}
 
-      %{type: :many_to_many, through: through, destination: destination} ->
+      %{type: :many_to_many, through: through, destination: destination} = relationship ->
         cond do
           !Ash.Resource.Info.primary_action(through, :read) ->
             {:error, NoReadAction.exception(resource: through, when: "aggregating")}
 
-          !Ash.Resource.Info.primary_action(destination, :read) ->
+          !has_read_action?(relationship, rest, read_action) ->
             {:error, NoReadAction.exception(resource: destination, when: "aggregating")}
 
           !Ash.DataLayer.data_layer(through) == Ash.DataLayer.data_layer(resource) ->
             {:error, "Cannot cross data layer boundaries when building an aggregate"}
 
           true ->
-            validate_path(destination, rest)
+            validate_path(destination, rest, read_action)
         end
 
       relationship ->
         cond do
-          !Ash.Resource.Info.primary_action(relationship.destination, :read) ->
-            NoReadAction.exception(resource: relationship.destination, when: "aggregating")
+          !has_read_action?(relationship, rest, read_action) ->
+            {:error,
+             NoReadAction.exception(resource: relationship.destination, when: "aggregating")}
 
           !Ash.DataLayer.data_layer(relationship.destination) ==
               Ash.DataLayer.data_layer(resource) ->
             {:error, "Cannot cross data layer boundaries when building an aggregate"}
 
           true ->
-            validate_path(relationship.destination, rest)
+            validate_path(relationship.destination, rest, read_action)
         end
     end
+  end
+
+  # The last relationship is read with the aggregate's read action, the others with their own.
+  defp has_read_action?(_relationship, [], read_action) when not is_nil(read_action), do: true
+
+  defp has_read_action?(relationship, _rest, _read_action) do
+    not is_nil(
+      relationship.read_action ||
+        Ash.Resource.Info.primary_action(relationship.destination, :read)
+    )
   end
 
   @doc false

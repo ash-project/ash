@@ -303,7 +303,8 @@ defmodule Ash.Type do
           strict_loads?: boolean,
           initial_data: term(),
           relationship_path: list(atom),
-          authorize?: boolean
+          authorize?: boolean,
+          authorize_relationships?: boolean
         }
 
   @doc """

@@ -264,9 +264,9 @@ defmodule Ash.Changeset do
   @typedoc """
   Function type for before transaction hooks.
 
-  Receives a changeset and returns a modified changeset.
+  Receives a changeset and returns a modified changeset or an error.
   """
-  @type before_transaction_fun :: (t -> t)
+  @type before_transaction_fun :: (t -> t | {:error, any})
 
   @typedoc """
   Result type for around action callbacks.
@@ -5127,9 +5127,9 @@ defmodule Ash.Changeset do
 
         case result do
           {:error, error} ->
-            {:halt, {:error, error}}
+            {:halt, add_error(changeset, error)}
 
-          changeset ->
+          %__MODULE__{} = changeset ->
             cont =
               if changeset.valid? do
                 :cont
@@ -5138,6 +5138,19 @@ defmodule Ash.Changeset do
               end
 
             {cont, changeset}
+
+          other ->
+            raise Ash.Error.Framework.InvalidReturnType,
+              message: """
+              Invalid return value from before_transaction hook. Expected one of:
+
+              * %Ash.Changeset{}
+              * {:error, error}
+
+              Got:
+
+              #{inspect(other)}
+              """
         end
       end
     )
