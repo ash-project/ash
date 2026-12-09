@@ -405,6 +405,16 @@ defmodule Ash.Test.Actions.LoadTest do
       end
     end
 
+    aggregates do
+      first :author_bio, :author, :bio do
+        public? true
+      end
+
+      list :author_bios, :author, :bio do
+        public? true
+      end
+    end
+
     relationships do
       belongs_to :author, Author do
         public?(true)
@@ -1803,6 +1813,73 @@ defmodule Ash.Test.Actions.LoadTest do
                Author
                |> Ash.Query.load(bio_union_calc: {%{}, [*: [:full_name, :forbidden_name]]})
                |> Ash.read!(actor: %{name: "zerg"}, authorize?: true)
+    end
+  end
+
+  describe "loading through aggregates" do
+    setup do
+      start_supervised(
+        {Ash.Test.Authorizer,
+         strict_check: :authorized,
+         check: {:error, Ash.Error.Forbidden.exception([])},
+         strict_check_context: [:query]}
+      )
+
+      author =
+        Author
+        |> Ash.Changeset.for_create(:create, %{
+          name: "zerg",
+          bio: %{first_name: "donald", last_name: "duck"}
+        })
+        |> Ash.create!()
+
+      post =
+        Post
+        |> Ash.Changeset.for_create(:create, %{title: "post1", author_id: author.id})
+        |> Ash.create!()
+
+      %{author: author, post: post}
+    end
+
+    test "can load a first aggregate that returns an embedded resource" do
+      assert [%{author_bio: %Bio{first_name: "donald"}}] =
+               Post
+               |> Ash.Query.load(:author_bio)
+               |> Ash.read!()
+    end
+
+    test "can load calculations through a first aggregate" do
+      assert [%{author_bio: %{full_name: "donald duck"}}] =
+               Post
+               |> Ash.Query.load(author_bio: :full_name)
+               |> Ash.read!()
+    end
+
+    test "can load calculations through a first aggregate with Ash.load", %{post: post} do
+      assert %{author_bio: %{full_name: "donald duck"}} =
+               Ash.load!(post, author_bio: :full_name)
+    end
+
+    test "can load calculations through a list aggregate" do
+      assert [%{author_bios: [%{full_name: "donald duck"}]}] =
+               Post
+               |> Ash.Query.load(author_bios: :full_name)
+               |> Ash.read!()
+    end
+
+    test "can load calculations through an aggregate on a related resource" do
+      assert [%{posts: [%{author_bio: %{full_name: "donald duck"}}]}] =
+               Author
+               |> Ash.Query.load(posts: [author_bio: :full_name])
+               |> Ash.read!()
+    end
+
+    test "loading through a count aggregate is still an invalid load" do
+      assert_raise Ash.Error.Invalid, ~r/is not a valid load/, fn ->
+        Author
+        |> Ash.Query.load(posts_count: :full_name)
+        |> Ash.read!()
+      end
     end
   end
 
