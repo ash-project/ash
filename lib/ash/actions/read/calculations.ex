@@ -1842,28 +1842,55 @@ defmodule Ash.Actions.Read.Calculations do
         else
           current_load = query.load[relationship.name]
 
-          if current_load && !authorize? do
-            merged_load =
-              if compatible_relationships?(current_load, further) do
-                merge_query_load(
-                  current_load,
-                  further,
-                  relationship.domain || domain,
-                  calc_path,
-                  calc_name,
-                  calc_load,
-                  relationship_path ++ [relationship.name],
-                  initial_data,
-                  strict_loads?,
-                  reuse_values?,
-                  authorize?
-                )
+          # The dependency can use the query's own load of the relationship when that load reads
+          # what the dependency would: both unauthorized, or both authorized for the same actor
+          # because the calculation is `authorize?: true`. A trusted calculation in an
+          # authorized query reads on its own, and sees records the actor cannot.
+          same_read? =
+            current_load &&
+              if authorize? do
+                authorize_relationships? &&
+                  !loaded_on_records?(initial_data, relationship_path ++ [relationship.name]) &&
+                  same_authorized_read?(current_load, further)
+              else
+                compatible_relationships?(current_load, further)
               end
 
-            # A dependency that cannot be merged into the load reads on its own.
-            if merged_load && merged_load.valid? do
+          merged_load =
+            if same_read? do
+              merge_query_load(
+                current_load,
+                further,
+                relationship.domain || domain,
+                calc_path,
+                calc_name,
+                calc_load,
+                relationship_path ++ [relationship.name],
+                initial_data,
+                strict_loads?,
+                reuse_values?,
+                authorize?,
+                authorize_relationships?
+              )
+            end
+
+          cond do
+            # An unauthorized load takes on what the dependency needs.
+            merged_load && merged_load.valid? && !authorize? ->
               %{query | load: Keyword.put(query.load, relationship.name, merged_load)}
-            else
+
+            # An authorized load is the actor's, and stays as it is: the dependency uses it only
+            # if it already has all the dependency needs, so that merging changes nothing.
+            merged_load && merged_load.valid? &&
+                unchanged?(
+                  with_default_select(current_load, relationship),
+                  with_default_select(merged_load, relationship)
+                ) ->
+              query
+
+            # Any other dependency, also one that cannot be merged into the load, reads on its
+            # own.
+            current_load || authorize? ->
               add_new_relationship_calc(
                 relationship,
                 query,
@@ -1879,27 +1906,9 @@ defmodule Ash.Actions.Read.Calculations do
                 further,
                 authorize_relationships?
               )
-            end
-          else
-            if authorize? do
-              add_new_relationship_calc(
-                relationship,
-                query,
-                domain,
-                calc_name,
-                dep_source,
-                calc_load,
-                calc_path,
-                strict_loads?,
-                relationship_path,
-                initial_data,
-                reuse_values?,
-                further,
-                authorize_relationships?
-              )
-            else
+
+            true ->
               Ash.Query.load(query, [{relationship.name, further}], strict?: strict_loads?)
-            end
           end
         end
 
@@ -2298,6 +2307,13 @@ defmodule Ash.Actions.Read.Calculations do
     false
   end
 
+  # A relationship the records already have may be kept as it is (`lazy?`) or have its values
+  # reused (`reuse_values?`), so a load of it can't be shown to be the actor's own read.
+  defp loaded_on_records?({:ok, records}, path),
+    do: Ash.Resource.loaded?(records, path, lists: :any)
+
+  defp loaded_on_records?(:error, _path), do: false
+
   defp add_calculation_dependency(query, nil, _dest), do: query
 
   defp add_calculation_dependency(query, source, dest) do
@@ -2357,6 +2373,94 @@ defmodule Ash.Actions.Read.Calculations do
     left.resource == right.resource and
       left.filter == right.filter and
       left.sort == right.sort
+  end
+
+  # The fields a dependency's merge into a load may change: `unchanged?/2` checks that it did not,
+  # and `read_context/1` what the context may differ in.
+  @merged_fields [:load, :calculations, :aggregates, :load_through, :select, :context]
+
+  # Two authorized reads by the same actor return the same records only if they are the same
+  # read: every field but the merged ones is equal, and neither query is invalid. A field added to
+  # `Ash.Query` later keeps two loads apart until it is listed above.
+  defp same_authorized_read?(left, right) do
+    left.valid? and right.valid? and
+      Map.drop(Map.from_struct(left), @merged_fields) ==
+        Map.drop(Map.from_struct(right), @merged_fields) and
+      read_context(left) == read_context(right)
+  end
+
+  # Whether merging a dependency into a load left the load as it was, all the way down. A
+  # difference this does not know about counts as a change, which costs a second read. Equal parts
+  # are not walked, so what they hold, such as an actor or an improper list, does not matter.
+  defp unchanged?(same, same), do: true
+
+  defp unchanged?(%Ash.Query{} = load, %Ash.Query{} = merged),
+    do: unchanged?(comparable_query(load), comparable_query(merged))
+
+  defp unchanged?(%{} = left, %{} = right) when map_size(left) == map_size(right) do
+    Enum.all?(Map.keys(left), fn key ->
+      is_map_key(right, key) and unchanged?(Map.fetch!(left, key), Map.fetch!(right, key))
+    end)
+  end
+
+  defp unchanged?([left | lefts], [right | rights]),
+    do: unchanged?(left, right) and unchanged?(lefts, rights)
+
+  defp unchanged?(left, right) when is_tuple(left) and is_tuple(right),
+    do: unchanged?(Tuple.to_list(left), Tuple.to_list(right))
+
+  defp unchanged?(_, _), do: false
+
+  # A query as a plain map, without what a merge changes that no read of records looks at: the
+  # order of the select, and what `read_context/1` drops from the context.
+  defp comparable_query(query) do
+    query
+    |> Map.from_struct()
+    |> Map.merge(%{
+      select: query.select && MapSet.new(query.select),
+      context: read_context(query)
+    })
+  end
+
+  # A merge turns a `nil` select into the default attributes. The two read the same, unless a
+  # preparation selects: that replaces a `nil` select, and only adds to any other.
+  defp with_default_select(%{select: nil} = query, relationship) do
+    if prepared?(relationship) do
+      query
+    else
+      select = Ash.Resource.Info.selected_by_default_attribute_names(query.resource)
+      %{query | select: Enum.to_list(select)}
+    end
+  end
+
+  defp with_default_select(query, _relationship), do: query
+
+  # Whether the read of a relationship may run preparations. The read action of a relationship
+  # with a `through` path depends on the path, so such a relationship counts as prepared.
+  defp prepared?(%{through: through}) when is_list(through), do: true
+
+  defp prepared?(%{destination: destination} = relationship) do
+    action =
+      if relationship.read_action do
+        Ash.Resource.Info.action(destination, relationship.read_action)
+      else
+        Ash.Resource.Info.primary_action!(destination, :read)
+      end
+
+    action.preparations != [] or Ash.Resource.Info.preparations(destination) != []
+  end
+
+  # A load's context, less what calculations sharing the load have added to it: the fields they
+  # asked it for, and the record of which calculation depends on which, which no read of records
+  # looks at. Any other difference, even a key nothing reads, keeps two loads apart: that errs
+  # toward a second read.
+  defp read_context(%{context: context}) do
+    context = Map.delete(context, :calculation_dependencies)
+
+    case Map.delete(context[:private] || %{}, :depended_on_fields) do
+      private when map_size(private) == 0 -> Map.delete(context, :private)
+      private -> Map.put(context, :private, private)
+    end
   end
 
   defp merge_load_through(
