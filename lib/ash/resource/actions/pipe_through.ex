@@ -36,10 +36,6 @@ defmodule Ash.Resource.Actions.PipeThrough do
     ]
   ]
 
-  @doc """
-  Returns the DSL option schema for `pipe_through` declarations.
-
-  See [Using pipelines in actions](/documentation/topics/actions/actions.md#using-pipelines-in-actions).
-  """
+  @doc false
   def schema, do: @schema
 end

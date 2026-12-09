@@ -54,11 +54,7 @@ defmodule Ash.Resource.CalculationInterface do
     ]
   ]
 
-  @doc """
-  Returns the DSL option schema for `define_calculation` declarations in a code interface.
-
-  See [Code interfaces](/documentation/topics/resources/code-interfaces.md) for usage.
-  """
+  @doc false
   def schema, do: @schema
 
   def transform(%{name: name, calculation: nil} = interface) do

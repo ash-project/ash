@@ -25,6 +25,10 @@ defprotocol Ash.ToTenant do
   `organization.schema`.
   """
 
+  @typedoc """
+  A tenant identifier or a value that implements `Ash.ToTenant` to
+  produce an identifier for the target resource.
+  """
   @type t :: term()
 
   @doc """

@@ -30,11 +30,7 @@ defmodule Ash.Resource.Interface.CustomInput do
   """
   @type t :: %__MODULE__{__spark_metadata__: Spark.Dsl.Entity.spark_meta()}
 
-  @doc """
-  Returns the DSL option schema for `custom_input` declarations in code interfaces.
-
-  See [Code interfaces](/documentation/topics/resources/code-interfaces.md) for usage.
-  """
+  @doc false
   def schema do
     [
       name: [

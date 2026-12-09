@@ -200,7 +200,8 @@ defmodule Ash.Resource.Preparation do
 
   @doc """
   Sets up a module-based preparation with defaults for `c:init/1`,
-  `c:supports/1`, and `c:temporal_safe?/1`.
+  `c:supports/1`, and `c:temporal_safe?/1`. It imports `Ash.Expr` and requires
+  `Ash.Query`.
 
   Implement `c:prepare/3` and register the module with `prepare` in the
   resource or action. Pass implementation options with `prepare {module, opts}`.

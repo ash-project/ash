@@ -115,12 +115,7 @@ defmodule Ash.Resource.Relationships.HasMany do
   @doc false
   def opt_schema, do: @opt_schema
 
-  @doc """
-  Normalizes a manual relationship loader to `{module, opts}`.
-
-  A bare module receives an empty options list. The module implements
-  `Ash.Resource.ManualRelationship`.
-  """
+  @doc false
   def manual({module, opts}) when is_atom(module) and is_list(opts),
     do: {:ok, {module, opts}}
 

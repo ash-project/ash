@@ -104,7 +104,7 @@ defmodule Ash.Resource.Validation do
   for checks that need to run as part of an atomic update.
   """
   @callback validate(
-              changeset_query_or_input :: Ash.Changeset.t() | Ash.ActionInput.t(),
+              changeset_query_or_input :: Ash.Changeset.t() | Ash.Query.t() | Ash.ActionInput.t(),
               opts :: Keyword.t(),
               context :: Context.t()
             ) ::
@@ -128,7 +128,7 @@ defmodule Ash.Resource.Validation do
   while building the atomic check.
   """
   @callback atomic(
-              changeset_query_or_input :: Ash.Changeset.t() | Ash.ActionInput.t(),
+              changeset_query_or_input :: Ash.Changeset.t() | Ash.Query.t() | Ash.ActionInput.t(),
               opts :: Keyword.t(),
               context :: Context.t()
             ) ::
@@ -263,7 +263,8 @@ defmodule Ash.Resource.Validation do
   @action_schema Keyword.delete(@schema, :on)
 
   @doc """
-  Sets up a module-based resource validation.
+  Sets up a module-based resource validation, imports `Ash.Expr`, and
+  requires `Ash.Query`.
 
   Implement `c:validate/3`, `c:batch_validate/3`, or `c:atomic/3` for the
   execution paths you support. The default `c:supports/1` accepts changesets.

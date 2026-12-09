@@ -538,10 +538,14 @@ defmodule Ash.Tracer do
   or a zero-arity function returning a map. The function is evaluated only if
   at least one supplied tracer accepts the type.
 
+  Returns `:ok` after dispatching the metadata or when given `nil` as the
+  tracer argument. If the supplied tracer or list accepts no spans of this
+  type, returns `nil`.
+
       Ash.Tracer.set_metadata(tracer, :custom, fn -> %{source: :import} end)
   """
   @spec set_metadata(nil | module() | [module()], span_type(), metadata() | (-> metadata())) ::
-          :ok
+          :ok | nil
   def set_metadata(nil, _type, _metadata), do: :ok
 
   def set_metadata(tracers, type, metadata) when is_list(tracers) do

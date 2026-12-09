@@ -93,11 +93,7 @@ defmodule Ash.Resource.Identity do
     ]
   ]
 
-  @doc """
-  Returns the DSL option schema for `identity` declarations.
-
-  See [Identities](/documentation/topics/resources/identities.md) for usage.
-  """
+  @doc false
   def schema, do: @schema
 
   @typedoc """

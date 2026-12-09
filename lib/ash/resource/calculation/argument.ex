@@ -62,10 +62,6 @@ defmodule Ash.Resource.Calculation.Argument do
     ]
   ]
 
-  @doc """
-  Returns the DSL option schema for arguments declared on a calculation.
-
-  See [Calculations](/documentation/topics/resources/calculations.md) for usage.
-  """
+  @doc false
   def schema, do: @schema
 end

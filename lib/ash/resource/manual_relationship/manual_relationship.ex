@@ -50,8 +50,11 @@ defmodule Ash.Resource.ManualRelationship do
 
   Return `{:ok, results}` with one result per input record in the same
   order. A to-many result is a list of related records and a to-one result
-  is a related record or `nil`. A map keyed by source record ID is also
-  supported. Return `{:error, error}` on failure.
+  is a related record or `nil`. Return `{:error, error}` on failure.
+
+  Returning a map keyed by the source record's primary key is deprecated.
+  Map keys can be the attribute value for a single-attribute primary key,
+  or a map of the primary key attributes and values.
 
   Use `context.query` to honor the caller's requested filters and sort.
   When reading through Ash, pass `scope: context` to carry the actor,

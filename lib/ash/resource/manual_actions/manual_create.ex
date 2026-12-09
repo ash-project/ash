@@ -25,6 +25,10 @@ defmodule Ash.Resource.ManualCreate do
       source_context: %{}
     ]
 
+    @typedoc """
+    Context passed to `c:Ash.Resource.ManualCreate.create/3`. It carries the
+    actor, tenant, requested selection, and any upsert settings.
+    """
     @type t :: %__MODULE__{
             actor: any(),
             select: list(atom),
@@ -62,6 +66,10 @@ defmodule Ash.Resource.ManualCreate do
       source_context: %{}
     ]
 
+    @typedoc """
+    Context passed to `c:Ash.Resource.ManualCreate.bulk_create/3`. It carries
+    the create settings and flags for returning records, errors, and notifications.
+    """
     @type t :: %__MODULE__{
             actor: any(),
             select: list(atom),
@@ -114,7 +122,7 @@ defmodule Ash.Resource.ManualCreate do
   @callback bulk_create(
               changesets :: Enumerable.t(Ash.Changeset.t()),
               opts :: Keyword.t(),
-              context :: Context.t()
+              context :: BulkContext.t()
             ) ::
               list(
                 :ok

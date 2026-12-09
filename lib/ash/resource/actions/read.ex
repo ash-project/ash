@@ -242,10 +242,6 @@ defmodule Ash.Resource.Actions.Read do
   @doc false
   def opt_schema, do: @opt_schema
 
-  @doc """
-  Returns the DSL option schema for the `pagination` section of a read action.
-
-  See [Pagination](/documentation/topics/advanced/pagination.livemd) for usage.
-  """
+  @doc false
   def pagination_schema, do: @pagination_schema
 end

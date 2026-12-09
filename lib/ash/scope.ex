@@ -149,6 +149,10 @@ defmodule Ash.Scope do
     |> Keyword.merge(overrides)
   end
 
+  @typedoc """
+  A value that supplies action options through `Ash.Scope.ToOpts`.
+  Pass it as `:scope` when building or running an Ash action.
+  """
   @type t :: Ash.Scope.ToOpts.t()
 
   defprotocol ToOpts do
@@ -171,6 +175,10 @@ defmodule Ash.Scope do
     - [Action context](/documentation/topics/actions/actions.md#context) for sharing data with nested actions
     """
 
+    @typedoc """
+    A value handled by an implementation of this protocol. Ash supplies
+    implementations for plain maps and action callback contexts.
+    """
     @type t :: term()
 
     @doc "Extracts the actor from the scope"

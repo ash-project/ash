@@ -530,10 +530,13 @@ defmodule Ash.Resource.Change do
   @doc """
   Sets up a module-based resource change.
 
-  Implement `c:change/3`, `c:batch_change/3`, or `c:atomic/3`. Declare the
-  module with `change MyApp.Publish` or pass change-specific options with
-  `change {MyApp.Publish, status: :published}`. The `use` macro takes no
-  configuration options.
+  Defines overridable defaults for `c:init/1`, `c:batch_callbacks?/3`, and
+  `c:temporal_safe?/1`. It imports `Ash.Expr` and requires `Ash.Query`.
+
+  Compilation requires at least one of `c:change/3`, `c:batch_change/3`,
+  or `c:atomic/3`. Declare the module with `change MyApp.Publish` or pass
+  change-specific options with `change {MyApp.Publish, status: :published}`.
+  The `use` macro takes no configuration options.
 
   See [Changes](/documentation/topics/resources/changes.md).
   """

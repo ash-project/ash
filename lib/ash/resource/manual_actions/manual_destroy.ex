@@ -102,7 +102,7 @@ defmodule Ash.Resource.ManualDestroy do
   @callback bulk_destroy(
               changesets :: Enumerable.t(Ash.Changeset.t()),
               opts :: Keyword.t(),
-              context :: Context.t()
+              context :: BulkContext.t()
             ) ::
               list(
                 :ok

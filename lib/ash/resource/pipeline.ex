@@ -41,10 +41,6 @@ defmodule Ash.Resource.Pipeline do
     ]
   ]
 
-  @doc """
-  Returns the DSL option schema for named `pipeline` declarations.
-
-  See [Defining pipelines](/documentation/topics/actions/actions.md#defining-pipelines).
-  """
+  @doc false
   def schema, do: @schema
 end

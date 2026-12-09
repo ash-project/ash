@@ -2704,7 +2704,8 @@ defmodule Ash.Changeset do
 
   Both options default to `false`. See `atomic_set/2` for applying multiple sets.
   """
-  @spec atomic_set(t(), atom(), {:atomic, Ash.Expr.t()} | Ash.Expr.t()) :: t()
+  @spec atomic_set(t(), atom(), {:atomic, Ash.Expr.t()} | Ash.Expr.t(), Keyword.t()) ::
+          t() | {:not_atomic, String.t()}
   def atomic_set(changeset, key, value, opts \\ [])
 
   def atomic_set(%{action_type: :update} = changeset, key, value, opts) do
@@ -5732,8 +5733,8 @@ defmodule Ash.Changeset do
   Sets the changeset's action timeout in milliseconds.
 
   If `timeout` is `nil`, the changeset uses the supplied fallback. When both
-  values are `nil`, the timeout is left unset on the changeset and the action
-  can use its configured timeout.
+  values are `nil`, any existing changeset timeout is cleared. The write runs
+  without an Ash timeout unless a timeout is supplied when calling the action.
 
   See [Timeouts](/documentation/topics/advanced/timeouts.md) for configuration
   and supported data layers.

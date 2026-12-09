@@ -151,6 +151,12 @@ defmodule Ash.Resource.Calculation do
       source_context: %{}
     ]
 
+    @typedoc """
+    Context passed to calculation callbacks. `:arguments` contains the resolved
+    calculation arguments, and `:type` and `:constraints` describe the result.
+    Pass `scope: context` to a nested Ash action to carry over the actor,
+    tenant, and shared context.
+    """
     @type t :: %__MODULE__{
             actor: term | nil,
             tenant: term(),
@@ -165,6 +171,11 @@ defmodule Ash.Resource.Calculation do
           }
   end
 
+  @typedoc """
+  A named calculation defined on a resource. It records the implementation,
+  result type, argument declarations, and load dependencies. Inspect a
+  calculation with `Ash.Resource.Info.calculation/2`.
+  """
   @type t :: %__MODULE__{
           allow_nil?: boolean,
           arguments: [__MODULE__.Argument.t()],
@@ -185,6 +196,9 @@ defmodule Ash.Resource.Calculation do
           __spark_metadata__: Spark.Dsl.Entity.spark_meta()
         }
 
+  @typedoc """
+  A calculation implementation module or a `{module, opts}` tuple.
+  """
   @type ref :: {module(), Keyword.t()} | module()
 
   @doc """
@@ -236,6 +250,10 @@ defmodule Ash.Resource.Calculation do
     end
   end
 
+  @typedoc """
+  Options supplied when configuring a calculation implementation. See
+  `c:init/1` for normalization and the callback context for runtime arguments.
+  """
   @type opts :: Keyword.t()
 
   @doc """
@@ -335,12 +353,7 @@ defmodule Ash.Resource.Calculation do
 
   @optional_callbacks expression: 2, calculate: 3
 
-  @doc """
-  Returns the option schema for calculation definitions in the resource DSL.
-
-  See `d:Ash.Resource.Dsl.calculations.calculate` for the supported options
-  when declaring a calculation.
-  """
+  @doc false
   def schema, do: @schema
 
   @doc false

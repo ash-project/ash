@@ -22,11 +22,7 @@ defmodule Ash.Resource.Actions.Metadata do
   """
   @type t :: %__MODULE__{__spark_metadata__: Spark.Dsl.Entity.spark_meta()}
 
-  @doc """
-  Returns the DSL option schema for `metadata` declarations on resource actions.
-
-  See [Actions](/documentation/topics/actions/actions.md) for usage.
-  """
+  @doc false
   def schema do
     [
       name: [

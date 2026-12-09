@@ -98,7 +98,7 @@ defmodule Ash.Resource.ManualUpdate do
   @callback bulk_update(
               changesets :: Enumerable.t(Ash.Changeset.t()),
               opts :: Keyword.t(),
-              context :: Context.t()
+              context :: BulkContext.t()
             ) ::
               list(
                 :ok
