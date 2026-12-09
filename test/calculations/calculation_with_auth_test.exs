@@ -323,6 +323,73 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
     end
   end
 
+  defmodule Address do
+    @moduledoc false
+    use Ash.Resource, data_layer: :embedded
+
+    attributes do
+      attribute :street, :string, public?: true
+    end
+
+    calculations do
+      calculate :formatted, :string, expr(street <> "!") do
+        public? true
+      end
+    end
+  end
+
+  defmodule Home do
+    @moduledoc false
+    use Ash.Resource.Calculation
+
+    @impl true
+    def load(_query, _opts, _context), do: [:address]
+
+    @impl true
+    def calculate(authors, _opts, _context), do: {:ok, Enum.map(authors, & &1.address)}
+  end
+
+  defmodule HomeMap do
+    @moduledoc false
+    use Ash.Resource.Calculation
+
+    @impl true
+    def load(_query, _opts, _context), do: [:address]
+
+    @impl true
+    def calculate(authors, _opts, _context), do: {:ok, Enum.map(authors, &%{a: &1.address})}
+  end
+
+  # A type that loads through and cannot merge loads: it has no `merge_load/4`.
+  defmodule Tagged do
+    @moduledoc false
+    use Ash.Type
+
+    @impl true
+    def storage_type(_), do: :string
+
+    @impl true
+    def cast_input(value, _), do: {:ok, value}
+
+    @impl true
+    def cast_stored(value, _), do: {:ok, value}
+
+    @impl true
+    def dump_to_native(value, _), do: {:ok, value}
+
+    @impl true
+    def can_load?(_), do: true
+
+    @impl true
+    def load(values, load, _constraints, _context) do
+      {:ok,
+       Enum.map(values, fn value ->
+         [value | _] = String.split(value, "+")
+         "#{value}+#{Enum.join(load, ",")}"
+       end)}
+    end
+  end
+
   defmodule Author do
     @moduledoc false
     use Ash.Resource,
@@ -338,6 +405,8 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
       uuid_primary_key :id
       attribute :name, :string, public?: true
       attribute :visible, :boolean, public?: true, default: true
+      attribute :address, Address, public?: true
+      attribute :tag, :union, public?: true, constraints: [types: [tag: [type: Tagged]]]
     end
 
     relationships do
@@ -395,6 +464,30 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
                 :boolean,
                 expr(exists(edited_posts, gated_author_name == "g2")) do
         public? true
+      end
+
+      calculate :home, Address, Home do
+        public? true
+      end
+
+      calculate :home_map, :map, HomeMap do
+        public? true
+        constraints fields: [a: [type: Address]]
+      end
+
+      for {name, load} <- [
+            home_street: [a: [:formatted]],
+            other_home_street: [a: [:formatted]],
+            home_address: [a: []]
+          ] do
+        calculate name,
+                  :string,
+                  fn authors, _ ->
+                    Enum.map(authors, &(&1.home_map.a && &1.home_map.a.street))
+                  end do
+          public? true
+          load home_map: {%{}, load}
+        end
       end
     end
 
@@ -657,6 +750,38 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
         public? true
         authorize? true
       end
+
+      calculate :loaded_author_street,
+                :string,
+                fn posts, _ ->
+                  Enum.map(posts, &(&1.author && &1.author.address.formatted))
+                end do
+        public? true
+        authorize? true
+        load author: [address: [:formatted]]
+      end
+
+      calculate :loaded_author_home_street,
+                :string,
+                fn posts, _ ->
+                  Enum.map(posts, &(&1.author && &1.author.home.formatted))
+                end do
+        public? true
+        authorize? true
+        load author: [home: {%{}, [:formatted]}]
+      end
+
+      for {name, load} <- [loaded_author_tag: :x, loaded_author_other_tag: :y] do
+        calculate name,
+                  :string,
+                  fn posts, _ ->
+                    Enum.map(posts, &(&1.author && &1.author.tag && &1.author.tag.value))
+                  end do
+          public? true
+          authorize? true
+          load author: [tag: [tag: [load]]]
+        end
+      end
     end
 
     policies do
@@ -740,6 +865,24 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
   end
 
   defp titles(posts), do: Enum.map(posts, & &1.title)
+
+  defp post_with_addressed_author do
+    author =
+      Ash.create!(Author, %{name: "d", address: %{street: "x"}, tag: "t"}, authorize?: false)
+
+    Ash.create!(Post, %{title: "4", author_id: author.id}, authorize?: false)
+  end
+
+  # How many reads of `resource` the traced action ran, its loads included.
+  defp reads_of(resource) do
+    name = "domain:#{Ash.Resource.Info.short_name(resource)}.read"
+
+    Ash.Tracer.Simple.gather_spans()
+    |> spans()
+    |> Enum.count(&(&1.type == :action and &1.name == name))
+  end
+
+  defp spans(spans), do: Enum.flat_map(spans, &[&1 | spans(&1.spans)])
 
   describe "sort_input on a related field" do
     setup :create_posts
@@ -986,6 +1129,115 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
 
       assert [nil, "b", nil] = Enum.map(posts, & &1.loaded_author_name)
       assert [nil, "b", nil] = Enum.map(posts, &(&1.author && &1.author.name))
+    end
+
+    for authorize? <- [true, false] do
+      test "a relationship dependency keeps what it loads through an attribute (authorize?: #{authorize?})" do
+        post = post_with_addressed_author()
+
+        assert [%{loaded_author_street: "x!"}] =
+                 Post
+                 |> Ash.Query.filter(id == ^post.id)
+                 |> Ash.Query.load([:loaded_author_street, :author])
+                 |> Ash.read!(authorize?: unquote(authorize?))
+      end
+
+      test "a relationship dependency keeps what it loads through a calculation (authorize?: #{authorize?})" do
+        post = post_with_addressed_author()
+
+        assert [%{loaded_author_home_street: "x!"}] =
+                 Post
+                 |> Ash.Query.filter(id == ^post.id)
+                 |> Ash.Query.load([:loaded_author_home_street, :author])
+                 |> Ash.read!(authorize?: unquote(authorize?))
+      end
+    end
+
+    test "a relationship dependency keeps what it loads through a calculation the load has under another name" do
+      post = post_with_addressed_author()
+      author = Ash.Query.calculate(Author, :my_home, Address, Home)
+
+      assert [%{loaded_author_home_street: "x!"} = loaded] =
+               Post
+               |> Ash.Query.filter(id == ^post.id)
+               |> Ash.Query.load([:loaded_author_home_street, author: author])
+               |> Ash.read!(authorize?: false)
+
+      assert %{street: "x", formatted: %Ash.NotLoaded{}} = loaded.author.calculations.my_home
+    end
+
+    test "a relationship dependency shares a load of the same thing through a type that cannot merge loads" do
+      post = post_with_addressed_author()
+
+      assert [%{loaded_author_tag: "t+x", author: %{tag: %{value: "t+x"}}}] =
+               Post
+               |> Ash.Query.filter(id == ^post.id)
+               |> Ash.Query.load([:loaded_author_tag, author: [tag: [tag: [:x]]]])
+               |> Ash.read!(authorize?: false, tracer: Ash.Tracer.Simple)
+
+      assert reads_of(Author) == 1
+    end
+
+    test "a relationship dependency reads on its own when a type cannot merge what it loads through" do
+      post = post_with_addressed_author()
+
+      assert [%{loaded_author_tag: "t+x", author: %{tag: %{value: "t+y"}}}] =
+               Post
+               |> Ash.Query.filter(id == ^post.id)
+               |> Ash.Query.load([:loaded_author_tag, author: [tag: [tag: [:y]]]])
+               |> Ash.read!(authorize?: false, tracer: Ash.Tracer.Simple)
+
+      assert reads_of(Author) == 2
+    end
+
+    for authorize? <- [true, false] do
+      test "relationship dependencies read apart when a type cannot merge what they load through (authorize?: #{authorize?})" do
+        post = post_with_addressed_author()
+
+        assert [%{loaded_author_tag: "t+x", loaded_author_other_tag: "t+y"}] =
+                 Post
+                 |> Ash.Query.filter(id == ^post.id)
+                 |> Ash.Query.load([:loaded_author_tag, :loaded_author_other_tag])
+                 |> Ash.read!(authorize?: unquote(authorize?), tracer: Ash.Tracer.Simple)
+
+        assert reads_of(Author) == 2
+      end
+
+      test "calculations load the same thing through a calculation whose type cannot merge loads (authorize?: #{authorize?})" do
+        post_with_addressed_author()
+
+        assert [%{home_street: "x", other_home_street: "x"}] =
+                 Author
+                 |> Ash.Query.filter(name == "d")
+                 |> Ash.Query.load([:home_street, :other_home_street])
+                 |> Ash.read!(authorize?: unquote(authorize?))
+      end
+    end
+
+    test "relationship dependencies read apart when a type cannot merge what they load through a relationship the records have" do
+      post = post_with_addressed_author()
+
+      assert [%{loaded_author_tag: "t+x", loaded_author_other_tag: "t+y"}] =
+               Post
+               |> Ash.Query.filter(id == ^post.id)
+               |> Ash.Query.load(:author)
+               |> Ash.read!(authorize?: false)
+               |> Ash.load!([:loaded_author_tag, :loaded_author_other_tag],
+                 reuse_values?: true,
+                 authorize?: false
+               )
+    end
+
+    test "calculations that load different things through a type that cannot merge loads are an error" do
+      post_with_addressed_author()
+
+      assert {:error, error} =
+               Author
+               |> Ash.Query.filter(name == "d")
+               |> Ash.Query.load([:home_street, :home_address])
+               |> Ash.read(authorize?: false)
+
+      assert Exception.message(error) =~ "cannot merge loads"
     end
 
     test "relationships they load are not authorized when the query is not authorized" do
