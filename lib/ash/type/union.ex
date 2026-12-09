@@ -664,6 +664,7 @@ defmodule Ash.Type.Union do
                      ) do
                   {:ok, merged} -> {:cont, {:ok, merged}}
                   {:error, error} -> {:halt, {:error, error}}
+                  :error -> {:halt, :error}
                 end
               end
             end)
@@ -678,6 +679,9 @@ defmodule Ash.Type.Union do
 
         {:error, error} ->
           {:halt, {:error, error}}
+
+        :error ->
+          {:halt, :error}
       end
     end)
   end
