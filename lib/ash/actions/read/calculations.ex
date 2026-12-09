@@ -1644,28 +1644,47 @@ defmodule Ash.Actions.Read.Calculations do
         else
           current_load = query.load[relationship.name]
 
-          if current_load && !authorize? do
-            merged_load =
-              if compatible_relationships?(current_load, further) do
-                merge_query_load(
-                  current_load,
-                  further,
-                  relationship.domain || domain,
-                  calc_path,
-                  calc_name,
-                  calc_load,
-                  relationship_path ++ [relationship.name],
-                  initial_data,
-                  strict_loads?,
-                  reuse_values?,
-                  authorize?
-                )
+          # The dependency joins the query's own load of the relationship when that load reads
+          # what the dependency would: both unauthorized, or both authorized for the same actor
+          # because the calculation is `authorize?: true`. A trusted calculation in an
+          # authorized query reads on its own, and sees records the actor cannot.
+          same_read? =
+            current_load &&
+              if authorize? do
+                authorize_relationships? &&
+                  !loaded_on_records?(initial_data, relationship_path ++ [relationship.name]) &&
+                  same_authorized_read?(current_load, further)
+              else
+                compatible_relationships?(current_load, further)
               end
 
-            # A dependency that cannot be merged into the load reads on its own.
-            if merged_load && merged_load.valid? do
+          merged_load =
+            if same_read? do
+              merge_query_load(
+                current_load,
+                further,
+                relationship.domain || domain,
+                calc_path,
+                calc_name,
+                calc_load,
+                relationship_path ++ [relationship.name],
+                initial_data,
+                strict_loads?,
+                reuse_values?,
+                authorize?,
+                authorize_relationships?
+              )
+            end
+
+          cond do
+            # A dependency that cannot be merged into the load reads on its own. An authorized
+            # load returns what the actor asked for and no more, so the dependency joins it only
+            # if that adds nothing to what it returns.
+            merged_load && merged_load.valid? &&
+                !(authorize? && widens?(current_load, merged_load)) ->
               %{query | load: Keyword.put(query.load, relationship.name, merged_load)}
-            else
+
+            current_load || authorize? ->
               add_new_relationship_calc(
                 relationship,
                 query,
@@ -1681,27 +1700,9 @@ defmodule Ash.Actions.Read.Calculations do
                 further,
                 authorize_relationships?
               )
-            end
-          else
-            if authorize? do
-              add_new_relationship_calc(
-                relationship,
-                query,
-                domain,
-                calc_name,
-                dep_source,
-                calc_load,
-                calc_path,
-                strict_loads?,
-                relationship_path,
-                initial_data,
-                reuse_values?,
-                further,
-                authorize_relationships?
-              )
-            else
+
+            true ->
               Ash.Query.load(query, [{relationship.name, further}], strict?: strict_loads?)
-            end
           end
         end
 
@@ -2094,6 +2095,13 @@ defmodule Ash.Actions.Read.Calculations do
     false
   end
 
+  # A relationship the records already have may be kept as it is (`lazy?`) or have its values
+  # reused (`reuse_values?`), so a load of it can't be shown to be the actor's own read.
+  defp loaded_on_records?({:ok, records}, path),
+    do: Ash.Resource.loaded?(records, path, lists: :any)
+
+  defp loaded_on_records?(:error, _path), do: false
+
   defp add_calculation_dependency(query, nil, _dest), do: query
 
   defp add_calculation_dependency(query, source, dest) do
@@ -2153,6 +2161,65 @@ defmodule Ash.Actions.Read.Calculations do
     left.resource == right.resource and
       left.filter == right.filter and
       left.sort == right.sort
+  end
+
+  # The fields a dependency's merge into a load changes: `widens?/2` checks what that adds, and
+  # `read_context/1` what the context may differ in.
+  @merged_fields [:load, :calculations, :aggregates, :load_through, :select, :context]
+
+  # Two authorized reads by the same actor return the same records only if they are the same
+  # read: every field but the merged ones is equal, and neither query is invalid. A field added to
+  # `Ash.Query` later keeps two loads apart until it is listed above.
+  defp same_authorized_read?(left, right) do
+    left.valid? and right.valid? and
+      Map.drop(Map.from_struct(left), @merged_fields) ==
+        Map.drop(Map.from_struct(right), @merged_fields) and
+      read_context(left) == read_context(right)
+  end
+
+  defp widens?(load, merged_load), do: returned_fields(load) != returned_fields(merged_load)
+
+  # What a load puts on the records it returns: its attributes, its calculations and aggregates
+  # other than calculation dependencies, and, all the way down, what its relationships return and
+  # what its fields load through.
+  defp returned_fields(%Ash.Query{} = query) do
+    %{
+      select:
+        MapSet.new(
+          query.select || Ash.Resource.Info.selected_by_default_attribute_names(query.resource)
+        ),
+      calculations: returned_keys(query.calculations),
+      aggregates: returned_keys(query.aggregates),
+      load: Map.new(query.load, fn {name, related} -> {name, returned_fields(related)} end),
+      load_through:
+        for {type, fields} <- query.load_through,
+            {name, further} <- fields,
+            !calculation_dependency?(name),
+            into: %{} do
+          {{type, name}, returned_fields(further)}
+        end
+    }
+  end
+
+  defp returned_fields(further), do: further
+
+  defp returned_keys(fields) do
+    for {name, _} <- fields, !calculation_dependency?(name), into: MapSet.new(), do: name
+  end
+
+  defp calculation_dependency?(name), do: match?({:__calc_dep__, _}, name)
+
+  # A load's context, less what calculations sharing the load have added to it: the fields they
+  # asked it for, and the record of which calculation depends on which, which no read of records
+  # looks at. Any other difference, even a key nothing reads, keeps two loads apart: that errs
+  # toward a second read.
+  defp read_context(%{context: context}) do
+    context = Map.delete(context, :calculation_dependencies)
+
+    case Map.delete(context[:private] || %{}, :depended_on_fields) do
+      private when map_size(private) == 0 -> Map.delete(context, :private)
+      private -> Map.put(context, :private, private)
+    end
   end
 
   defp merge_load_through(

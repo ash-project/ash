@@ -635,6 +635,39 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
     end
   end
 
+  defmodule SecretOf do
+    @moduledoc false
+    use Ash.Resource.Calculation
+
+    @impl true
+    def load(_query, _opts, _context), do: [secret_author: [:secret]]
+
+    @impl true
+    def calculate(records, _opts, _context) do
+      {:ok,
+       Enum.map(records, fn record ->
+         case record.secret_author do
+           %{secret: %Ash.ForbiddenField{}} -> "forbidden"
+           %{secret: secret} -> secret
+           nil -> nil
+         end
+       end)}
+    end
+  end
+
+  defmodule CommentBodies do
+    @moduledoc false
+    use Ash.Resource.Calculation
+
+    @impl true
+    def load(_query, _opts, _context), do: [comments: [:body]]
+
+    @impl true
+    def calculate(records, _opts, _context) do
+      {:ok, Enum.map(records, &(&1.comments |> Enum.map(fn c -> c.body end) |> Enum.sort()))}
+    end
+  end
+
   defmodule Post do
     @moduledoc false
     use Ash.Resource,
@@ -751,6 +784,25 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
         authorize? true
       end
 
+      calculate :loaded_secret, :string, SecretOf do
+        public? true
+        authorize? true
+      end
+
+      calculate :loaded_comment_bodies, {:array, :string}, CommentBodies do
+        public? true
+        authorize? true
+      end
+
+      calculate :loaded_author_byline,
+                :string,
+                fn posts, _ ->
+                  Enum.map(posts, &(&1.loaded_author_name && "by #{&1.loaded_author_name}"))
+                end do
+        public? true
+        load [:loaded_author_name]
+      end
+
       calculate :loaded_author_street,
                 :string,
                 fn posts, _ ->
@@ -771,6 +823,16 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
         load author: [home: {%{}, [:formatted]}]
       end
 
+      for name <- [:loaded_author_home, :second_loaded_author_home, :third_loaded_author_home] do
+        calculate name,
+                  :string,
+                  fn posts, _ -> Enum.map(posts, &(&1.author && &1.author.home.street)) end do
+          public? true
+          authorize? true
+          load author: [:home]
+        end
+      end
+
       for {name, load} <- [loaded_author_tag: :x, loaded_author_other_tag: :y] do
         calculate name,
                   :string,
@@ -781,6 +843,19 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
           authorize? true
           load author: [tag: [tag: [load]]]
         end
+      end
+
+      calculate :loaded_author_edited_post_count,
+                :integer,
+                fn posts, _ ->
+                  Enum.map(
+                    posts,
+                    &(&1.author && &1.author.count_of_edited_posts_with_named_author)
+                  )
+                end do
+        public? true
+        authorize? true
+        load author: [:count_of_edited_posts_with_named_author]
       end
     end
 
@@ -1120,15 +1195,271 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
       assert ["c", "b", "a"] = Enum.map(posts, & &1.trusted_loaded_author_name)
     end
 
-    test "authorized loads are kept apart from the query's own loads" do
+    test "authorized loads share the query's own load of the relationship" do
       posts =
         Post
         |> Ash.Query.sort(:title)
         |> Ash.Query.load([:loaded_author_name, :author])
-        |> Ash.read!(authorize?: true)
+        |> Ash.read!(authorize?: true, tracer: Ash.Tracer.Simple)
 
       assert [nil, "b", nil] = Enum.map(posts, & &1.loaded_author_name)
       assert [nil, "b", nil] = Enum.map(posts, &(&1.author && &1.author.name))
+      assert reads_of(Author) == 1
+    end
+
+    test "authorized loads share the query's own load when loaded through another calculation" do
+      posts =
+        Post
+        |> Ash.Query.sort(:title)
+        |> Ash.Query.load([:loaded_author_byline, :author])
+        |> Ash.read!(authorize?: true, tracer: Ash.Tracer.Simple)
+
+      assert [nil, "by b", nil] = Enum.map(posts, & &1.loaded_author_byline)
+      assert [nil, "b", nil] = Enum.map(posts, &(&1.author && &1.author.name))
+      assert reads_of(Author) == 1
+    end
+
+    test "unauthorized loads keep their own read beside the query's own load" do
+      posts =
+        Post
+        |> Ash.Query.sort(:title)
+        |> Ash.Query.load([:trusted_loaded_author_name, :author])
+        |> Ash.read!(authorize?: true, tracer: Ash.Tracer.Simple)
+
+      assert ["c", "b", "a"] = Enum.map(posts, & &1.trusted_loaded_author_name)
+      assert [nil, "b", nil] = Enum.map(posts, &(&1.author && &1.author.name))
+      assert reads_of(Author) == 2
+    end
+
+    test "authorized loads do not share a limited load of the relationship", %{post_2: post_2} do
+      Ash.create!(Comment, %{body: "also shown", visible: true, post_id: post_2.id},
+        authorize?: false
+      )
+
+      posts =
+        Post
+        |> Ash.Query.sort(:title)
+        |> Ash.Query.load([:loaded_comment_bodies, comments: Ash.Query.limit(Comment, 1)])
+        |> Ash.read!(authorize?: true)
+
+      assert [[], ["also shown", "shown"], []] = Enum.map(posts, & &1.loaded_comment_bodies)
+      assert [0, 1, 0] = Enum.map(posts, &length(&1.comments))
+    end
+
+    test "authorized loads do not share a load whose hooks change its records", %{
+      post_2: post_2
+    } do
+      Ash.create!(Comment, %{body: "also shown", visible: true, post_id: post_2.id},
+        authorize?: false
+      )
+
+      first_only =
+        Ash.Query.after_action(Comment, fn _query, comments -> {:ok, Enum.take(comments, 1)} end)
+
+      posts =
+        Post
+        |> Ash.Query.sort(:title)
+        |> Ash.Query.load([:loaded_comment_bodies, comments: first_only])
+        |> Ash.read!(authorize?: true)
+
+      assert [[], ["also shown", "shown"], []] = Enum.map(posts, & &1.loaded_comment_bodies)
+      assert [0, 1, 0] = Enum.map(posts, &length(&1.comments))
+    end
+
+    test "authorized loads do not share a relationship the records already have, loaded lazily" do
+      posts =
+        Post
+        |> Ash.Query.sort(:title)
+        |> Ash.Query.load(:author)
+        |> Ash.read!(authorize?: false)
+        |> Ash.load!([:loaded_author_name, :author], lazy?: true, authorize?: true)
+
+      assert [nil, "b", nil] = Enum.map(posts, & &1.loaded_author_name)
+    end
+
+    test "authorized loads do not share a relationship the records already have, reusing values" do
+      posts =
+        Post
+        |> Ash.Query.sort(:title)
+        |> Ash.Query.load(author: [:count_of_edited_posts_with_named_author])
+        |> Ash.read!(authorize?: false)
+        |> Ash.load!([:loaded_author_edited_post_count, :author],
+          reuse_values?: true,
+          authorize?: true
+        )
+
+      assert [nil, 3, nil] = Enum.map(posts, & &1.loaded_author_edited_post_count)
+    end
+
+    test "authorized loads do not share a load that selects less than they need" do
+      posts =
+        Post
+        |> Ash.Query.sort(:title)
+        |> Ash.Query.load([:loaded_author_name, author: Ash.Query.select(Author, [:id])])
+        |> Ash.read!(authorize?: true, tracer: Ash.Tracer.Simple)
+
+      assert [nil, "b", nil] = Enum.map(posts, & &1.loaded_author_name)
+      assert [nil, %Ash.NotLoaded{}, nil] = Enum.map(posts, &(&1.author && &1.author.name))
+      assert reads_of(Author) == 2
+    end
+
+    test "authorized loads do not share a load whose domain differs" do
+      posts =
+        Post
+        |> Ash.Query.sort(:title)
+        |> Ash.Query.load([:loaded_author_name, author: Ash.Query.new(Author, domain: Domain)])
+        |> Ash.read!(authorize?: true, tracer: Ash.Tracer.Simple)
+
+      assert [nil, "b", nil] = Enum.map(posts, & &1.loaded_author_name)
+      assert [nil, "b", nil] = Enum.map(posts, &(&1.author && &1.author.name))
+      assert reads_of(Author) == 2
+    end
+
+    test "authorized loads do not share a load that lacks a calculation they need" do
+      post = post_with_addressed_author()
+
+      assert [%{loaded_author_home_street: "x!", author: %{home: %Ash.NotLoaded{}}}] =
+               Post
+               |> Ash.Query.filter(id == ^post.id)
+               |> Ash.Query.load([:loaded_author_home_street, :author])
+               |> Ash.read!(authorize?: true, tracer: Ash.Tracer.Simple)
+
+      assert reads_of(Author) == 2
+    end
+
+    test "authorized loads share a load that already loads through what they need" do
+      post = post_with_addressed_author()
+
+      assert [%{loaded_author_home_street: "x!", author: %{home: %{formatted: "x!"}}}] =
+               Post
+               |> Ash.Query.filter(id == ^post.id)
+               |> Ash.Query.load([
+                 :loaded_author_home_street,
+                 author: [home: {%{}, [:formatted]}]
+               ])
+               |> Ash.read!(authorize?: true, tracer: Ash.Tracer.Simple)
+
+      assert reads_of(Author) == 1
+    end
+
+    for calculations <- [
+          [:loaded_author_home, :second_loaded_author_home],
+          [:loaded_author_home, :second_loaded_author_home, :third_loaded_author_home]
+        ] do
+      test "#{length(calculations)} authorized loads share a load that has the calculation they need under another name" do
+        post = post_with_addressed_author()
+        author = Ash.Query.calculate(Author, :my_home, Address, Home)
+
+        assert [loaded] =
+                 Post
+                 |> Ash.Query.filter(id == ^post.id)
+                 |> Ash.Query.load(unquote(calculations) ++ [author: author])
+                 |> Ash.read!(authorize?: true, tracer: Ash.Tracer.Simple)
+
+        assert Enum.all?(unquote(calculations), &(Map.fetch!(loaded, &1) == "x"))
+        assert %{street: "x"} = loaded.author.calculations.my_home
+        assert reads_of(Author) == 1
+      end
+    end
+
+    test "authorized loads share a load that has the calculation they load through under another name" do
+      post = post_with_addressed_author()
+      author = Ash.Query.calculate(Author, :my_home, Address, Home)
+
+      assert [%{loaded_author_home_street: "x!"} = loaded] =
+               Post
+               |> Ash.Query.filter(id == ^post.id)
+               |> Ash.Query.load([:loaded_author_home_street, author: author])
+               |> Ash.read!(authorize?: true, tracer: Ash.Tracer.Simple)
+
+      assert %{street: "x", formatted: %Ash.NotLoaded{}} = loaded.author.calculations.my_home
+      assert reads_of(Author) == 1
+    end
+
+    test "authorized loads share a load of the same thing through a type that cannot merge loads" do
+      post = post_with_addressed_author()
+
+      assert [%{loaded_author_tag: "t+x", author: %{tag: %{value: "t+x"}}}] =
+               Post
+               |> Ash.Query.filter(id == ^post.id)
+               |> Ash.Query.load([:loaded_author_tag, author: [tag: [tag: [:x]]]])
+               |> Ash.read!(authorize?: true, tracer: Ash.Tracer.Simple)
+
+      assert reads_of(Author) == 1
+    end
+
+    test "authorized loads share a load that selects what they need and no more, through a type that cannot merge loads" do
+      post = post_with_addressed_author()
+      author = Author |> Ash.Query.select([:id]) |> Ash.Query.load(tag: [tag: [:x]])
+
+      assert [%{loaded_author_tag: "t+x", author: %{name: %Ash.NotLoaded{}}}] =
+               Post
+               |> Ash.Query.filter(id == ^post.id)
+               |> Ash.Query.load([:loaded_author_tag, author: author])
+               |> Ash.read!(authorize?: true, tracer: Ash.Tracer.Simple)
+
+      assert reads_of(Author) == 1
+    end
+
+    test "authorized loads read on their own when a type cannot merge what they load through" do
+      post = post_with_addressed_author()
+
+      assert [%{loaded_author_tag: "t+x", author: %{tag: %{value: "t+y"}}}] =
+               Post
+               |> Ash.Query.filter(id == ^post.id)
+               |> Ash.Query.load([:loaded_author_tag, author: [tag: [tag: [:y]]]])
+               |> Ash.read!(authorize?: true, tracer: Ash.Tracer.Simple)
+
+      assert reads_of(Author) == 2
+    end
+
+    test "authorized loads each read on their own when a type cannot merge what any of them loads through" do
+      post = post_with_addressed_author()
+
+      assert [
+               %{
+                 loaded_author_tag: "t+x",
+                 loaded_author_other_tag: "t+y",
+                 author: %{tag: %{value: "t+z"}}
+               }
+             ] =
+               Post
+               |> Ash.Query.filter(id == ^post.id)
+               |> Ash.Query.load([
+                 :loaded_author_tag,
+                 :loaded_author_other_tag,
+                 author: [tag: [tag: [:z]]]
+               ])
+               |> Ash.read!(authorize?: true, tracer: Ash.Tracer.Simple)
+
+      assert reads_of(Author) == 3
+    end
+
+    test "a shared load hides the fields that field policies hide from the actor" do
+      unshared =
+        Post
+        |> Ash.Query.sort(:title)
+        |> Ash.Query.load([
+          :loaded_secret,
+          secret_author: Ash.Query.set_context(SecretAuthor, %{unshared: true})
+        ])
+        |> Ash.read!(authorize?: true, tracer: Ash.Tracer.Simple)
+
+      assert reads_of(SecretAuthor) == 2
+
+      shared =
+        Post
+        |> Ash.Query.sort(:title)
+        |> Ash.Query.load([:loaded_secret, :secret_author])
+        |> Ash.read!(authorize?: true, tracer: Ash.Tracer.Simple)
+
+      assert reads_of(SecretAuthor) == 1
+
+      assert ["forbidden", "b", "forbidden"] = Enum.map(unshared, & &1.loaded_secret)
+      assert ["forbidden", "b", "forbidden"] = Enum.map(shared, & &1.loaded_secret)
+
+      assert [%Ash.ForbiddenField{}, "b", %Ash.ForbiddenField{}] =
+               Enum.map(shared, & &1.secret_author.secret)
     end
 
     for authorize? <- [true, false] do
