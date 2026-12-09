@@ -43,6 +43,26 @@ defmodule Ash.Test.Resource.Changes.LifecycleHooksTest do
                end)
       end
 
+      create :create_with_before_transaction_error do
+        argument :caller, :term
+
+        change before_transaction(fn _changeset, _context ->
+                 {:error, "refused"}
+               end)
+
+        change after_transaction(fn changeset, result, _context ->
+                 send(changeset.arguments.caller, {:after_transaction, result})
+
+                 result
+               end)
+      end
+
+      create :create_with_invalid_before_transaction do
+        change before_transaction(fn _changeset, _context ->
+                 :invalid
+               end)
+      end
+
       create :create_with_after_action do
         argument :caller, :term
 
@@ -88,6 +108,43 @@ defmodule Ash.Test.Resource.Changes.LifecycleHooksTest do
       |> Ash.create!()
 
       assert_received :before_transaction
+    end
+
+    test "returning an error tuple fails the action and runs after_transaction hooks" do
+      assert {:error, %Ash.Error.Invalid{} = error} =
+               TimeMachine
+               |> Ash.Changeset.for_create(:create_with_before_transaction_error,
+                 name: "Delorean DMC-12",
+                 caller: self()
+               )
+               |> Ash.create()
+
+      assert Exception.message(error) =~ "refused"
+      assert_received {:after_transaction, {:error, _}}
+    end
+
+    test "returning an error tuple fails the record in a bulk create" do
+      assert %Ash.BulkResult{status: :error, errors: [error]} =
+               Ash.bulk_create(
+                 [%{name: "Delorean DMC-12", caller: self()}],
+                 TimeMachine,
+                 :create_with_before_transaction_error,
+                 return_errors?: true
+               )
+
+      assert Exception.message(error) =~ "refused"
+    end
+
+    test "returning an invalid value raises an error" do
+      assert_raise Ash.Error.Framework,
+                   ~r/Invalid return value from before_transaction hook/,
+                   fn ->
+                     TimeMachine
+                     |> Ash.Changeset.for_create(:create_with_invalid_before_transaction,
+                       name: "Delorean DMC-12"
+                     )
+                     |> Ash.create!()
+                   end
     end
   end
 
