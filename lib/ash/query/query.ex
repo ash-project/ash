@@ -593,9 +593,11 @@ defmodule Ash.Query do
             |> sort_input(sorts)
             |> Map.get(:sort)
 
+          count = Enum.count(List.wrap(validated))
+
           new_sort_input_indices =
-            Enum.to_list(0..(Enum.count(List.wrap(validated)) - 1)) ++
-              Enum.map(query.sort_input_indices, &(&1 + 1))
+            Enum.to_list(0..(count - 1)//1) ++
+              Enum.map(query.sort_input_indices, &(&1 + count))
 
           %{query | sort: validated ++ query.sort, sort_input_indices: new_sort_input_indices}
         else
@@ -2164,7 +2166,8 @@ defmodule Ash.Query do
         :error,
         context[:strict_loads?],
         context[:reuse_values?],
-        context[:authorize?]
+        context[:authorize?],
+        context[:authorize_relationships?] || false
       )
     else
       load(left, right)
@@ -4296,8 +4299,10 @@ defmodule Ash.Query do
                 |> sort(sorts)
                 |> Map.get(:sort)
 
+              count = Enum.count(List.wrap(validated))
+
               new_sort_input_indices =
-                Enum.map(query.sort_input_indices, &(&1 + 1))
+                Enum.map(query.sort_input_indices, &(&1 + count))
 
               %{query | sort: validated ++ query.sort, sort_input_indices: new_sort_input_indices}
             else
@@ -4679,7 +4684,7 @@ defmodule Ash.Query do
   end
 
   defp combination_queries(query) do
-    base_query = Ash.Query.new(query.resource)
+    base_query = Ash.Query.new(query.resource, domain: query.domain)
 
     Enum.reduce_while(
       query.combination_of,

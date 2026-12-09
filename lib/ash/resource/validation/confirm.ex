@@ -94,7 +94,7 @@ defmodule Ash.Resource.Validation.Confirm do
         confirmation
       end
 
-    {:atomic, [opts[:confirmation], opts[:field]], Ash.Expr.expr(^confirmation != ^value),
+    {:atomic, [opts[:confirmation], opts[:field]], mismatch(confirmation, value),
      Ash.Expr.expr(
        error(^InvalidAttribute, %{
          field: ^opts[:confirmation],
@@ -102,6 +102,14 @@ defmodule Ash.Resource.Validation.Confirm do
          message: ^(context.message || error_message("confirmation did not match value"))
        })
      )}
+  end
+
+  defp mismatch(nil, nil), do: false
+  defp mismatch(nil, other), do: Ash.Expr.expr(not is_nil(^other))
+  defp mismatch(other, nil), do: Ash.Expr.expr(not is_nil(^other))
+
+  defp mismatch(left, right) do
+    Ash.Expr.expr(is_nil(^left) != is_nil(^right) or (not is_nil(^left) and ^left != ^right))
   end
 
   @impl true

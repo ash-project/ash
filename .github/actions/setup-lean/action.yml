@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2019 ash contributors <https://github.com/ash-project/ash/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
+name: Set up Lean
+description: >-
+  Installs Elan and the Lean toolchain named in the repository's
+  `lean-toolchain` file, which packages with Lynx proofs
+  (https://github.com/josevalim/lynx) need wherever the `:test` environment
+  compiles or runs. Does nothing when the repository has no `lean-toolchain`
+  file, so every job that compiles in `:test` can include it.
+outputs:
+  enabled:
+    description: Whether the repository has a `lean-toolchain` file.
+    value: ${{ steps.detect.outputs.enabled }}
+runs:
+  using: composite
+  steps:
+    - id: detect
+      shell: bash
+      run: |
+        if [ -f lean-toolchain ]; then
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "enabled=false" >> "$GITHUB_OUTPUT"
+        fi
+    - if: steps.detect.outputs.enabled == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.elan
+        key: elan-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}
+    - if: steps.detect.outputs.enabled == 'true'
+      shell: bash
+      run: |
+        if [ ! -x "$HOME/.elan/bin/elan" ]; then
+          # elan-init.sh from Elan v4.5.0.
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/36ddaff586712bd1b667caf5ee2a55137eb5a89a/elan-init.sh \
+            | sh -s -- -y --default-toolchain none --no-modify-path
+        fi
+        echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+        "$HOME/.elan/bin/elan" toolchain install "$(tr -d '[:space:]' < lean-toolchain)"

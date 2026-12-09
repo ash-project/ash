@@ -6,6 +6,8 @@ defmodule Ash.Test.Sort.SortTest do
   @moduledoc false
   use ExUnit.Case, async: true
 
+  require Ash.Sort
+
   alias Ash.Test.Domain, as: Domain
 
   defmodule Author do
@@ -153,6 +155,185 @@ defmodule Ash.Test.Sort.SortTest do
     end
   end
 
+  defmodule ReferenceAuthor do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :name, :string, public?: true
+      attribute :internal_score, :string, sortable?: false
+    end
+
+    calculations do
+      calculate :display_name, :string, expr(name <> internal_score), public?: true
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, :create]
+    end
+  end
+
+  defmodule ReferencePost do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :title, :string, public?: true
+      attribute :internal_rank, :string, sortable?: false
+    end
+
+    relationships do
+      belongs_to :author, Ash.Test.Sort.SortTest.ReferenceAuthor, public?: true
+      belongs_to :internal_reviewer, Ash.Test.Sort.SortTest.ReferenceAuthor, sortable?: false
+    end
+
+    calculations do
+      calculate :ranked_title, :string, expr(title <> internal_rank), public?: true
+      calculate :reviewed_title, :string, expr(title <> internal_reviewer.name), public?: true
+      calculate :nested_title, :string, expr(ranked_title <> "!"), public?: true
+      calculate :shouted_title, :string, expr(title <> "!"), public?: true
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, :create]
+    end
+  end
+
+  defmodule PolicyAuthor do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :name, :string, public?: true
+      attribute :nickname, :string, public?: true
+      attribute :hidden, :boolean, default: false, sortable?: false
+      attribute :nickname_hidden, :boolean, default: false, sortable?: false
+    end
+
+    policies do
+      policy always() do
+        authorize_if expr(hidden == false)
+      end
+    end
+
+    field_policies do
+      field_policy :nickname do
+        authorize_if expr(nickname_hidden == false)
+      end
+
+      field_policy :* do
+        authorize_if always()
+      end
+    end
+
+    actions do
+      defaults [:read, create: [:name, :nickname, :hidden, :nickname_hidden]]
+    end
+  end
+
+  defmodule NicknameAuthor do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :nickname, :string, public?: true
+      attribute :nickname_hidden, :boolean, default: false, sortable?: false
+    end
+
+    policies do
+      policy always() do
+        authorize_if always()
+      end
+    end
+
+    field_policies do
+      field_policy :nickname do
+        authorize_if expr(nickname_hidden == false)
+      end
+
+      field_policy :* do
+        authorize_if always()
+      end
+    end
+
+    actions do
+      defaults [:read, create: [:nickname, :nickname_hidden]]
+    end
+  end
+
+  defmodule ActorTitle do
+    @moduledoc false
+    use Ash.Resource.Calculation
+
+    # Needs the actor to build its expression.
+    @impl true
+    def expression(_opts, %{actor: %{id: id}}), do: expr(title <> ^id)
+  end
+
+  defmodule PolicyPost do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :title, :string, public?: true
+      attribute :internal_rank, :string, sortable?: false
+    end
+
+    relationships do
+      belongs_to :author, Ash.Test.Sort.SortTest.PolicyAuthor, public?: true
+      belongs_to :nickname_author, Ash.Test.Sort.SortTest.NicknameAuthor, public?: true
+    end
+
+    calculations do
+      calculate :author_name, :string, expr(author.name) do
+        public? true
+        authorize? true
+      end
+
+      calculate :ranked_title, :string, expr(title <> internal_rank), public?: true
+
+      calculate :actor_title, :string, ActorTitle, public?: true
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, :create, :destroy]
+    end
+  end
+
   defmodule ContextDependent do
     @moduledoc false
     use Ash.Resource.Calculation
@@ -214,6 +395,115 @@ defmodule Ash.Test.Sort.SortTest do
     end
   end
 
+  defmodule Rating do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :score, :integer, public?: true
+      attribute :rated_id, :uuid, public?: true
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, :create]
+    end
+  end
+
+  defmodule Embedded do
+    @moduledoc false
+    use Ash.Resource, data_layer: :embedded
+
+    attributes do
+      attribute :value, :string, public?: true
+    end
+  end
+
+  defmodule RuntimeOnly do
+    @moduledoc false
+    use Ash.Resource.Calculation
+
+    @impl true
+    def calculate(records, _opts, _context), do: Enum.map(records, fn _ -> "value" end)
+  end
+
+  defmodule FieldKinds do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :title, :string, public?: true
+      attribute :secret, :string
+      attribute :unsortable, :string, public?: true, sortable?: false
+      attribute :embedded, Embedded, public?: true
+      attribute :tags, {:array, :string}, public?: true
+    end
+
+    relationships do
+      has_many :ratings, Rating, destination_attribute: :rated_id, public?: true
+    end
+
+    aggregates do
+      avg :average_score, :ratings, :score, public?: true
+    end
+
+    calculations do
+      calculate :shout, :string, expr(title <> "!"), public?: true
+      calculate :runtime_only, :string, RuntimeOnly, public?: true
+
+      calculate :suffixed, :string, expr(title <> ^arg(:suffix)) do
+        public? true
+        argument :suffix, :string, allow_nil?: false
+      end
+
+      calculate :suffixed_or_bang, :string, expr(title <> ^arg(:suffix)) do
+        public? true
+        argument :suffix, :string, allow_nil?: false, default: "!"
+      end
+    end
+
+    actions do
+      defaults [:read]
+    end
+  end
+
+  defmodule Rated do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :title, :string, public?: true
+    end
+
+    relationships do
+      has_many :ratings, Rating, destination_attribute: :rated_id, public?: true
+    end
+
+    aggregates do
+      avg :average_score, :ratings, :score, public?: true
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, :create]
+    end
+  end
+
   describe "sort input" do
     test "simple string sort parses properly" do
       assert %{sort: [title: :asc, contents: :desc]} =
@@ -242,6 +532,16 @@ defmodule Ash.Test.Sort.SortTest do
                valid?: false,
                errors: [%Ash.Error.Query.InvalidSort{sort: %{"field" => "title"}}]
              } = Ash.Query.sort_input(Post, [%{"field" => "title"}])
+    end
+
+    test "prepending several sorts keeps track of which entries are input" do
+      query = Ash.Query.sort_input(Post, "title")
+
+      assert %{sort: [contents: :asc, id: :asc, title: :asc], sort_input_indices: [2]} =
+               Ash.Query.sort(query, [:contents, :id], prepend?: true)
+
+      assert %{sort: [contents: :asc, id: :asc, title: :asc], sort_input_indices: [0, 1, 2]} =
+               Ash.Query.sort_input(query, ["contents", "id"], prepend?: true)
     end
   end
 
@@ -446,47 +746,16 @@ defmodule Ash.Test.Sort.SortTest do
       end
     end
 
-    test "expression sorts reject references to unsortable fields and relationships at read time" do
+    test "expression sorts the developer writes are trusted to refer to unsortable fields and relationships" do
       require Ash.Sort
 
-      assert {:error,
-              %Ash.Error.Invalid{
-                errors: [
-                  %Ash.Error.Query.UnsortableField{
-                    resource: Ash.Test.Sort.SortTest.Post,
-                    field: :unsortable_title
-                  }
-                ]
-              }} =
-               Post
-               |> Ash.Query.sort(Ash.Sort.expr_sort(unsortable_title, :string))
-               |> Ash.read()
-
-      assert {:error,
-              %Ash.Error.Invalid{
-                errors: [
-                  %Ash.Error.Query.UnsortableField{
-                    resource: Ash.Test.Sort.SortTest.Author,
-                    field: :unsortable_name
-                  }
-                ]
-              }} =
-               Post
-               |> Ash.Query.sort(Ash.Sort.expr_sort(author.unsortable_name, :string))
-               |> Ash.read()
-
-      assert {:error,
-              %Ash.Error.Invalid{
-                errors: [
-                  %Ash.Error.Query.UnsortableField{
-                    resource: Ash.Test.Sort.SortTest.Post,
-                    field: :unsortable_author
-                  }
-                ]
-              }} =
-               Post
-               |> Ash.Query.sort(Ash.Sort.expr_sort(unsortable_author.name, :string))
-               |> Ash.read()
+      for expr_sort <- [
+            Ash.Sort.expr_sort(unsortable_title, :string),
+            Ash.Sort.expr_sort(author.unsortable_name, :string),
+            Ash.Sort.expr_sort(unsortable_author.name, :string)
+          ] do
+        assert {:ok, _} = Post |> Ash.Query.sort(expr_sort) |> Ash.read()
+      end
     end
 
     test "nested sorts enforce field and relationship flags" do
@@ -504,6 +773,101 @@ defmodule Ash.Test.Sort.SortTest do
                 resource: Ash.Test.Sort.SortTest.Post,
                 field: :unsortable_author
               }} = Ash.Sort.parse_input(Post, "unsortable_author.name")
+    end
+  end
+
+  describe "an UnsortableField error" do
+    test "lists the public fields that can be sorted on" do
+      for field <- ["unsortable", "embedded"] do
+        assert {:error,
+                %Ash.Error.Query.UnsortableField{
+                  sortable_fields: [
+                    :id,
+                    :title,
+                    :average_score,
+                    :shout,
+                    :suffixed,
+                    :suffixed_or_bang
+                  ]
+                }} = Ash.Sort.parse_input(FieldKinds, field)
+      end
+    end
+
+    test "lists a calculation that needs an argument, which a sort can give it" do
+      assert :suffixed in Ash.Sort.sortable_fields(FieldKinds)
+
+      assert {:ok, [_]} =
+               Ash.Sort.parse_input(FieldKinds, [{"suffixed", {%{"suffix" => "?"}, :asc}}])
+    end
+
+    test "lists the fields of the resource it is about" do
+      assert %Ash.Query{
+               valid?: false,
+               errors: [
+                 %Ash.Error.Query.UnsortableField{
+                   resource: Ash.Test.Sort.SortTest.Post,
+                   reason: :to_many,
+                   sortable_fields: sortable_fields
+                 }
+               ]
+             } = Ash.Query.sort_input(Post, "comments_by_author.contents")
+
+      assert sortable_fields == Ash.Sort.sortable_fields(Post)
+      assert :title in sortable_fields
+      refute :unsortable_title in sortable_fields
+      refute :points in sortable_fields
+    end
+
+    test "is empty when the data layer can sort nothing" do
+      assert {:error, %Ash.Error.Query.UnsortableField{sortable_fields: []}} =
+               Ash.Sort.parse_input(NoSortAuthor, "name")
+
+      assert {:error,
+              %Ash.Error.Query.UnsortableField{resource: NoSortAuthor, sortable_fields: []}} =
+               Ash.Sort.parse_input(NoSortPost, "author.name")
+    end
+
+    test "never lists the field it is about" do
+      assert %{sortable_fields: sortable_fields} =
+               Ash.Error.Query.UnsortableField.exception(resource: FieldKinds, field: :shout)
+
+      assert :title in sortable_fields
+      refute :shout in sortable_fields
+    end
+
+    test "keeps a list it is given, and is empty without a resource" do
+      assert %{sortable_fields: [:title]} =
+               Ash.Error.Query.UnsortableField.exception(
+                 resource: FieldKinds,
+                 field: :unsortable,
+                 sortable_fields: [:title]
+               )
+
+      assert %{sortable_fields: []} = Ash.Error.Query.UnsortableField.exception(field: :name)
+    end
+  end
+
+  describe "an avg aggregate" do
+    test "can be sorted on" do
+      for {title, scores} <- [{"low", [1, 2]}, {"high", [5, 6]}] do
+        rated = Ash.create!(Rated, %{title: title})
+
+        for score <- scores do
+          Ash.create!(Rating, %{score: score, rated_id: rated.id})
+        end
+      end
+
+      assert ["high", "low"] ==
+               Rated
+               |> Ash.Query.sort(average_score: :desc)
+               |> Ash.read!()
+               |> Enum.map(& &1.title)
+
+      assert ["low", "high"] ==
+               Rated
+               |> Ash.Query.sort_input("average_score")
+               |> Ash.read!()
+               |> Enum.map(& &1.title)
     end
   end
 
@@ -606,6 +970,174 @@ defmodule Ash.Test.Sort.SortTest do
                not_loaded
                |> Ash.Actions.Sort.runtime_sort([title: :desc], domain: Domain)
                |> Enum.map(& &1.id)
+    end
+  end
+
+  defp reference_sort_error(query) do
+    assert {:error, %Ash.Error.Invalid{errors: [error]}} = Ash.read(query)
+    error
+  end
+
+  defp sorted_titles(query, opts \\ [actor: %{id: "actor"}]) do
+    query |> Ash.read!(opts) |> Enum.map(& &1.title)
+  end
+
+  describe "a sort on a calculation that refers to something that cannot be sorted on" do
+    setup do
+      author = Ash.create!(ReferenceAuthor, %{name: "author"})
+      Ash.create!(ReferencePost, %{title: "title", author_id: author.id})
+      :ok
+    end
+
+    test "a sort on a calculation names the calculation, not a private field or relationship it refers to" do
+      for {query, field} <- [
+            {Ash.Query.sort_input(ReferencePost, "ranked_title"), :ranked_title},
+            {Ash.Query.sort_input(ReferencePost, "reviewed_title"), :reviewed_title},
+            {Ash.Query.sort_input(ReferencePost, "nested_title"), :nested_title}
+          ] do
+        assert %Ash.Error.Query.UnsortableField{
+                 field: ^field,
+                 resource: ReferencePost,
+                 reason: :reference
+               } =
+                 error = reference_sort_error(query)
+
+        refute Exception.message(error) =~ "internal"
+      end
+    end
+
+    test "a sort through a relationship names the related calculation" do
+      assert %Ash.Error.Query.UnsortableField{
+               field: :display_name,
+               resource: ReferenceAuthor,
+               reason: :reference
+             } =
+               error =
+               reference_sort_error(Ash.Query.sort_input(ReferencePost, "author.display_name"))
+
+      refute Exception.message(error) =~ "internal"
+    end
+
+    test "a sort the developer writes is trusted to refer to what can't be sorted on" do
+      for query <- [
+            Ash.Query.sort(ReferencePost, :ranked_title),
+            Ash.Query.sort(
+              ReferencePost,
+              Ash.Sort.expr_sort(shouted_title <> ranked_title, :string)
+            ),
+            Ash.Query.sort(
+              ReferencePost,
+              Ash.Sort.expr_sort(internal_reviewer.display_name, :string)
+            ),
+            Ash.Query.before_transaction(ReferencePost, &Ash.Query.sort(&1, :ranked_title))
+          ] do
+        assert {:ok, [_]} = Ash.read(query)
+      end
+    end
+  end
+
+  describe "a sort whose read or field policies use an unsortable field" do
+    setup do
+      # The author of "by a" is hidden, so the actor can't read it. The author
+      # of "by y" can be read, but its nickname is hidden by a field policy.
+      # Each post's nickname author can be read, and only the nickname of
+      # "by y"'s is hidden.
+      for {title, author} <- [
+            {"by z", %{name: "z", nickname: "zz"}},
+            {"by y", %{name: "y", nickname: "aa", nickname_hidden: true}},
+            {"by a", %{name: "a", nickname: "a", hidden: true}}
+          ] do
+        nickname_author =
+          Ash.create!(NicknameAuthor, Map.take(author, [:nickname, :nickname_hidden]))
+
+        author = Ash.create!(PolicyAuthor, author, authorize?: false)
+
+        Ash.create!(PolicyPost, %{
+          title: title,
+          author_id: author.id,
+          nickname_author_id: nickname_author.id
+        })
+      end
+
+      :ok
+    end
+
+    test "is not refused through a relationship whose read policy uses one, and sees only readable records" do
+      assert ["by y", "by z", "by a"] ==
+               sorted_titles(Ash.Query.sort_input(PolicyPost, "author.name"))
+    end
+
+    test "is not refused through a relationship whose field policy uses one, and sees only visible values" do
+      assert ["by a", "by z", "by y"] ==
+               sorted_titles(Ash.Query.sort_input(PolicyPost, "nickname_author.nickname"))
+    end
+
+    test "is not refused on a field whose own field policy uses one" do
+      assert ["z", "y"] ==
+               PolicyAuthor
+               |> Ash.Query.sort_input("nickname")
+               |> Ash.read!(actor: %{id: "actor"})
+               |> Enum.map(& &1.name)
+    end
+
+    test "is not refused for a calculation that authorizes its related data" do
+      assert ["by y", "by z", "by a"] ==
+               sorted_titles(Ash.Query.sort_input(PolicyPost, "author_name"))
+    end
+
+    test "checks the sort again with the actor that its calculations need" do
+      query =
+        PolicyPost
+        |> Ash.Query.sort_input("author.name")
+        |> Ash.Query.sort(:actor_title)
+
+      assert {:ok, 3} = Ash.count(query, actor: %{id: "actor"})
+      assert ["by y", "by z", "by a"] == sorted_titles(query)
+    end
+
+    test "still orders an atomic bulk destroy by what the actor can read" do
+      assert %Ash.BulkResult{records: [%{title: "by y"}]} =
+               PolicyPost
+               |> Ash.Query.sort_input("author.name")
+               |> Ash.Query.limit(1)
+               |> Ash.bulk_destroy!(:destroy, %{},
+                 strategy: [:atomic],
+                 actor: %{id: "actor"},
+                 return_records?: true
+               )
+    end
+
+    test "still refuses the rest of the input sort when it refers to a field that can't be sorted on" do
+      assert %Ash.Error.Query.UnsortableField{field: :ranked_title, resource: PolicyPost} =
+               PolicyPost
+               |> Ash.Query.sort_input("author.name")
+               |> Ash.Query.sort_input("ranked_title")
+               |> reference_sort_error()
+    end
+
+    test "is not refused on a distinct query" do
+      assert ["by y", "by z", "by a"] ==
+               PolicyPost
+               |> Ash.Query.sort_input("author.name")
+               |> Ash.Query.distinct(:title)
+               |> sorted_titles()
+    end
+
+    test "still applies a field's policies to an input sort after several sorts are prepended" do
+      assert ["z", "y"] ==
+               PolicyAuthor
+               |> Ash.Query.sort_input("nickname")
+               |> Ash.Query.sort(
+                 [Ash.Sort.expr_sort(1, :integer), Ash.Sort.expr_sort(2, :integer)],
+                 prepend?: true
+               )
+               |> Ash.read!(actor: %{id: "actor"})
+               |> Enum.map(& &1.name)
+    end
+
+    test "without authorization, sorts on every record's value" do
+      assert ["by a", "by y", "by z"] ==
+               sorted_titles(Ash.Query.sort_input(PolicyPost, "author.name"), authorize?: false)
     end
   end
 end

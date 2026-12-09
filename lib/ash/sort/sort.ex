@@ -382,6 +382,22 @@ defmodule Ash.Sort do
     Ash.Resource.Info.relationship(resource, relationship)
   end
 
+  @doc false
+  # The public fields of a resource that can be sorted on: those
+  # `Ash.Resource.Info.sortable?/3` allows whose type the data layer can sort.
+  # An `Ash.Error.Query.UnsortableField` error lists them.
+  @spec sortable_fields(Ash.Resource.t()) :: [atom]
+  def sortable_fields(resource) do
+    if Ash.Resource.Info.resource?(resource) do
+      for field <- Ash.Resource.Info.public_fields(resource),
+          Ash.Resource.Info.sortable?(resource, field.name, include_private?: false),
+          type_sortable?(resource, field),
+          do: field.name
+    else
+      []
+    end
+  end
+
   defp type_sortable?(resource, %Ash.Resource.Aggregate{} = aggregate) do
     case get_type(resource, aggregate) do
       {type, constraints} ->
@@ -424,22 +440,48 @@ defmodule Ash.Sort do
   end
 
   @doc false
-  def validate_expression_refs(resource, expression) do
+  # Refuses a sort on an expression that refers to a field or relationship that
+  # can't be sorted on. Each calculation the expression refers to is checked on
+  # its own, and when something inside one can't be sorted on, the error names
+  # that calculation rather than the field inside it, which may be private.
+  # `calculation:` names the calculation that `expression` is the body of, for
+  # the same reason.
+  def validate_expression_refs(resource, expression, opts \\ []) do
     expression
-    |> Ash.Filter.list_refs(false, false, true)
-    |> Enum.reduce_while(:ok, fn ref, :ok ->
+    |> Ash.Filter.list_refs()
+    |> Enum.find_value(:ok, fn ref ->
       case validate_expression_ref(resource, ref) do
-        :ok -> {:cont, :ok}
-        {:error, error} -> {:halt, {:error, error}}
+        :ok -> nil
+        error -> error
       end
     end)
+    |> name_calculation(opts[:calculation], resource)
   end
 
   defp validate_expression_ref(
          resource,
-         %Ash.Query.Ref{attribute: field, relationship_path: relationship_path}
+         %Ash.Query.Ref{attribute: %Ash.Query.Calculation{} = calc} = ref
        ) do
-    with {:ok, related} <- validate_sortable_relationship_path(resource, relationship_path) do
+    with :ok <- validate_ref(resource, ref) do
+      ref
+      |> Ash.Filter.list_refs(false, false, true)
+      |> Enum.find_value(:ok, fn inner ->
+        case validate_ref(resource, inner) do
+          :ok -> nil
+          error -> error
+        end
+      end)
+      |> name_calculation(
+        calc.calc_name,
+        Ash.Resource.Info.related(resource, ref.relationship_path)
+      )
+    end
+  end
+
+  defp validate_expression_ref(resource, ref), do: validate_ref(resource, ref)
+
+  defp validate_ref(resource, %Ash.Query.Ref{attribute: field, relationship_path: path}) do
+    with {:ok, related} <- validate_sortable_relationship_path(resource, path) do
       case field do
         %{sortable?: false} ->
           {:error, UnsortableField.exception(field: field_name(field), resource: related)}
@@ -449,6 +491,12 @@ defmodule Ash.Sort do
       end
     end
   end
+
+  defp name_calculation({:error, %UnsortableField{}}, name, resource) when not is_nil(name) do
+    {:error, UnsortableField.exception(field: name, resource: resource, reason: :reference)}
+  end
+
+  defp name_calculation(result, _name, _resource), do: result
 
   defp validate_sortable_relationship_path(resource, []) do
     {:ok, resource}
@@ -485,6 +533,9 @@ defmodule Ash.Sort do
   end
 
   defp do_type_sortable?(resource, type, constraints) do
+    # An `avg` aggregate's type is the short name `:float`.
+    type = Ash.Type.get_type(type)
+
     if Ash.Type.embedded_type?(type) do
       false
     else

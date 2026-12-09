@@ -36,7 +36,9 @@ defmodule Ash.Type.Registry do
     union: Ash.Type.Union,
     module: Ash.Type.Module,
     vector: Ash.Type.Vector,
-    range: Ash.Type.Range
+    range: Ash.Type.Range,
+    encrypted: Ash.Type.Encrypted,
+    hmac: Ash.Type.HMAC
   ]
 
   @builtin_types Keyword.values(@builtin_short_names)

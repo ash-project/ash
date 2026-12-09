@@ -351,6 +351,33 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
       default_accept :*
       defaults [:read, :destroy, create: :*, update: :*]
 
+      update :update_requiring_atomic do
+        require_atomic? false
+        minimum_bulk_strategy(:atomic)
+
+        change after_action(fn _changeset, result, _context ->
+                 {:ok, result}
+               end)
+      end
+
+      update :update_requiring_atomic_batches do
+        require_atomic? false
+        minimum_bulk_strategy(:atomic_batches)
+
+        change after_action(fn _changeset, result, _context ->
+                 {:ok, result}
+               end)
+      end
+
+      update :update_requiring_stream do
+        require_atomic? false
+        minimum_bulk_strategy(:stream)
+
+        change after_action(fn _changeset, result, _context ->
+                 {:ok, result}
+               end)
+      end
+
       read :query_with_after_action do
         pagination keyset?: true
 
@@ -487,6 +514,8 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
 
       read :forbidden_read
 
+      read :read_unhidden
+
       update :set_forbidden_parent do
         require_atomic? false
         argument :parent_id, :uuid, allow_nil?: false
@@ -520,6 +549,11 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
       calculate :hidden_calc, :string, expr("something") do
         public?(true)
       end
+
+      # Reports the context its query ran with, so tests can check what a reload sees.
+      calculate :reload_context, :term, fn records, %{source_context: context} ->
+        Enum.map(records, fn _ -> context end)
+      end
     end
 
     field_policies do
@@ -549,6 +583,10 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
       policy action(:update_unless_locked) do
         forbid_if TitleIsLocked
         authorize_if always()
+      end
+
+      policy action(:read_unhidden) do
+        authorize_if expr(title != "hidden")
       end
 
       policy action(:update_with_policy_without_requiring_actor) do
@@ -612,6 +650,64 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
 
     actions do
       defaults [:read, create: [:body, :post_id]]
+    end
+  end
+
+  # Atomic
+  test "does not fall back when the action requires atomic bulk updates" do
+    post = Ash.create!(Post, %{title: "title1"}, authorize?: false)
+
+    assert_raise Ash.Error.Invalid, fn ->
+      Ash.bulk_update!(
+        [post],
+        :update_requiring_atomic,
+        %{title2: "updated"},
+        strategy: [:atomic, :atomic_batches, :stream]
+      )
+    end
+  end
+
+  # Atomic Batches
+  test "does not fall back when the action requires atomic batches" do
+    post = Ash.create!(Post, %{title: "title1"}, authorize?: false)
+
+    assert_raise Ash.Error.Invalid, fn ->
+      Ash.bulk_update!(
+        [post],
+        :update_requiring_atomic_batches,
+        %{title2: "updated"},
+        strategy: [:atomic, :atomic_batches, :stream]
+      )
+    end
+  end
+
+  # Stream
+  test "allows falling back to stream when minimum_bulk_strategy is :stream" do
+    post = Ash.create!(Post, %{title: "title1"}, authorize?: false)
+
+    assert %Ash.BulkResult{status: :success, records: [updated]} =
+             Ash.bulk_update!(
+               [post],
+               :update_requiring_stream,
+               %{title2: "updated"},
+               strategy: [:atomic, :atomic_batches, :stream],
+               return_records?: true
+             )
+
+    assert updated.title2 == "updated"
+  end
+
+  # Blocks caller from passing a weaker strategy
+  test "raises when caller requests :stream on an action requiring :atomic" do
+    Ash.create!(Post, %{title: "title1"}, authorize?: false)
+
+    assert_raise Ash.Error.Invalid, fn ->
+      Ash.bulk_update!(
+        Post,
+        :update_requiring_atomic,
+        %{title2: "updated"},
+        strategy: [:stream]
+      )
     end
   end
 
@@ -856,6 +952,18 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
     Enum.each(records, fn record ->
       refute Map.has_key?(record.__metadata__, :bulk_action_ref)
     end)
+  end
+
+  test "update_many keeps the timeout when it falls back to atomic bulk updates" do
+    post = Ash.create!(Post, %{title: "post"}, authorize?: false)
+
+    assert %Ash.BulkResult{status: :success, notifications: [%{changeset: %{timeout: 500}}]} =
+             Ash.update_many!([{post, %{title2: "updated"}}], Post, :update,
+               strategy: :atomic_batches,
+               timeout: 500,
+               authorize?: false,
+               return_notifications?: true
+             )
   end
 
   test "atomic updates that return records leave nothing in the process dictionary" do
@@ -1742,6 +1850,37 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
       assert Exception.message(error) =~ "Could not use `:stream`: Not in requested strategies"
     end
 
+    test "a policy requiring the original data does not skip the read policies of a query" do
+      Ash.bulk_create!([%{title: "visible"}, %{title: "hidden"}], Post, :create,
+        authorize?: false
+      )
+
+      assert %Ash.BulkResult{status: :success, records: [%{title: "visible"}]} =
+               Ash.bulk_update(Post, :update_unless_locked, %{title2: "updated value"},
+                 read_action: :read_unhidden,
+                 strategy: [:atomic, :stream],
+                 allow_stream_with: :full_read,
+                 authorize?: true,
+                 return_records?: true,
+                 return_errors?: true
+               )
+
+      assert [%{title: "hidden", title2: nil}, %{title: "visible", title2: "updated value"}] =
+               Post |> Ash.Query.sort(:title) |> Ash.read!(authorize?: false)
+
+      # the caller can still opt out of authorizing the query
+      assert %Ash.BulkResult{status: :success, records: [_, _]} =
+               Ash.bulk_update(Post, :update_unless_locked, %{title2: "updated value"},
+                 read_action: :read_unhidden,
+                 strategy: [:atomic, :stream],
+                 allow_stream_with: :full_read,
+                 authorize?: true,
+                 authorize_query?: false,
+                 return_records?: true,
+                 return_errors?: true
+               )
+    end
+
     test "a policy requiring the original data is checked against each record given" do
       %Ash.BulkResult{records: [unlocked, locked]} =
         Ash.bulk_create!([%{title: "unlocked"}, %{title: "locked"}], Post, :create,
@@ -1876,6 +2015,42 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
   end
 
   describe "load" do
+    for strategy <- [:atomic, :stream] do
+      test "reloads the updated records with the action's context with the #{inspect(strategy)} strategy" do
+        post = Ash.create!(Post, %{title: "title"}, authorize?: false)
+
+        assert %Ash.BulkResult{records: [post]} =
+                 Post
+                 |> Ash.Query.filter(id == ^post.id)
+                 |> Ash.bulk_update!(:update, %{title2: "updated"},
+                   strategy: unquote(strategy),
+                   context: %{caller: :value, shared: %{tag: :shared}, private: %{marked?: true}},
+                   return_records?: true,
+                   authorize?: false,
+                   load: [:reload_context]
+                 )
+
+        assert %{caller: :value, shared: %{tag: :shared}, private: %{marked?: true}} =
+                 post.reload_context
+
+        refute Map.has_key?(post.reload_context, :bulk_update)
+        refute post.reload_context[:data_layer][:use_atomic_update_data?]
+      end
+    end
+
+    test "the reload leaves out the keys a bulk or atomic write keeps for itself" do
+      context = %{
+        caller: :value,
+        bulk_create: %{index: 0, ref: make_ref()},
+        bulk_update: %{index: 0, ref: make_ref()},
+        bulk_destroy: %{index: 0, ref: make_ref()},
+        data_layer: %{use_atomic_update_data?: true, table: "other"}
+      }
+
+      assert Ash.Actions.Helpers.reload_context(context) ==
+               %{caller: :value, data_layer: %{table: "other"}}
+    end
+
     test "allows loading has_many relationship" do
       author =
         Author
@@ -2223,6 +2398,7 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
         |> Ash.Query.filter(id in ^post_ids)
         |> Ash.bulk_update!(:update, %{title2: "updated"},
           strategy: [:atomic],
+          timeout: 500,
           transaction: :batch,
           batch_size: 2,
           return_notifications?: true,
@@ -2235,6 +2411,7 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
 
       for notification <- result.notifications do
         assert %Author{name: "Test Author"} = notification.data.author
+        assert notification.changeset.timeout == 500
       end
     end
 
@@ -2268,6 +2445,7 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
         Ash.bulk_update!(posts, :update, %{title2: "updated"},
           resource: Post,
           strategy: [:atomic_batches],
+          timeout: 500,
           transaction: :batch,
           batch_size: 2,
           return_notifications?: true,
@@ -2280,6 +2458,7 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
 
       for notification <- result.notifications do
         assert %Author{name: "Test Author"} = notification.data.author
+        assert notification.changeset.timeout == 500
       end
     end
 

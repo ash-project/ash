@@ -4,12 +4,17 @@
 
 defmodule Ash.Query.Function.Fragment do
   @moduledoc """
-  Adds the given interval from the current time in UTC.
+  Embeds a raw data layer expression (e.g. SQL) in an Ash expression.
+
+  The first argument can be:
+
+  * A string, with `?` placeholders that are filled by the remaining arguments in order.
+    Use `\\?` for a literal question mark.
+  * A function, which is applied to the remaining arguments.
+  * An MFA (`{module, function, args}`), which is called with `args` followed by the remaining arguments.
 
   For example:
-     expires_at < from_now(7, :day)
-
-  Documentation + available intervals inspired by the corresponding ecto interval implementation
+     fragment("lower(?)", name)
   """
 
   use Ash.Query.Function, name: :fragment, no_inspect?: true

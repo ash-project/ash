@@ -242,6 +242,33 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
       default_accept :*
       defaults [:destroy, create: :*, update: :*]
 
+      destroy :destroy_requiring_atomic do
+        require_atomic? false
+        minimum_bulk_strategy(:atomic)
+
+        change after_action(fn _changeset, result, _context ->
+                 {:ok, result}
+               end)
+      end
+
+      destroy :destroy_requiring_atomic_batches do
+        require_atomic? false
+        minimum_bulk_strategy(:atomic_batches)
+
+        change after_action(fn _changeset, result, _context ->
+                 {:ok, result}
+               end)
+      end
+
+      destroy :destroy_requiring_stream do
+        require_atomic? false
+        minimum_bulk_strategy(:stream)
+
+        change after_action(fn _changeset, result, _context ->
+                 {:ok, result}
+               end)
+      end
+
       read :read do
         primary? true
         pagination keyset?: true, required?: false
@@ -251,6 +278,8 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
         pagination keyset?: true, required?: false
         prepare fn query, _context -> Ash.Query.before_action(query, & &1) end
       end
+
+      read :read_unhidden
 
       destroy :destroy_unless_locked
 
@@ -417,12 +446,23 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
         authorize_if always()
       end
 
+      policy action(:read_unhidden) do
+        authorize_if expr(title != "hidden")
+      end
+
       policy action(:read) do
         authorize_if always()
       end
 
       policy always() do
         authorize_if always()
+      end
+    end
+
+    calculations do
+      # Reports the context its query ran with, so tests can check what a reload sees.
+      calculate :reload_context, :term, fn records, %{source_context: context} ->
+        Enum.map(records, fn _ -> context end)
       end
     end
 
@@ -443,6 +483,65 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
         source_attribute_on_join_resource: :source_post_id,
         destination_attribute_on_join_resource: :destination_post_id,
         public?: true
+    end
+  end
+
+  # Atomic
+  test "does not fall back when the action requires atomic bulk destroys" do
+    post = Ash.create!(Post, %{title: "title1"}, authorize?: false)
+
+    assert_raise Ash.Error.Invalid, fn ->
+      Ash.bulk_destroy!(
+        [post],
+        :destroy_requiring_atomic,
+        %{},
+        strategy: [:atomic, :atomic_batches, :stream]
+      )
+    end
+  end
+
+  # Atomic Batches
+  test "does not fall back when the action requires atomic batches destroys" do
+    post = Ash.create!(Post, %{title: "title1"}, authorize?: false)
+
+    assert_raise Ash.Error.Invalid, fn ->
+      Ash.bulk_destroy!(
+        [post],
+        :destroy_requiring_atomic_batches,
+        %{},
+        strategy: [:atomic, :atomic_batches, :stream]
+      )
+    end
+  end
+
+  # Stream
+  test "allows falling back to stream when minimum_bulk_strategy is :stream" do
+    post = Ash.create!(Post, %{title: "title1"}, authorize?: false)
+
+    assert %Ash.BulkResult{status: :success, records: [destroyed]} =
+             Ash.bulk_destroy!(
+               [post],
+               :destroy_requiring_stream,
+               %{},
+               strategy: [:atomic, :atomic_batches, :stream],
+               return_records?: true
+             )
+
+    assert destroyed.id == post.id
+    assert Ash.read!(Post, authorize?: false) == []
+  end
+
+  # Blocks caller from passing a weaker strategy
+  test "raises when caller requests :stream on an action requiring :atomic" do
+    Ash.create!(Post, %{title: "title1"}, authorize?: false)
+
+    assert_raise Ash.Error.Invalid, fn ->
+      Ash.bulk_destroy!(
+        Post,
+        :destroy_requiring_atomic,
+        %{},
+        strategy: [:stream]
+      )
     end
   end
 
@@ -1060,6 +1159,23 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
                )
     end
 
+    test "a soft destroy with a policy requiring the original data does not skip the read policies of a query" do
+      Ash.bulk_create!([%{title: "visible"}, %{title: "hidden"}], Post, :create)
+
+      assert %Ash.BulkResult{status: :success, records: [%{title: "visible"}]} =
+               Ash.bulk_destroy(Post, :archive_unless_locked, %{},
+                 read_action: :read_unhidden,
+                 strategy: [:atomic, :stream],
+                 allow_stream_with: :full_read,
+                 authorize?: true,
+                 return_records?: true,
+                 return_errors?: true
+               )
+
+      assert [%{title: "hidden", title2: nil}, %{title: "visible", title2: "archived"}] =
+               Post |> Ash.Query.sort(:title) |> Ash.read!(authorize?: false)
+    end
+
     test "policy success results in successes" do
       assert %Ash.BulkResult{records: [_, _], errors: []} =
                Ash.bulk_create!([%{title: "title1"}, %{title: "title2"}], Post, :create,
@@ -1218,6 +1334,28 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
   end
 
   describe "load" do
+    for strategy <- [:atomic, :stream] do
+      test "reloads the destroyed records with the action's context with the #{inspect(strategy)} strategy" do
+        post = Ash.create!(Post, %{title: "title"}, authorize?: false)
+
+        assert %Ash.BulkResult{records: [post]} =
+                 Post
+                 |> Ash.Query.filter(id == ^post.id)
+                 |> Ash.bulk_destroy!(:destroy, %{},
+                   strategy: unquote(strategy),
+                   context: %{caller: :value, shared: %{tag: :shared}, private: %{marked?: true}},
+                   return_records?: true,
+                   authorize?: false,
+                   load: [:reload_context]
+                 )
+
+        assert %{caller: :value, shared: %{tag: :shared}, private: %{marked?: true}} =
+                 post.reload_context
+
+        refute Map.has_key?(post.reload_context, :bulk_destroy)
+      end
+    end
+
     test "allows loading has_many relationship" do
       post1 = Ash.create!(Post, %{title: "Post 1"})
       post2 = Ash.create!(Post, %{title: "Post 2"})
@@ -1468,6 +1606,7 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
         |> Ash.Query.filter(id in ^post_ids)
         |> Ash.bulk_destroy!(:destroy, %{},
           strategy: [:atomic],
+          timeout: 500,
           transaction: :batch,
           batch_size: 2,
           return_notifications?: true,
@@ -1480,6 +1619,7 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
 
       for notification <- result.notifications do
         assert %Author{name: "Test Author"} = notification.data.author
+        assert notification.changeset.timeout == 500
       end
     end
 
@@ -1511,6 +1651,7 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
       result =
         Ash.bulk_destroy!(posts, :destroy, %{},
           strategy: [:atomic_batches],
+          timeout: 500,
           transaction: :batch,
           batch_size: 2,
           return_notifications?: true,
@@ -1523,6 +1664,7 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
 
       for notification <- result.notifications do
         assert %Author{name: "Test Author"} = notification.data.author
+        assert notification.changeset.timeout == 500
       end
     end
 

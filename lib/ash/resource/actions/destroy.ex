@@ -17,6 +17,7 @@ defmodule Ash.Resource.Actions.Destroy do
     skip_unknown_inputs: [],
     atomic_upgrade?: true,
     atomic_upgrade_with: nil,
+    minimum_bulk_strategy: nil,
     action_select: nil,
     arguments: [],
     touches_resources: [],
@@ -56,6 +57,7 @@ defmodule Ash.Resource.Actions.Destroy do
           touches_resources: list(atom),
           primary?: boolean,
           public?: boolean,
+          minimum_bulk_strategy: :atomic | :atomic_batches | :stream | nil,
           description: String.t() | nil,
           __spark_metadata__: Spark.Dsl.Entity.spark_meta()
         }
@@ -104,6 +106,11 @@ defmodule Ash.Resource.Actions.Destroy do
                   doc: """
                   Configure the read action used when performing atomic upgrades. Defaults to the primary read action.
                   """
+                ],
+                minimum_bulk_strategy: [
+                  type: {:or, [{:in, [:atomic, :atomic_batches, :stream]}, nil]},
+                  doc: "The minimum strategy allowed for bulk destroys.",
+                  default: nil
                 ]
               ]
               |> Spark.Options.merge(

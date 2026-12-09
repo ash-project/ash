@@ -1408,7 +1408,8 @@ defmodule Ash.Actions.Read.Calculations do
           initial_data,
           strict_loads?,
           reuse_values?,
-          authorize?
+          authorize?,
+          authorize_relationships?
         )
 
       match?(%Ash.Query.Aggregate{}, load) ->
@@ -1507,7 +1508,8 @@ defmodule Ash.Actions.Read.Calculations do
                     initial_data,
                     strict_loads?,
                     reuse_values?,
-                    authorize?
+                    authorize?,
+                    authorize_relationships?
                   )
                 )
               end)
@@ -1878,7 +1880,8 @@ defmodule Ash.Actions.Read.Calculations do
          initial_data,
          strict_loads?,
          reuse_values?,
-         authorize?
+         authorize?,
+         authorize_relationships?
        ) do
     if loaded_and_reusable?(initial_data, relationship_path, calculation, reuse_values?) do
       do_merge_load_through(
@@ -1896,7 +1899,8 @@ defmodule Ash.Actions.Read.Calculations do
         initial_data,
         strict_loads?,
         reuse_values?,
-        authorize?
+        authorize?,
+        authorize_relationships?
       )
     else
       renamed_calc_name =
@@ -1925,7 +1929,8 @@ defmodule Ash.Actions.Read.Calculations do
                 initial_data,
                 strict_loads?,
                 reuse_values?,
-                authorize?
+                authorize?,
+                authorize_relationships?
               )
 
             add_calculation_dependency(query, dep_source, equivalent_calculation.name)
@@ -1946,7 +1951,8 @@ defmodule Ash.Actions.Read.Calculations do
                 initial_data,
                 strict_loads?,
                 reuse_values?,
-                authorize?
+                authorize?,
+                authorize_relationships?
               )
 
             Ash.Query.calculate(
@@ -2024,7 +2030,8 @@ defmodule Ash.Actions.Read.Calculations do
          initial_data,
          strict_loads?,
          reuse_values?,
-         authorize?
+         authorize?,
+         authorize_relationships?
        ) do
     case Map.fetch(
            query.load_through[load_type] || %{},
@@ -2064,7 +2071,8 @@ defmodule Ash.Actions.Read.Calculations do
                 initial_data,
                 strict_loads?,
                 reuse_values?,
-                authorize?
+                authorize?,
+                authorize_relationships?
               )
             )
           end)
@@ -2158,7 +2166,8 @@ defmodule Ash.Actions.Read.Calculations do
          initial_data,
          strict_loads?,
          reuse_values?,
-         authorize?
+         authorize?,
+         authorize_relationships?
        ) do
     case Ash.Type.merge_load(type, old, new, constraints, %{
            domain: domain,
@@ -2169,6 +2178,7 @@ defmodule Ash.Actions.Read.Calculations do
            initial_data: initial_data,
            reuse_values?: reuse_values?,
            authorize?: authorize?,
+           authorize_relationships?: authorize_relationships?,
            strict_loads?: strict_loads?
          }) do
       {:ok, result} ->

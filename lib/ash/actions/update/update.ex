@@ -122,7 +122,8 @@ defmodule Ash.Actions.Update do
                       changeset.atomic_changes,
                       Keyword.new(changeset.attribute_changes)
                     ),
-                  tenant: changeset.tenant
+                  tenant: changeset.tenant,
+                  timeout: opts[:timeout] || changeset.timeout
                 )
               )
               |> then(fn

@@ -11,9 +11,10 @@ defmodule Ash.Error.Invalid.NoSuchInput do
 
   def exception(opts) do
     string_input = to_string(opts[:input])
+    inputs = without_private_arguments(opts[:inputs] || [], opts[:resource], opts[:action])
 
     did_you_mean =
-      opts[:inputs]
+      inputs
       |> Enum.filter(&is_binary/1)
       |> Enum.map(fn potential_input ->
         {potential_input, String.jaro_distance(potential_input, string_input)}
@@ -24,7 +25,43 @@ defmodule Ash.Error.Invalid.NoSuchInput do
       |> Enum.sort_by(&elem(&1, 1))
       |> Enum.map(&elem(&1, 0))
 
-    super(Keyword.put(opts, :did_you_mean, did_you_mean))
+    opts
+    |> Keyword.put(:inputs, inputs)
+    |> Keyword.put(:did_you_mean, did_you_mean)
+    |> super()
+  end
+
+  # A caller who sends an unknown input is told the valid ones, so the list must
+  # not name the action's private (`public?: false`) arguments: those are not
+  # accepted from input, and their names are not the caller's to learn.
+  defp without_private_arguments(inputs, resource, action)
+       when is_atom(resource) and not is_nil(resource) and is_atom(action) and
+              not is_nil(action) do
+    case private_argument_names(resource, action) do
+      [] ->
+        inputs
+
+      names ->
+        private? = &(to_string(&1) in names)
+
+        if is_struct(inputs, MapSet) do
+          MapSet.reject(inputs, private?)
+        else
+          Enum.reject(inputs, private?)
+        end
+    end
+  end
+
+  defp without_private_arguments(inputs, _resource, _action), do: inputs
+
+  defp private_argument_names(resource, action) do
+    with true <- Ash.Resource.Info.resource?(resource),
+         %{arguments: arguments} = action <- Ash.Resource.Info.action(resource, action) do
+      accepted = Map.get(action, :accept) || []
+      for %{public?: false, name: name} <- arguments, name not in accepted, do: to_string(name)
+    else
+      _ -> []
+    end
   end
 
   def message(%{calculation: calculation} = error) when not is_nil(calculation) do

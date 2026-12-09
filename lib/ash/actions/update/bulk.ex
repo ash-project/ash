@@ -57,7 +57,10 @@ defmodule Ash.Actions.Update.Bulk do
                                     action: action_name
                                   }
                                 end do
-        opts = set_strategy(opts, query.resource)
+        opts =
+          opts
+          |> set_strategy(query.resource)
+          |> enforce_min_bulk_strategy(query.resource, action)
 
         opts =
           if opts[:return_notifications?] do
@@ -365,7 +368,7 @@ defmodule Ash.Actions.Update.Bulk do
                         opts
                       )
                     end,
-                    opts[:timeout],
+                    opts[:timeout] || atomic_changeset.timeout,
                     %{
                       type: context_key,
                       metadata: %{
@@ -499,7 +502,10 @@ defmodule Ash.Actions.Update.Bulk do
     opts = Ash.Actions.Helpers.apply_scope_to_opts(opts)
     resource = opts[:resource]
 
-    opts = set_strategy(opts, resource, Keyword.get(opts, :input_was_stream?, true))
+    opts =
+      opts
+      |> set_strategy(resource, Keyword.get(opts, :input_was_stream?, true))
+      |> enforce_min_bulk_strategy(resource, action)
 
     opts =
       if opts[:return_notifications?] do
@@ -781,6 +787,7 @@ defmodule Ash.Actions.Update.Bulk do
              atomic_changeset.action,
              opts
            ),
+         pre_authorization_query <- query,
          {:ok, query} <-
            authorize_bulk_query(query, atomic_changeset, opts),
          {:ok, atomic_changeset, query} <-
@@ -798,6 +805,8 @@ defmodule Ash.Actions.Update.Bulk do
              expand?: true,
              source_context: query.context
            ),
+         {:ok, query} <-
+           Ash.Actions.Helpers.Bulk.authorize_related(query, pre_authorization_query, opts),
          %Ash.Changeset{valid?: true} = atomic_changeset <-
            Ash.Changeset.handle_allow_nil_atomics(atomic_changeset, opts[:actor]),
          atomic_changeset <- sort_atomic_changes(atomic_changeset),
@@ -1037,8 +1046,9 @@ defmodule Ash.Actions.Update.Bulk do
                 input_stream,
                 atomic_changeset.action,
                 input,
+                # `authorize_query?` is left as the caller set it: the query here is the
+                # one from before authorization, so the stream must apply the read policies
                 Keyword.merge(opts,
-                  authorize_query?: false,
                   input_was_stream?: false,
                   strategy: [:stream]
                 ),
@@ -1305,6 +1315,37 @@ defmodule Ash.Actions.Update.Bulk do
 
     if inputs_is_enumerable? && :atomic in List.wrap(opts[:strategy]) do
       Keyword.put(opts, :strategy, Enum.uniq([:atomic_batches | List.wrap(opts[:strategy])]))
+    else
+      opts
+    end
+  end
+
+  # Enforce the action's minimum bulk strategy.
+  # Atomic operations must fail instead of falling back.
+  # Shared with bulk destroy.
+  @doc false
+  def enforce_min_bulk_strategy(opts, resource, action) do
+    action =
+      if is_atom(action) do
+        Ash.Resource.Info.action(resource, action)
+      else
+        action
+      end
+
+    allowed =
+      case action.minimum_bulk_strategy do
+        nil -> nil
+        :atomic -> [:atomic]
+        :atomic_batches -> [:atomic, :atomic_batches]
+        :stream -> [:atomic, :atomic_batches, :stream]
+      end
+
+    if allowed do
+      Keyword.update(opts, :strategy, allowed, fn existing ->
+        existing
+        |> List.wrap()
+        |> Enum.filter(&(&1 in allowed))
+      end)
     else
       opts
     end
@@ -3389,7 +3430,10 @@ defmodule Ash.Actions.Update.Bulk do
         resource |> Ash.Resource.Info.public_attributes() |> Enum.map(& &1.name)
       end
 
+    context = Ash.Actions.Helpers.reload_context(changeset.context)
+
     case Ash.load(records, select,
+           context: context,
            reuse_values?: true,
            domain: domain,
            tenant: opts[:tenant],
@@ -3414,6 +3458,7 @@ defmodule Ash.Actions.Update.Bulk do
         Ash.load(
           records,
           load_query,
+          context: context,
           reuse_values?: true,
           tenant: opts[:tenant],
           action: Ash.Resource.Info.primary_action(changeset.resource, :read) || changeset.action,

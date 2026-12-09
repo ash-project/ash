@@ -164,11 +164,20 @@ Validations can be enhanced to support atomics by defining `c:Ash.Resource.Valid
 ```elixir
 @impl true
 def atomic(_changeset, opts, context) do
-  {:atomic, [opts[:attribute]], expr(^atomic_ref(opts[:attribute]) != ^opts[:value]),
+  attribute = atomic_ref(opts[:attribute])
+
+  condition =
+    if is_nil(opts[:value]) do
+      expr(not is_nil(^attribute))
+    else
+      expr(is_nil(^attribute) or ^attribute != ^opts[:value])
+    end
+
+  {:atomic, [opts[:attribute]], condition,
    expr(
      error(^InvalidAttribute, %{
        field: ^opts[:attribute],
-       value: ^atomic_ref(opts[:attribute]),
+       value: ^attribute,
        message: ^(context.message || "must equal %{value}"),
        vars: %{field: ^opts[:attribute], value: ^opts[:value]}
      })
@@ -179,6 +188,19 @@ end
 ## Bulk updates
 
 There are three strategies for bulk updating data. They are, in order of preference: `:atomic`, `:atomic_batches`, and `:stream`. When calling `Ash.bulk_update/4`, you can provide a strategy or strategies that can be used, and Ash will choose the best one available. The implementation of the update action and the capabilities of the data layer determine what strategies can be used.
+
+### Minimum bulk strategy
+
+You can require a bulk update action to use at least a specific strategy:
+
+```elixir
+update :fast_update do
+  minimum_bulk_strategy :atomic
+end
+```
+
+If the required strategy cannot be used, the bulk update fails instead of falling back to a slower strategy.
+Supported values are `:atomic`, `:atomic_batches`, and `:stream`.
 
 ## Atomic
 

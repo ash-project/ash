@@ -114,6 +114,34 @@ Actions have several common options and some specific to their particular type.
 See the [DSL documentation](dsl-ash-reactor.html) for
 details.
 
+### Getting a single record
+
+Use `get` to run a read action and return a single record filtered by specific
+fields. The `by` option maps lookup fields to Reactor templates such as `input`,
+`result`, or `value`. It must contain at least one field.
+
+```elixir
+get :get_post, MyBlog.Post, :read do
+  by %{id: input(:post_id)}
+  fail_on_not_found? true
+end
+```
+
+Use `inputs` separately to pass arguments to the read action. Lookup values are
+not passed to the action, so the same name can have different values in `by` and
+`inputs`:
+
+```elixir
+get :get_post, MyBlog.Post, :read_for_title do
+  by %{title: input(:lookup_title)}
+  inputs %{title: input(:action_title)}
+end
+```
+
+Lookup values are cast using the resource field's type, like code interfaces
+with `get_by`. The step returns `nil` when no record matches, or an error if
+`fail_on_not_found?` is `true`. It returns an error if multiple records match.
+
 ### Action inputs
 
 Ash actions take a map of input parameters which are usually a combination of

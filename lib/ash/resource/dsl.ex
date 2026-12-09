@@ -1171,7 +1171,7 @@ defmodule Ash.Resource.Dsl do
     describe: """
     Declare validations prior to performing actions against the resource
     """,
-    imports: [Ash.Resource.Validation.Builtins],
+    imports: [Ash.Resource.Validation.Builtins, Ash.Expr],
     examples: [
       """
       validations do
@@ -1960,6 +1960,7 @@ defmodule Ash.Resource.Dsl do
 
   @verifiers [
     Ash.Resource.Verifiers.ValidateRelationshipAttributesMatch,
+    Ash.Resource.Verifiers.ValidateEncryptedAttributes,
     Ash.Resource.Verifiers.VerifyReservedCalculationArguments,
     Ash.Resource.Verifiers.VerifyCalculations,
     Ash.Resource.Verifiers.VerifyIdentityFields,

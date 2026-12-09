@@ -80,19 +80,6 @@ defmodule Ash.EmbeddableType do
     ]
   ]
 
-  defmodule ShadowDomain do
-    @moduledoc false
-    use Ash.Domain, validate_config_inclusion?: false
-
-    resources do
-      allow_unregistered?(true)
-    end
-
-    execution do
-      timeout(:infinity)
-    end
-  end
-
   @doc false
   def embedded_resource_array_constraints, do: @embedded_resource_array_constraints
 

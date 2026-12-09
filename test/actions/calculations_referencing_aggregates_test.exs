@@ -109,6 +109,13 @@ defmodule Ash.Test.Actions.CalculationsReferenceAggregatesTest do
     end
   end
 
+  # A preparation that needs the actor of the read.
+  defmodule NeedsActor do
+    use Ash.Resource.Preparation
+
+    def prepare(query, _opts, %{actor: %{id: _}}), do: query
+  end
+
   defmodule Item do
     use Ash.Resource,
       data_layer: Ash.DataLayer.Ets,
@@ -121,6 +128,10 @@ defmodule Ash.Test.Actions.CalculationsReferenceAggregatesTest do
     actions do
       default_accept [:parent_id, :value, :category]
       defaults [:read, :create]
+
+      read :for_actor do
+        prepare Ash.Test.Actions.CalculationsReferenceAggregatesTest.NeedsActor
+      end
     end
 
     attributes do
@@ -163,6 +174,10 @@ defmodule Ash.Test.Actions.CalculationsReferenceAggregatesTest do
 
       count :count_of_category_b, :items do
         filter expr(category == :b)
+      end
+
+      count :count_for_actor, :items do
+        read_action :for_actor
       end
     end
 
@@ -240,5 +255,30 @@ defmodule Ash.Test.Actions.CalculationsReferenceAggregatesTest do
 
     assert result_with_shared_loading.combined_metric == 32
     assert result_with_shared_loading.count_of_category_b == 2
+  end
+
+  test "sorting on an aggregate under a domain that requires an actor" do
+    Parent |> Ash.create!(%{name: "test"}, actor: nil)
+
+    for actor <- [nil, %{id: 1}] do
+      assert [%{name: "test"}] =
+               Parent
+               |> Ash.Query.sort(count_of_category_b: :desc)
+               |> Ash.read!(actor: actor)
+    end
+  end
+
+  test "sorting on an aggregate whose read action has a preparation that needs the actor" do
+    parent = Ash.create!(Parent, %{name: "test"}, actor: nil)
+    Ash.create!(Item, %{parent_id: parent.id}, actor: nil)
+
+    actor = %{id: 1}
+    sorted = Ash.Query.sort(Parent, count_for_actor: :desc)
+
+    assert {:ok, [%{name: "test"}]} = Ash.read(sorted, actor: actor)
+    assert {:ok, 1} = Ash.count(sorted, actor: actor)
+
+    assert {:ok, [%{name: "test"}]} =
+             Parent |> Ash.Query.distinct(:count_for_actor) |> Ash.read(actor: actor)
   end
 end

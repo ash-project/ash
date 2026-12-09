@@ -61,6 +61,15 @@ defmodule Ash.Test.Actions.UpdateManyReturnRecordsTest do
     end
   end
 
+  test "update_many passes the timeout to the data layer" do
+    post = struct(Post, id: 1, title: "old")
+
+    assert %Ash.BulkResult{status: :success} =
+             Ash.update_many!([{post, %{title: "new"}}], Post, :update, timeout: 500)
+
+    assert_received {:update_many, [%{timeout: 500}]}
+  end
+
   test "update_many works without return_records?" do
     post = struct(Post, id: 1, title: "old")
 

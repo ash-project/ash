@@ -48,7 +48,9 @@ defmodule Ash.Actions.Read.AsyncLimiter do
                 release(async_limiter)
               end
             end,
-            opts
+            # The query keeps its tracer in its private context, which the opts that callers
+            # build with `Ash.Scope.to_opts/1` do not read.
+            Keyword.put_new(opts, :tracer, query.context[:private][:tracer])
           )
         else
           func.()

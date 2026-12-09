@@ -116,17 +116,9 @@ defmodule Ash.Tracer.Simple do
         do_gather_spans(spans, Enum.reverse(unparented))
     after
       0 ->
-        if Enum.empty?(unparented) do
-          {spans, []}
-        else
-          case do_gather_spans(spans, unparented) do
-            {^spans, ^unparented} ->
-              {spans, unparented}
-
-            {spans, unparented} ->
-              do_gather_spans(spans, unparented)
-          end
-        end
+        # Each received span retries every unparented one, so whatever is left now has no parent
+        # among the received spans.
+        {spans, unparented}
     end
   end
 
@@ -135,7 +127,7 @@ defmodule Ash.Tracer.Simple do
       {new_spans, found?} =
         Enum.reduce(spans, {[], false}, fn
           span, {spans, true} ->
-            {spans ++ [span], false}
+            {spans ++ [span], true}
 
           %{id: ^parent_id} = span, {spans, false} ->
             {spans ++ [%{span | spans: span.spans ++ [gathering_span]}], true}

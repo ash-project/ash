@@ -250,7 +250,8 @@ defmodule Ash.Notifier.PubSub do
     ],
     verifiers: [
       Ash.Notifier.PubSub.Verifiers.VerifyActionNames,
-      Ash.Notifier.PubSub.Verifiers.VerifyCalcTransforms
+      Ash.Notifier.PubSub.Verifiers.VerifyCalcTransforms,
+      Ash.Notifier.PubSub.Verifiers.VerifyInNotifiers
     ]
 
   use Ash.Notifier

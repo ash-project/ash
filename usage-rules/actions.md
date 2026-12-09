@@ -156,6 +156,8 @@ end
   end
   ```
 
+- **Validations that query the database** - `validate/3` runs when the changeset is built, outside the transaction. Implement `atomic/3` so the check runs in the data layer. If the check can't be an expression, use `before_action?: true`, which needs `require_atomic? false` on update and destroy actions.
+
 - **Avoid redundant validations** - Don't add validations that duplicate attribute constraints:
   ```elixir
   # WRONG - redundant validation
@@ -303,6 +305,12 @@ end
 
   # Usage in resource:
   change {MyApp.Changes.ProcessOrder, []}
+  ```
+
+- **Guard external calls in the same hook phase** - `before_transaction` hooks run before `before_action` hooks, so a `before_action?: true` validation can't stop an external call in `before_transaction`. Put the guard in a `before_transaction` hook, in a change declared ahead of the call.
+  ```elixir
+  change {MyApp.Changes.EnsureCustomerActive, []}
+  change {MyApp.Changes.ReserveInventory, []}
   ```
 
 ## Atomic Changes
