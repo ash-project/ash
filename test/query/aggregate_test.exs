@@ -6,6 +6,8 @@ defmodule Ash.Test.Query.AggregateTest do
   @moduledoc false
   use ExUnit.Case, async: true
 
+  require Ash.Query
+
   alias Ash.Test.Domain, as: Domain
 
   defmodule Comment do
@@ -34,6 +36,20 @@ defmodule Ash.Test.Query.AggregateTest do
       uuid_primary_key :id
       attribute :post_id, :uuid
       attribute :priority, :integer
+    end
+  end
+
+  defmodule NoPrimaryReadComment do
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    actions do
+      defaults create: [:post_id]
+      read :list
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :post_id, :uuid
     end
   end
 
@@ -73,6 +89,11 @@ defmodule Ash.Test.Query.AggregateTest do
 
       has_many :default_comments, Comment do
         destination_attribute :post_id
+      end
+
+      has_many :no_primary_read_comments, NoPrimaryReadComment do
+        destination_attribute :post_id
+        read_action :list
       end
     end
 
@@ -175,5 +196,34 @@ defmodule Ash.Test.Query.AggregateTest do
 
     assert %{comment_count: 1, explicit_comment_count: 2} =
              Ash.load!(author, [:comment_count, :explicit_comment_count])
+  end
+
+  test "Ash.Query.aggregate uses its read_action" do
+    post = Post |> Ash.Changeset.for_create(:create) |> Ash.create!()
+
+    for priority <- [5, 20] do
+      Comment
+      |> Ash.Changeset.for_create(:create, %{post_id: post.id, priority: priority})
+      |> Ash.create!()
+    end
+
+    assert %{aggregates: %{count: 1}} =
+             Post
+             |> Ash.Query.filter(id == ^post.id)
+             |> Ash.Query.aggregate(:count, :count, :default_comments,
+               read_action: :comments_read
+             )
+             |> Ash.read_one!()
+  end
+
+  test "Ash.Query.aggregate uses its read_action when the destination has no primary read action" do
+    post = Post |> Ash.Changeset.for_create(:create) |> Ash.create!()
+    Ash.create!(NoPrimaryReadComment, %{post_id: post.id})
+
+    assert %{aggregates: %{count: 1}} =
+             Post
+             |> Ash.Query.filter(id == ^post.id)
+             |> Ash.Query.aggregate(:count, :count, :no_primary_read_comments, read_action: :list)
+             |> Ash.read_one!()
   end
 end
