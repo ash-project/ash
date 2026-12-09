@@ -492,7 +492,8 @@ defmodule Ash.Actions.Read do
                      %{
                        query
                        | calculations: Map.new(calculations_at_runtime, &{&1.name, &1}),
-                         load_through: Map.delete(query.load_through || %{}, :attribute)
+                         load_through:
+                           Map.drop(query.load_through || %{}, [:attribute, :aggregate])
                      },
                      query.domain,
                      opts[:actor],
@@ -1177,7 +1178,7 @@ defmodule Ash.Actions.Read do
              %{
                query
                | calculations: Map.new(calculations_at_runtime, &{&1.name, &1}),
-                 load_through: Map.delete(query.load_through || %{}, :attribute)
+                 load_through: Map.drop(query.load_through || %{}, [:attribute, :aggregate])
              },
              query.domain,
              opts[:actor],
@@ -2252,29 +2253,38 @@ defmodule Ash.Actions.Read do
       end)
     end)
     |> Enum.reduce_while({:ok, results}, fn
-      {:calculation, load_through}, {:ok, results} ->
+      {kind, load_through}, {:ok, results} when kind in [:calculation, :aggregate] ->
+        # Calculations and aggregates both store their value either in a
+        # named field (when `load` is set) or in the record's `calculations`
+        # or `aggregates` map, so they are loaded through the same way.
+        {fields, record_key} =
+          case kind do
+            :calculation -> {query.calculations, :calculations}
+            :aggregate -> {query.aggregates, :aggregates}
+          end
+
         load_through
-        |> Map.take(Map.keys(query.calculations))
+        |> Map.take(Map.keys(fields))
         |> Enum.reduce_while({:ok, results}, fn {name, load_statement}, {:ok, results} ->
-          calculation = Map.get(query.calculations, name)
+          field = Map.get(fields, name)
 
           values =
-            case calculation.load do
+            case field.load do
               nil ->
-                Enum.map(results, &Map.get(&1.calculations, calculation.name))
+                Enum.map(results, &Map.get(Map.get(&1, record_key), field.name))
 
               load ->
                 Enum.map(results, &Map.get(&1, load))
             end
 
-          case calculation.type do
+          case field.type do
             {:array, type} ->
               Enum.reduce_while(values, {:ok, []}, fn list, {:ok, acc} ->
                 case Ash.Type.load(
                        type,
                        list,
                        load_statement,
-                       calculation.constraints[:items] || [],
+                       field.constraints[:items] || [],
                        %{
                          domain: domain,
                          actor: actor,
@@ -2292,13 +2302,13 @@ defmodule Ash.Actions.Read do
               end)
               |> case do
                 {:ok, list} ->
-                  case calculation.load do
+                  case field.load do
                     nil ->
                       {:cont,
                        {:ok,
                         Enum.zip_with(results, Enum.reverse(list), fn record, value ->
-                          Map.update!(record, :calculations, fn calculations ->
-                            Map.put(calculations, calculation.name, value)
+                          Map.update!(record, record_key, fn existing ->
+                            Map.put(existing, field.name, value)
                           end)
                         end)}}
 
@@ -2316,10 +2326,10 @@ defmodule Ash.Actions.Read do
 
             _ ->
               case Ash.Type.load(
-                     calculation.type,
+                     field.type,
                      values,
                      load_statement,
-                     calculation.constraints,
+                     field.constraints,
                      %{
                        domain: domain,
                        actor: actor,
@@ -2329,13 +2339,13 @@ defmodule Ash.Actions.Read do
                      }
                    ) do
                 {:ok, new_values} ->
-                  case calculation.load do
+                  case field.load do
                     nil ->
                       {:cont,
                        {:ok,
                         Enum.zip_with(results, new_values, fn record, value ->
-                          Map.update!(record, :calculations, fn calculations ->
-                            Map.put(calculations, calculation.name, value)
+                          Map.update!(record, record_key, fn existing ->
+                            Map.put(existing, field.name, value)
                           end)
                         end)}}
 
@@ -2943,6 +2953,11 @@ defmodule Ash.Actions.Read do
             Map.merge(
               base.load_through[:attribute] || %{},
               overrides.load_through[:attribute] || %{}
+            ),
+          aggregate:
+            Map.merge(
+              base.load_through[:aggregate] || %{},
+              overrides.load_through[:aggregate] || %{}
             )
         }
     }
