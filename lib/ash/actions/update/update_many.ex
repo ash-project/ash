@@ -33,7 +33,14 @@ defmodule Ash.Actions.Update.UpdateMany do
   def run(domain, resource, action, inputs, opts) do
     action = get_action!(resource, action)
     pkey = Ash.Resource.Info.primary_key(resource)
-    opts = Ash.Actions.Helpers.apply_scope_to_opts(opts) |> Keyword.put(:domain, domain)
+    # Resolves `authorize?` from the domain when the caller did not give it, as every other action
+    # does. The atomic path below only authorizes when it is set.
+    opts =
+      opts
+      |> Ash.Actions.Helpers.apply_scope_to_opts()
+      |> Ash.Actions.Helpers.set_opts(domain)
+      |> Keyword.put(:domain, domain)
+
     strategy = List.wrap(opts[:strategy] || [:atomic_batches])
     changeset_opts = changeset_opts(domain, opts)
 
@@ -97,7 +104,8 @@ defmodule Ash.Actions.Update.UpdateMany do
     use_update_many? =
       Ash.DataLayer.data_layer_can?(resource, :update_many) and
         (:atomic in strategy or :atomic_batches in strategy) and
-        (!opts[:authorize?] or Ash.DataLayer.data_layer_can?(resource, :changeset_filter))
+        (!authorize?(resource, opts) or
+           Ash.DataLayer.data_layer_can?(resource, :changeset_filter))
 
     {atomic, fallback} =
       if use_update_many? do
@@ -138,7 +146,7 @@ defmodule Ash.Actions.Update.UpdateMany do
   defp run_atomic(_resource, _action, _pkey, [], _opts), do: {[], [], []}
 
   defp run_atomic(resource, action, pkey, atomic, opts) do
-    case authorize_atomic(atomic, opts) do
+    case authorize_atomic(resource, atomic, opts) do
       {:ok, atomic} ->
         do_run_atomic(resource, action, pkey, atomic, opts)
 
@@ -151,8 +159,8 @@ defmodule Ash.Actions.Update.UpdateMany do
   # (arguments, context, non-atomic state), not just its atomics, so two rows that share atomics
   # can still authorize differently. `do_run_atomic` regroups by `{atomics, filter}` afterward, so
   # rows that received different authorization filters naturally split into separate statements.
-  defp authorize_atomic(atomic, opts) do
-    if opts[:authorize?] do
+  defp authorize_atomic(resource, atomic, opts) do
+    if authorize?(resource, opts) do
       atomic
       |> Enum.reduce_while({:ok, []}, fn target, {:ok, acc} ->
         case authorized_filter(target.changeset, opts) do
@@ -176,12 +184,21 @@ defmodule Ash.Actions.Update.UpdateMany do
     end
   end
 
+  # A resource without authorizers has nothing to authorize, and needs no read action for it.
+  defp authorize?(resource, opts) do
+    opts[:authorize?] && Ash.Actions.Helpers.authorizers?(resource)
+  end
+
   defp authorized_filter(changeset, opts) do
     read_action =
       Ash.Actions.Update.Bulk.get_read_action(changeset.resource, changeset.action, opts).name
 
+    # The query is marked internal before it is built: a domain that always authorizes accepts
+    # `authorize?: false` only from an internal query.
     base_query =
       changeset.resource
+      |> Ash.Query.new()
+      |> Ash.Query.set_context(%{private: %{internal?: true}})
       |> Ash.Query.for_read(read_action, %{},
         actor: opts[:actor],
         authorize?: false,
@@ -189,7 +206,6 @@ defmodule Ash.Actions.Update.UpdateMany do
         tracer: opts[:tracer],
         context: Map.put(changeset.context, :query_for, :bulk_update)
       )
-      |> Ash.Query.set_context(%{private: %{internal?: true}})
 
     case Ash.Actions.Update.Bulk.authorize_atomic_changeset(base_query, changeset, opts) do
       {:ok, authorized_changeset, query} ->
