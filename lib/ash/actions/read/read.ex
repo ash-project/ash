@@ -88,39 +88,19 @@ defmodule Ash.Actions.Read do
                                   skip?: !!opts[:initial_data] do
           Ash.Tracer.set_metadata(tracer, :action, metadata)
 
-          run_around_transaction_hooks(query, fn query ->
-            case do_run(query, action, opts) do
-              {:error, error} ->
-                error =
-                  Ash.Error.to_error_class(
-                    error,
-                    bread_crumbs: "Error returned from: #{inspect(query.resource)}.#{action.name}"
-                  )
+          case forbidden_before_around_transaction(query, action, opts) do
+            {:error, error} ->
+              {:error, error}
+              |> run_after_transaction_hooks(query)
+              |> handle_run_error(query, action, opts)
 
-                if opts[:tracer] do
-                  stacktrace =
-                    case error do
-                      %{stacktrace: %{stacktrace: stacktrace}} ->
-                        stacktrace || []
-
-                      _ ->
-                        {:current_stacktrace, stacktrace} =
-                          Process.info(self(), :current_stacktrace)
-
-                        stacktrace
-                    end
-
-                  Ash.Tracer.set_handled_error(opts[:tracer], Ash.Error.to_error_class(error),
-                    stacktrace: stacktrace
-                  )
-                end
-
-                {:error, error}
-
-              other ->
-                other
-            end
-          end)
+            :ok ->
+              run_around_transaction_hooks(query, fn query ->
+                query
+                |> do_run(action, opts)
+                |> handle_run_error(query, action, opts)
+              end)
+          end
         end
       end
     rescue
@@ -133,6 +113,59 @@ defmodule Ash.Actions.Read do
                   ]
                 ),
                 __STACKTRACE__
+    end
+  end
+
+  defp handle_run_error({:error, error}, query, action, opts) do
+    error =
+      Ash.Error.to_error_class(
+        error,
+        bread_crumbs: "Error returned from: #{inspect(query.resource)}.#{action.name}"
+      )
+
+    if opts[:tracer] do
+      stacktrace =
+        case error do
+          %{stacktrace: %{stacktrace: stacktrace}} ->
+            stacktrace || []
+
+          _ ->
+            {:current_stacktrace, stacktrace} =
+              Process.info(self(), :current_stacktrace)
+
+            stacktrace
+        end
+
+      Ash.Tracer.set_handled_error(opts[:tracer], Ash.Error.to_error_class(error),
+        stacktrace: stacktrace
+      )
+    end
+
+    {:error, error}
+  end
+
+  defp handle_run_error(other, _query, _action, _opts), do: other
+
+  # An `around_transaction` hook wraps the whole read, and the read is authorized inside it.
+  # So that the hook does not run for a read the policies forbid outright, such a read is
+  # refused before its hooks. The hooks of a query that was not built for the action are
+  # the caller's own, and the action is not known to be authorized with them yet.
+  #
+  # Only a forbidden read is refused here. Anything else is left to the read, which
+  # authorizes again with everything it knows.
+  defp forbidden_before_around_transaction(%{around_transaction: []}, _action, _opts), do: :ok
+
+  defp forbidden_before_around_transaction(query, action, opts) do
+    opts = sanitize_opts(opts, query)
+
+    with true <- query.__validated_for_action__ == action.name,
+         false <- !!opts[:unsafe_no_authorize?],
+         {:ok, %{valid?: true} = query} <- handle_multitenancy(query),
+         {:error, error} <- authorize_query(query, opts),
+         %Ash.Error.Forbidden{} = error <- Ash.Error.to_error_class(error, query: query) do
+      {:error, error}
+    else
+      _ -> :ok
     end
   end
 

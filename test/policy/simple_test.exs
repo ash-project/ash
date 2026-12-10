@@ -1078,6 +1078,24 @@ defmodule Ash.Test.Policy.SimpleTest do
         require_atomic? false
       end
 
+      read :read_with_transaction_hooks do
+        prepare fn query, _context ->
+          query
+          |> Ash.Query.before_transaction(fn query ->
+            send(self(), {:hook_ran, :before_transaction})
+            query
+          end)
+          |> Ash.Query.around_transaction(fn query, callback ->
+            send(self(), {:hook_ran, :around_transaction})
+            callback.(query)
+          end)
+          |> Ash.Query.after_transaction(fn _query, result ->
+            send(self(), {:hook_ran, :after_transaction})
+            result
+          end)
+        end
+      end
+
       action :generic_with_transaction_hooks, :boolean do
         prepare fn input, _context ->
           input
@@ -1102,6 +1120,11 @@ defmodule Ash.Test.Policy.SimpleTest do
     policies do
       policy action_type(:read) do
         authorize_if always()
+      end
+
+      policy action(:read_with_transaction_hooks) do
+        access_type :strict
+        authorize_if actor_present()
       end
 
       policy action_type(:create) do
@@ -1180,6 +1203,27 @@ defmodule Ash.Test.Policy.SimpleTest do
              |> Ash.run_action(authorize?: true)
 
     refute_received {:hook_ran, _}
+  end
+
+  test "an `around_transaction` hook should not run when a read is not authorized" do
+    assert {:error, %Ash.Error.Forbidden{query: %Ash.Query{}}} =
+             ResourceWithBeforeTransactionHook
+             |> Ash.Query.for_read(:read_with_transaction_hooks, %{})
+             |> Ash.read(authorize?: true)
+
+    refute_received {:hook_ran, :around_transaction}
+    # An `after_transaction` hook runs for a read that failed too.
+    assert_received {:hook_ran, :after_transaction}
+
+    assert {:ok, []} =
+             ResourceWithBeforeTransactionHook
+             |> Ash.Query.for_read(:read_with_transaction_hooks, %{})
+             |> Ash.DataLayer.Simple.set_data([])
+             |> Ash.read(authorize?: true, actor: %{id: 1})
+
+    assert_received {:hook_ran, :around_transaction}
+    assert_received {:hook_ran, :before_transaction}
+    assert_received {:hook_ran, :after_transaction}
   end
 
   describe "ResourceWithMixedActionTypePolicy" do
