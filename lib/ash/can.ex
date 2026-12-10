@@ -1392,12 +1392,20 @@ defmodule Ash.Can do
 
   # The records this query returns are only counted, unless a check is run
   # against them with `check/4`. That check reads their attributes, so it must
-  # get the whole record and not just the primary key.
+  # get the whole record and not just the primary key. The whole record includes
+  # the attributes that are not selected by default: a data layer that left one
+  # out would give the check `nil` for it.
   defp select_for_authorize_results(%{authorize_results: []} = query) do
     Ash.Query.select(query, [])
   end
 
-  defp select_for_authorize_results(query), do: query
+  defp select_for_authorize_results(query) do
+    Ash.Query.select(
+      query,
+      Enum.map(Ash.Resource.Info.attributes(query.resource), & &1.name),
+      replace?: true
+    )
+  end
 
   defp defer_changeset_authorization?(changeset, query, opts) do
     cond do

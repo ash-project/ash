@@ -55,6 +55,45 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
     end
   end
 
+  # The rule of `Record`, on an attribute that a read does not select by default.
+  defmodule NotSelectedByDefaultRecord do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Policy.RuntimeCheckRecordFilteringTest.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private?(true)
+    end
+
+    attributes do
+      uuid_primary_key(:id)
+
+      attribute(:allowed, :boolean,
+        allow_nil?: false,
+        public?: true,
+        select_by_default?: false
+      )
+    end
+
+    actions do
+      default_accept(:*)
+      defaults([:read, create: :*])
+    end
+
+    policies do
+      policy action_type(:create) do
+        authorize_if(always())
+      end
+
+      policy action_type(:read) do
+        access_type(:runtime)
+        authorize_if(AllowedOnlyCheck)
+      end
+    end
+  end
+
   defmodule DeniedOnlyCheck do
     @moduledoc false
     use Ash.Policy.Check
@@ -442,6 +481,7 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
     use Ash.Domain
 
     resources do
+      resource(NotSelectedByDefaultRecord)
       resource(TenantGrant)
       resource(TenantDoc)
       resource(VersionedDoc)
@@ -538,6 +578,22 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
       assert Enum.map(records, & &1.id) == [allowed.id]
       assert [%Ash.NotLoaded{}] = Enum.map(records, & &1.allowed)
     end
+  end
+
+  test "a runtime check is given the attributes that are not selected by default" do
+    %{allowed: allowed, denied: denied} = create_allowed_and_denied(NotSelectedByDefaultRecord)
+
+    assert {:ok, records} = Ash.read(NotSelectedByDefaultRecord, authorize?: true)
+    assert Enum.map(records, & &1.id) == [allowed.id]
+    assert [%Ash.NotLoaded{}] = Enum.map(records, & &1.allowed)
+
+    assert {:ok, records} =
+             NotSelectedByDefaultRecord |> Ash.Query.select([:id]) |> Ash.read(authorize?: true)
+
+    assert Enum.map(records, & &1.id) == [allowed.id]
+
+    assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Query.NotFound{}]}} =
+             Ash.get(NotSelectedByDefaultRecord, denied.id, authorize?: true)
   end
 
   describe "a filter check that is decided against the records" do
