@@ -239,6 +239,11 @@ defmodule Ash.Policy.Check.Builtins do
     authorize_if signal_in(MyApp.Shop.Signals, :order_placed)
   end
   ```
+
+  The check looks at the `signal_path` in the context of the action, and not at the records. In
+  a read policy it makes the policy pass for every record when a listener of the signal runs
+  the read. See the
+  [signals guide](/documentation/topics/resources/signals.md#signal-path-and-policies).
   """
   @spec signal_in(Ash.Signals.t(), atom) :: Ash.Policy.Check.ref()
   def signal_in(signal_module, signal) do
