@@ -163,7 +163,7 @@ defmodule Ash.Actions.Update.UpdateMany do
     if authorize?(resource, opts) do
       atomic
       |> Enum.reduce_while({:ok, []}, fn target, {:ok, acc} ->
-        case authorized_filter(target.changeset, opts) do
+        case authorized_filter(target, opts) do
           {:ok, nil} ->
             {:cont, {:ok, [target | acc]}}
 
@@ -189,7 +189,7 @@ defmodule Ash.Actions.Update.UpdateMany do
     opts[:authorize?] && Ash.Actions.Helpers.authorizers?(resource)
   end
 
-  defp authorized_filter(changeset, opts) do
+  defp authorized_filter(%{changeset: changeset} = target, opts) do
     read_action =
       Ash.Actions.Update.Bulk.get_read_action(changeset.resource, changeset.action, opts).name
 
@@ -207,14 +207,25 @@ defmodule Ash.Actions.Update.UpdateMany do
         context: Map.put(changeset.context, :query_for, :bulk_update)
       )
 
-    case Ash.Actions.Update.Bulk.authorize_atomic_changeset(base_query, changeset, opts) do
-      {:ok, authorized_changeset, query} ->
-        {:ok, Ash.Query.do_filter(query, authorized_changeset.filter).filter}
-
-      {:error, error} ->
-        {:error, error}
+    with {:ok, base_query} <- authorize_read(target, base_query, opts),
+         {:ok, authorized_changeset, query} <-
+           Ash.Actions.Update.Bulk.authorize_atomic_changeset(base_query, changeset, opts) do
+      {:ok, Ash.Query.do_filter(query, authorized_changeset.filter).filter}
     end
   end
+
+  # A target that is given by its primary key is a record the caller has not read. It is
+  # matched with the read policies, as it is when it is read for a bulk update. A record the
+  # caller holds is updated as `Ash.update/3` updates it, with the update policies alone.
+  defp authorize_read(%{kind: :identifier, changeset: changeset}, base_query, opts) do
+    Ash.Actions.Update.Bulk.authorize_bulk_query(
+      base_query,
+      changeset,
+      Keyword.put(opts, :authorize_query?, true)
+    )
+  end
+
+  defp authorize_read(_target, base_query, _opts), do: {:ok, base_query}
 
   defp do_run_atomic(resource, action, pkey, atomic, opts) do
     notify? = notify?(opts)
