@@ -741,6 +741,19 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
 
   defp titles(posts), do: Enum.map(posts, & &1.title)
 
+  # Every key under which a read keeps what it loaded for a calculation, anywhere in a term.
+  defp dependency_keys(%_{} = struct), do: struct |> Map.from_struct() |> dependency_keys()
+
+  defp dependency_keys(map) when is_map(map) do
+    Enum.flat_map(map, fn
+      {{:__calc_dep__, _} = key, _value} -> [key]
+      {_key, value} -> dependency_keys(value)
+    end)
+  end
+
+  defp dependency_keys(list) when is_list(list), do: Enum.flat_map(list, &dependency_keys/1)
+  defp dependency_keys(_), do: []
+
   describe "sort_input on a related field" do
     setup :create_posts
 
@@ -1034,6 +1047,9 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
 
       assert [nil, "b", nil] = Enum.map(posts, & &1.byline_author_name)
       assert [nil, "b", nil] = Enum.map(posts, & &1.other_byline_author_name)
+
+      # what was loaded for them is not left on the value it was loaded through
+      assert [] = dependency_keys(posts)
     end
 
     test "relationships they load through an embedded attribute that the query also loads through are authorized" do
@@ -1061,13 +1077,34 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
       assert [nil, "b", nil] = Enum.map(posts, & &1.current_byline_author_name)
       assert [nil, "b", nil] = Enum.map(posts, & &1.other_current_byline_author_name)
 
-      # the authors loaded for the calculations are left on the value they were loaded through
-      authors_left_on_bylines =
-        for post <- posts,
-            {_name, %Author{name: name}} <- post.current_byline.calculations,
-            do: name
+      # what was loaded for them is not left on the value it was loaded through
+      assert [] = dependency_keys(posts)
+    end
+  end
 
-      assert Enum.all?(authors_left_on_bylines, &(&1 == "b"))
+  describe "what a read loads for the dependencies of a calculation" do
+    setup :create_posts
+
+    test "is not left on the records it returns" do
+      posts =
+        Post
+        |> Ash.Query.sort(:title)
+        |> Ash.Query.load(:trusted_loaded_author_name)
+        |> Ash.read!(authorize?: true)
+
+      assert ["c", "b", "a"] = Enum.map(posts, & &1.trusted_loaded_author_name)
+      assert [] = dependency_keys(posts)
+    end
+
+    test "is not left on the related records it returns" do
+      authors =
+        Author
+        |> Ash.Query.load(edited_posts: [:trusted_loaded_author_name])
+        |> Ash.read!(authorize?: true)
+
+      assert [%{name: "b", edited_posts: posts}] = authors
+      assert ["a", "b", "c"] = posts |> Enum.map(& &1.trusted_loaded_author_name) |> Enum.sort()
+      assert [] = dependency_keys(authors)
     end
   end
 

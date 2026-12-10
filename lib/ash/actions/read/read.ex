@@ -541,6 +541,7 @@ defmodule Ash.Actions.Read do
               |> add_read_metadata(new_query)
               |> attach_fields(opts[:initial_data], initial_query, query, missing_pkeys?)
               |> cleanup_field_auth(query)
+              |> Ash.Actions.Read.Calculations.remove_dependencies(query, initial_query)
               |> add_page(
                 query.action,
                 count,
@@ -1227,6 +1228,7 @@ defmodule Ash.Actions.Read do
         |> add_read_metadata(query)
         |> attach_fields(nil, initial_query, query, false)
         |> cleanup_field_auth(query)
+        |> Ash.Actions.Read.Calculations.remove_dependencies(query, initial_query)
 
       {:ok, records}
     else
