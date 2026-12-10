@@ -2158,12 +2158,14 @@ defmodule Ash.Policy.Authorizer do
     end
   end
 
-  defp subject_tenant(%{tenant: tenant}), do: tenant
-  defp subject_tenant(_), do: nil
+  @doc false
+  def subject_tenant(%{tenant: tenant}), do: tenant
+  def subject_tenant(_), do: nil
 
+  @doc false
   # A read "as of" a point in time is given that version's attributes.
-  defp subject_as_of(%Ash.Query{as_of: as_of}) when not is_nil(as_of), do: [as_of: as_of]
-  defp subject_as_of(_), do: []
+  def subject_as_of(%Ash.Query{as_of: as_of}) when not is_nil(as_of), do: [as_of: as_of]
+  def subject_as_of(_), do: []
 
   defp find_fact_to_check(scenarios, authorizer) do
     scenarios

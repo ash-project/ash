@@ -295,11 +295,156 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
     end
   end
 
+  # A grant to read a document, in the tenant it was written in.
+  defmodule TenantGrant do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Policy.RuntimeCheckRecordFilteringTest.Domain,
+      data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private?(true)
+    end
+
+    multitenancy do
+      strategy(:attribute)
+      attribute(:org_id)
+      global?(true)
+    end
+
+    attributes do
+      uuid_primary_key(:id)
+      attribute(:org_id, :string, public?: true)
+      attribute(:doc_id, :uuid, public?: true)
+      attribute(:user_id, :string, public?: true)
+    end
+
+    actions do
+      default_accept(:*)
+      defaults([:read, create: :*])
+    end
+  end
+
+  # Two filter checks, either of which allows a record, in one runtime policy. One of them
+  # looks at related records of the tenant.
+  defmodule TenantDoc do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Policy.RuntimeCheckRecordFilteringTest.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private?(true)
+    end
+
+    multitenancy do
+      strategy(:attribute)
+      attribute(:org_id)
+      global?(true)
+    end
+
+    attributes do
+      uuid_primary_key(:id)
+      attribute(:org_id, :string, public?: true)
+      attribute(:owner_id, :string, public?: true)
+    end
+
+    relationships do
+      has_many(:grants, TenantGrant, destination_attribute: :doc_id, public?: true)
+    end
+
+    actions do
+      default_accept(:*)
+      defaults([:read, create: :*])
+
+      read :all_tenants do
+        multitenancy(:bypass)
+      end
+    end
+
+    policies do
+      policy action_type(:create) do
+        authorize_if(always())
+      end
+
+      policy action_type(:read) do
+        access_type(:runtime)
+        authorize_if(expr(owner_id == ^actor(:id)))
+        authorize_if(expr(exists(grants, user_id == ^actor(:id))))
+      end
+    end
+  end
+
+  # The same policy shape on a temporal resource.
+  defmodule VersionedDoc do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Policy.RuntimeCheckRecordFilteringTest.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private?(true)
+    end
+
+    temporal do
+      strategy(:context)
+      attribute(:valid_at)
+    end
+
+    attributes do
+      attribute(:id, :integer, primary_key?: true, allow_nil?: false, public?: true)
+      attribute(:body, :string, public?: true)
+      attribute(:owner_id, :string, public?: true)
+      attribute(:shown, :boolean, default: false, public?: true)
+
+      attribute(:valid_at, Ash.Type.Range,
+        allow_nil?: false,
+        constraints: [
+          inner_type: :datetime,
+          inner_constraints: [precision: :second],
+          lower: [inclusive?: true],
+          upper: [inclusive?: false]
+        ]
+      )
+    end
+
+    actions do
+      defaults([:read])
+
+      create :create do
+        primary?(true)
+        accept([:id, :body, :owner_id, :shown])
+      end
+
+      update :update do
+        primary?(true)
+        accept([:body, :shown])
+      end
+    end
+
+    policies do
+      policy action_type([:create, :update]) do
+        authorize_if(always())
+      end
+
+      policy action_type(:read) do
+        access_type(:runtime)
+        authorize_if(expr(owner_id == ^actor(:id)))
+        authorize_if(expr(shown == true))
+      end
+    end
+  end
+
   defmodule Domain do
     @moduledoc false
     use Ash.Domain
 
     resources do
+      resource(TenantGrant)
+      resource(TenantDoc)
+      resource(VersionedDoc)
       resource(Record)
       resource(ForbidIfRecord)
       resource(TwoFiltersRecord)
@@ -392,6 +537,62 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
 
       assert Enum.map(records, & &1.id) == [allowed.id]
       assert [%Ash.NotLoaded{}] = Enum.map(records, & &1.allowed)
+    end
+  end
+
+  describe "a filter check that is decided against the records" do
+    test "looks at the related records of the tenant of the read only" do
+      doc = Ash.create!(TenantDoc, %{owner_id: "owner"}, tenant: "org_a", authorize?: false)
+
+      Ash.create!(TenantGrant, %{doc_id: doc.id, user_id: "other"}, tenant: "org_b")
+
+      assert [] = Ash.read!(TenantDoc, actor: %{id: "other"}, tenant: "org_a")
+
+      Ash.create!(TenantGrant, %{doc_id: doc.id, user_id: "other"}, tenant: "org_a")
+
+      assert [%{id: id}] = Ash.read!(TenantDoc, actor: %{id: "other"}, tenant: "org_a")
+      assert id == doc.id
+    end
+
+    test "reads the records of every tenant for an action that bypasses multitenancy" do
+      Ash.create!(TenantDoc, %{owner_id: "owner"}, tenant: "org_a", authorize?: false)
+      Ash.create!(TenantDoc, %{owner_id: "owner"}, tenant: "org_b", authorize?: false)
+
+      assert [_, _] =
+               Ash.read!(TenantDoc, action: :all_tenants, actor: %{id: "owner"}, tenant: "org_a")
+    end
+
+    test "is decided on the version of the records that a read as of a point in time returns" do
+      on_exit(fn -> Ash.DataLayer.Ets.stop(VersionedDoc) end)
+
+      hidden_then_shown =
+        Ash.create!(VersionedDoc, %{id: 1, body: "hidden", owner_id: "owner"},
+          as_of: ~U[2020-06-01 00:00:00Z],
+          authorize?: false
+        )
+
+      Ash.update!(hidden_then_shown, %{body: "shown", shown: true},
+        as_of: ~U[2021-06-01 00:00:00Z],
+        authorize?: false
+      )
+
+      shown_then_hidden =
+        Ash.create!(VersionedDoc, %{id: 2, body: "shown", owner_id: "owner", shown: true},
+          as_of: ~U[2020-06-01 00:00:00Z],
+          authorize?: false
+        )
+
+      Ash.update!(shown_then_hidden, %{body: "hidden", shown: false},
+        as_of: ~U[2021-06-01 00:00:00Z],
+        authorize?: false
+      )
+
+      assert [%{id: 2, body: "shown"}] =
+               VersionedDoc
+               |> Ash.Query.as_of(~U[2020-09-01 00:00:00Z])
+               |> Ash.read!(actor: %{id: "other"})
+
+      assert [%{id: 1, body: "shown"}] = Ash.read!(VersionedDoc, actor: %{id: "other"})
     end
   end
 

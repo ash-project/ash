@@ -386,7 +386,7 @@ defmodule Ash.Policy.FilterCheck do
         |> Ash.Query.filter(^filter)
         |> Ash.Query.filter(^auto_filter(actor, authorizer, opts))
         |> Ash.Query.set_context(%{private: %{internal?: true}})
-        |> Ash.Actions.Read.unpaginated_read(nil, authorize?: false, domain: authorizer.domain)
+        |> Ash.Policy.FilterCheck.read_as_subject(authorizer)
         |> case do
           {:ok, authorized_data} ->
             authorized_pkeys = Enum.map(authorized_data, &Map.take(&1, pkey))
@@ -431,6 +431,37 @@ defmodule Ash.Policy.FilterCheck do
                      prefer_expanded_description?: 0
     end
   end
+
+  @doc false
+  # Reads the records a filter check is decided against as the action reads them: in its
+  # tenant, with its multitenancy, and at the point in time of a read "as of" one. Otherwise
+  # the filter is decided on the rows of every tenant, and on the current version of the
+  # records.
+  def read_as_subject(query, %{subject: subject} = authorizer) do
+    query
+    |> Ash.Query.set_context(%{private: %{multitenancy: subject_multitenancy(authorizer)}})
+    |> Ash.Actions.Read.unpaginated_read(
+      nil,
+      [
+        authorize?: false,
+        domain: authorizer.domain,
+        tenant: Ash.Policy.Authorizer.subject_tenant(subject)
+      ] ++ Ash.Policy.Authorizer.subject_as_of(subject)
+    )
+  end
+
+  # An action that bypasses multitenancy reads the records of every tenant, so the records are
+  # read again in the same way. The context of the subject decides before its action, as it
+  # does for the action itself.
+  defp subject_multitenancy(%{subject: %{context: %{private: %{multitenancy: multitenancy}}}})
+       when not is_nil(multitenancy),
+       do: multitenancy
+
+  defp subject_multitenancy(%{subject: %{context: %{multitenancy: multitenancy}}})
+       when not is_nil(multitenancy),
+       do: multitenancy
+
+  defp subject_multitenancy(%{action: action}), do: Map.get(action, :multitenancy)
 
   def is_filter_check?(module) do
     :erlang.function_exported(module, :filter, 3)
