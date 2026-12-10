@@ -37,6 +37,35 @@ defmodule Ash.Test.Actions.Read.CleanupFieldAuthTest do
     end
   end
 
+  defmodule Settings do
+    @moduledoc false
+    use Ash.Resource, data_layer: :embedded
+
+    attributes do
+      attribute :language, :string, public?: true
+    end
+  end
+
+  defmodule WrappedSettings do
+    @moduledoc false
+    use Ash.Type.NewType, subtype_of: Settings
+  end
+
+  defmodule Doc do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    actions do
+      defaults [:read, create: :*]
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :settings, Settings, public?: true
+      attribute :wrapped_settings, WrappedSettings, public?: true
+    end
+  end
+
   @forbidden_secret %Ash.ForbiddenField{field: :secret, type: :attribute}
 
   defp with_secret_visible(record, visible?) do
@@ -118,5 +147,17 @@ defmodule Ash.Test.Actions.Read.CleanupFieldAuthTest do
     for post <- a1.posts ++ a2.posts.results ++ a5.posts do
       assert post.calculations == %{}
     end
+  end
+
+  test "reads embedded attributes, including a NewType of an embedded resource" do
+    Ash.create!(Doc, %{settings: %{language: "en"}, wrapped_settings: %{language: "pl"}})
+
+    assert [
+             %Doc{
+               settings: %Settings{language: "en"},
+               wrapped_settings: %Settings{language: "pl"}
+             }
+           ] =
+             Ash.read!(Doc)
   end
 end
