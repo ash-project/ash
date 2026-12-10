@@ -11,6 +11,46 @@ defmodule Ash.Test.QueryTest do
 
   alias Ash.Test.Domain, as: Domain
 
+  defmodule Bio do
+    @moduledoc false
+    use Ash.Resource, data_layer: :embedded
+
+    attributes do
+      attribute :first_name, :string, public?: true
+      attribute :last_name, :string, public?: true
+    end
+
+    calculations do
+      calculate :full_name, :string, expr(first_name <> " " <> last_name) do
+        public? true
+      end
+    end
+  end
+
+  defmodule Author do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private?(true)
+    end
+
+    actions do
+      defaults [:read]
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :bio, Bio, public?: true
+    end
+
+    calculations do
+      calculate :bio_copy, Bio, expr(bio) do
+        public? true
+      end
+    end
+  end
+
   defmodule User do
     @moduledoc false
     use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
@@ -65,6 +105,18 @@ defmodule Ash.Test.QueryTest do
     test "queries can be inspected with or without an action" do
       assert inspect(Ash.Query.new(User)) == "#Ash.Query<resource: Ash.Test.QueryTest.User>"
       assert inspect(Ash.Query.for_read(User, :by_id, %{id: "foobar"})) =~ "action: :by_id"
+    end
+
+    test "loads through attributes are shown when inspected" do
+      query = Ash.Query.load(Author, bio: :full_name)
+
+      assert inspect(query) =~ "full_name"
+    end
+
+    test "loads through calculations are shown when inspected" do
+      query = Ash.Query.load(Author, bio_copy: {%{}, [:full_name]})
+
+      assert inspect(query) =~ "full_name"
     end
   end
 
