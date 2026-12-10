@@ -1133,6 +1133,19 @@ defmodule Ash.Test.Policy.SimpleTest do
     end
   end
 
+  test "Ash.Query.apply_to/3 authorizes what it loads with the options it is given", %{
+    user: user,
+    admin: admin
+  } do
+    Ash.create!(Post, %{text: "foo", author: user.id}, authorize?: false)
+
+    query = Ash.Query.load(User, :posts)
+
+    assert {:ok, [%{posts: [%{text: "foo"}]}]} = Ash.Query.apply_to(query, [user], actor: user)
+    assert {:ok, [%{posts: []}]} = Ash.Query.apply_to(query, [user], actor: admin)
+    assert {:ok, [%{posts: [_]}]} = Ash.Query.apply_to(query, [user], authorize?: false)
+  end
+
   test "bypass with only admin check should not allow non-admin creates", %{
     user: user,
     admin: admin

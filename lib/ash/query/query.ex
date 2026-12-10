@@ -4463,8 +4463,12 @@ defmodule Ash.Query do
 
     * `domain` - The domain to use for loading relationships
     * `actor` - The actor for authorization during loading
+    * `authorize?` - Whether to authorize what is loaded. Defaults to what the domain does for a load.
     * `tenant` - The tenant for multitenant operations
     * `parent` - Parent context for nested operations
+
+  The filter, sort and distinct of the query are applied to the records as they are, without
+  authorization. Only what the query loads is authorized.
 
   ## See also
 
@@ -4487,17 +4491,27 @@ defmodule Ash.Query do
              actor: opts[:actor] || query.context[:private][:actor],
              tenant: opts[:tenant] || query.tenant
            ),
-         records <- Sort.runtime_sort(records, query.distinct_sort || query.sort, domain: domain),
-         records <- Sort.runtime_distinct(records, query.distinct, domain: domain),
-         records <- Sort.runtime_sort(records, query.sort, domain: domain),
+         sort_opts = [domain: domain, tenant: opts[:tenant] || query.tenant],
+         records <- Sort.runtime_sort(records, query.distinct_sort || query.sort, sort_opts),
+         records <- Sort.runtime_distinct(records, query.distinct, sort_opts),
+         records <- Sort.runtime_sort(records, query.sort, sort_opts),
          records <- Enum.drop(records, query.offset),
          records <- do_limit(records, query.limit),
-         {:ok, records} <- Ash.load(records, query, domain: domain, reuse_values?: true) do
+         {:ok, records} <- Ash.load(records, query, apply_to_load_opts(opts, domain)) do
       {:ok, records}
     else
       {:error, error} ->
         {:error, Ash.Error.to_ash_error(error)}
     end
+  end
+
+  # The load is given the actor, tenant and `authorize?` of the caller, so that it is
+  # authorized as any other load with these options. An option that was not given is left
+  # out, and the load then takes it from the query.
+  defp apply_to_load_opts(opts, domain) do
+    opts
+    |> Keyword.take([:actor, :tenant, :authorize?])
+    |> Keyword.merge(domain: domain, reuse_values?: true)
   end
 
   defp do_limit(records, nil), do: records
