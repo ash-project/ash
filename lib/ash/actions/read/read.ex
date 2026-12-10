@@ -1238,11 +1238,6 @@ defmodule Ash.Actions.Read do
         Helpers.restrict_field_access(records, query)
       end
 
-    records =
-      Enum.reduce(query.load, records, fn {name, related_query}, records ->
-        cleanup_related_field_auth(records, name, related_query)
-      end)
-
     # Ensure loadable attributes are included in load_through for cleanup,
     # even if they weren't explicitly in the query's load_through.
     # This matches what load_through_attributes does dynamically.
@@ -1255,6 +1250,20 @@ defmodule Ash.Actions.Read do
       |> Enum.map(& &1.name)
       |> Enum.reduce(query.load_through[:attribute] || %{}, fn name, acc ->
         Map.put_new(acc, name, [])
+      end)
+
+    # Embedded resources are cleaned up like related records, in one call per level.
+    embedded_loads =
+      for {name, further_load} <- attribute_load_through,
+          type = Ash.Resource.Info.attribute(resource, name).type,
+          Ash.Resource.Info.resource?(type),
+          do: {name, Ash.Query.load(type, further_load)}
+
+    attribute_load_through = Map.drop(attribute_load_through, Keyword.keys(embedded_loads))
+
+    records =
+      Enum.reduce(query.load ++ embedded_loads, records, fn {name, related_query}, records ->
+        cleanup_related_field_auth(records, name, related_query)
       end)
 
     records =
