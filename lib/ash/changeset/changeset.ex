@@ -8193,6 +8193,7 @@ defmodule Ash.Changeset do
             %class{errors: errors}
             when class in [
                    Ash.Error.Invalid,
+                   Ash.Error.Application,
                    Ash.Error.Unknown,
                    Ash.Error.Forbidden,
                    Ash.Error.Framework
