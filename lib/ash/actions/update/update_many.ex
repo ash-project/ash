@@ -70,6 +70,9 @@ defmodule Ash.Actions.Update.UpdateMany do
   end
 
   defp run_batch(resource, action, pkey, strategy, changeset_opts, batch, opts) do
+    changeset_opts =
+      Keyword.put(changeset_opts, :update_default_values, update_default_values(resource))
+
     targets =
       Enum.map(batch, fn {target, input} ->
         {kind, record} = normalize_target!(resource, target, pkey)
@@ -590,6 +593,20 @@ defmodule Ash.Actions.Update.UpdateMany do
 
   defp action_select(resource, _action, opts) do
     opts[:select] || Enum.map(Ash.Resource.Info.attributes(resource), & &1.name)
+  end
+
+  # Each lazy update default that matches other defaults (`match_other_defaults?`, as timestamps
+  # do) is evaluated once for the batch, as a bulk create evaluates its matching defaults: a value
+  # evaluated per changeset would differ in every row's atomics and split the batch into one
+  # statement per row.
+  defp update_default_values(resource) do
+    resource
+    |> Ash.Resource.Info.lazy_matching_default_attributes(:update)
+    |> Enum.group_by(& &1.update_default)
+    |> Enum.reduce(%{}, fn {default, attributes}, values ->
+      value = Ash.Helpers.resolve_default(default)
+      Enum.reduce(attributes, values, &Map.put(&2, &1.name, value))
+    end)
   end
 
   defp changeset_opts(domain, opts) do

@@ -84,11 +84,23 @@ defmodule Ash.Test.Actions.UpdateManyLiteralValuesTest do
       attribute :published_at, :utc_datetime_usec, allow_nil?: false, public?: true
       attribute :slug, Slug, public?: true, constraints: [lowercase?: true]
       attribute :score, :integer, public?: true, constraints: [min: 0]
+
+      update_timestamp :updated_at,
+        default: &__MODULE__.clock/0,
+        update_default: &__MODULE__.clock/0
     end
+
+    def clock, do: DateTime.utc_now()
   end
 
   defp post(id) do
-    struct(Post, id: id, published_at: ~U[2026-01-01 00:00:00.000000Z], slug: "old", score: 0)
+    struct(Post,
+      id: id,
+      published_at: ~U[2026-01-01 00:00:00.000000Z],
+      slug: "old",
+      score: 0,
+      updated_at: ~U[2026-01-01 00:00:00.000000Z]
+    )
   end
 
   test "distinct datetime literals are written in one update_many call" do

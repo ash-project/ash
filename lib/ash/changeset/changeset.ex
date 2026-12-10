@@ -1042,12 +1042,22 @@ defmodule Ash.Changeset do
               atomic_default_condition(
                 initial_changeset,
                 attribute.name,
-                attribute.update_default.(),
+                lazy_update_default(attribute, opts),
                 opts
               )}
            )}
       end
     end)
+  end
+
+  # A caller applying many changesets in one statement (`update_many`) evaluates each matching
+  # lazy update default once for the batch and passes it in `:update_default_values`, so every
+  # changeset carries the same atomic and the batch stays one statement.
+  defp lazy_update_default(attribute, opts) do
+    case Map.fetch(opts[:update_default_values] || %{}, attribute.name) do
+      {:ok, value} -> value
+      :error -> Ash.Helpers.resolve_default(attribute.update_default)
+    end
   end
 
   defp atomic_default_condition(changeset, key, value, opts) do
