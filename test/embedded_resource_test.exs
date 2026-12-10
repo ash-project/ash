@@ -6,7 +6,6 @@ defmodule Ash.Test.Changeset.EmbeddedResourceTest do
   @moduledoc false
   use ExUnit.Case, async: true
 
-  alias Ash.Test.Changeset.EmbeddedResourceTest.LoadNotification
   alias Ash.Changeset
 
   defmodule Increasing do
