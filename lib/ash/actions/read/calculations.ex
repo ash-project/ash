@@ -1603,10 +1603,13 @@ defmodule Ash.Actions.Read.Calculations do
 
         further = to_loaded_query(relationship.destination, further, strict_loads?)
 
+        current_load = query.load[relationship.name]
+
         # We can't know how a relationship that is already loaded was authorized
         reusable? =
           !(authorize_relationships? && authorizers_in_load?(relationship.destination, further)) &&
-            loaded_and_reusable?(initial_data, relationship_path, relationship, reuse_values?)
+            loaded_and_reusable?(initial_data, relationship_path, relationship, reuse_values?) &&
+            (is_nil(current_load) || compatible_relationships?(current_load, further))
 
         if reusable? do
           case query.load[relationship.name] do
@@ -1651,8 +1654,6 @@ defmodule Ash.Actions.Read.Calculations do
               Ash.Query.load(query, [{relationship.name, related_query}], strict?: strict_loads?)
           end
         else
-          current_load = query.load[relationship.name]
-
           if current_load && !authorize? do
             if compatible_relationships?(current_load, further) do
               %{
@@ -2145,12 +2146,29 @@ defmodule Ash.Actions.Read.Calculations do
     end
   end
 
+  # The fields a dependency's merge into a load changes.
+  @merged_fields [:load, :calculations, :aggregates, :load_through, :select, :context]
+
+  # Two loads of a relationship can be merged only if they are the same read: every other field is
+  # equal, so neither gets the other's limit, offset, action, hooks or context.
   defp compatible_relationships?(left, right) do
     # use this?
     # Ash.Query.equivalent_to?(left, right.filter) and
-    left.resource == right.resource and
-      left.filter == right.filter and
-      left.sort == right.sort
+    Map.drop(Map.from_struct(left), @merged_fields) ==
+      Map.drop(Map.from_struct(right), @merged_fields) and
+      read_context(left) == read_context(right)
+  end
+
+  # A load's context, less what calculation dependencies add to it: the fields they ask it for,
+  # whether it reuses values already loaded on the records, and the record of which calculation
+  # depends on which.
+  defp read_context(%{context: context}) do
+    context = Map.delete(context, :calculation_dependencies)
+
+    case Map.drop(context[:private] || %{}, [:depended_on_fields, :lazy?, :reuse_values?]) do
+      private when map_size(private) == 0 -> Map.delete(context, :private)
+      private -> Map.put(context, :private, private)
+    end
   end
 
   defp merge_load_through(
