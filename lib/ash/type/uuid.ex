@@ -42,8 +42,12 @@ defmodule Ash.Type.UUID do
 
   def cast_input(%Ash.CiString{string: string}, constraints), do: cast_input(string, constraints)
 
-  def cast_input(<<_::48, version::4, _::12, 0b10::2, _::62>> = raw_uuid, _)
-      when version in 1..5 or version == 7 do
+  # Any 16-byte binary is accepted as a raw UUID, regardless of the
+  # version/variant nibble bits. A raw UUID binary and an arbitrary
+  # 16-byte string are byte-identical, so cast_input cannot distinguish
+  # them; callers detecting UUIDs in search strings must match the
+  # canonical text form (handled by the string clause below) instead.
+  def cast_input(<<_::128>> = raw_uuid, _) do
     {:ok, encode(raw_uuid)}
   end
 
