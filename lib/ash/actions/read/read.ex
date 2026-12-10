@@ -1240,14 +1240,7 @@ defmodule Ash.Actions.Read do
 
     records =
       Enum.reduce(query.load, records, fn {name, related_query}, records ->
-        Enum.map(records, fn record ->
-          case record do
-            %Ash.ForbiddenField{} -> record
-            %Ash.NotLoaded{} -> record
-            nil -> record
-            record -> Map.update!(record, name, &cleanup_field_auth(&1, related_query, false))
-          end
-        end)
+        cleanup_related_field_auth(records, name, related_query)
       end)
 
     # Ensure loadable attributes are included in load_through for cleanup,
@@ -1366,6 +1359,102 @@ defmodule Ash.Actions.Read do
     |> cleanup_field_auth(query, top_level?)
     |> Enum.at(0)
   end
+
+  # Cleans up the related records of all `records` in one call instead of one call per
+  # record. The same related record is often loaded under many records (e.g. the parent
+  # of many children, with its own loads), so each distinct related value is cleaned
+  # once and the result is reused wherever it appears.
+  defp cleanup_related_field_auth(records, name, related_query) do
+    related =
+      Enum.flat_map(records, fn
+        %Ash.ForbiddenField{} -> []
+        %Ash.NotLoaded{} -> []
+        nil -> []
+        record -> record |> Map.fetch!(name) |> related_for_cleanup()
+      end)
+
+    primary_key =
+      case related_query do
+        %Ash.Query{resource: resource} -> {resource, Ash.Resource.Info.primary_key(resource)}
+        _ -> nil
+      end
+
+    {indexes, distinct, _seen, _count} =
+      Enum.reduce(related, {[], [], %{}, 0}, fn value, {indexes, distinct, seen, count} ->
+        key = cleanup_dedup_key(value, primary_key)
+
+        case seen do
+          # Only reuse the result for exactly the same value, the key just finds it cheaply.
+          %{^key => {^value, index}} ->
+            {[index | indexes], distinct, seen, count}
+
+          _ ->
+            seen = if key, do: Map.put(seen, key, {value, count}), else: seen
+            {[count | indexes], [value | distinct], seen, count + 1}
+        end
+      end)
+
+    cleaned =
+      distinct
+      |> Enum.reverse()
+      |> cleanup_field_auth(related_query, false)
+      |> List.to_tuple()
+
+    {records, []} =
+      Enum.map_reduce(
+        records,
+        indexes |> Enum.reverse() |> Enum.map(&elem(cleaned, &1)),
+        fn
+          %Ash.ForbiddenField{} = record, cleaned ->
+            {record, cleaned}
+
+          %Ash.NotLoaded{} = record, cleaned ->
+            {record, cleaned}
+
+          nil, cleaned ->
+            {nil, cleaned}
+
+          record, cleaned ->
+            {value, cleaned} = record |> Map.fetch!(name) |> put_back_cleaned(cleaned)
+            {Map.put(record, name, value), cleaned}
+        end
+      )
+
+    records
+  end
+
+  defp cleanup_dedup_key(%resource{} = record, {resource, [_ | _] = primary_key}),
+    do: Map.take(record, primary_key)
+
+  defp cleanup_dedup_key(_value, _primary_key), do: nil
+
+  defp related_for_cleanup(nil), do: []
+  defp related_for_cleanup(%Ash.NotLoaded{}), do: []
+  defp related_for_cleanup(%Ash.ForbiddenField{}), do: []
+  defp related_for_cleanup(related) when is_list(related), do: related
+
+  defp related_for_cleanup(%struct{results: results})
+       when struct in [Ash.Page.Keyset, Ash.Page.Offset],
+       do: results
+
+  defp related_for_cleanup(related), do: [related]
+
+  defp put_back_cleaned(nil, cleaned), do: {nil, cleaned}
+  defp put_back_cleaned(%Ash.NotLoaded{} = value, cleaned), do: {value, cleaned}
+  defp put_back_cleaned(%Ash.ForbiddenField{} = value, cleaned), do: {value, cleaned}
+
+  defp put_back_cleaned(related, cleaned) when is_list(related),
+    do: split_cleaned(related, cleaned)
+
+  defp put_back_cleaned(%struct{results: results} = page, cleaned)
+       when struct in [Ash.Page.Keyset, Ash.Page.Offset] do
+    {results, cleaned} = split_cleaned(results, cleaned)
+    {%{page | results: results}, cleaned}
+  end
+
+  defp put_back_cleaned(_related, [value | cleaned]), do: {value, cleaned}
+
+  defp split_cleaned(related, cleaned), do: Enum.split(cleaned, length(related))
 
   defp agg_refs(query, calculations_in_query) do
     sort_expressions =
