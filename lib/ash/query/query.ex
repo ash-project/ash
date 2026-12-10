@@ -2107,20 +2107,27 @@ defmodule Ash.Query do
   end
 
   @doc """
-  Adds a load statement to the result of an attribute or calculation.
+  Adds a load statement to the result of an attribute, calculation or aggregate.
 
   Uses `Ash.Type.load/5` to request that the type load nested data.
   """
-  def load_through(query, type, name, load) when type in [:attribute, :calculation] do
+  def load_through(query, type, name, load)
+      when type in [:attribute, :calculation, :aggregate] do
     {attr_type, constraints} =
-      if type == :calculation do
-        calc = Map.get(query.calculations, name)
-        {calc.type, calc.constraints}
-      else
-        attr =
-          Ash.Resource.Info.attribute(query.resource, name)
+      case type do
+        :calculation ->
+          calc = Map.get(query.calculations, name)
+          {calc.type, calc.constraints}
 
-        {attr.type, attr.constraints}
+        :aggregate ->
+          aggregate = Map.get(query.aggregates, name)
+          {aggregate.type, aggregate.constraints}
+
+        :attribute ->
+          attr =
+            Ash.Resource.Info.attribute(query.resource, name)
+
+          {attr.type, attr.constraints}
       end
 
     case Ash.Type.merge_load(
@@ -2297,6 +2304,9 @@ defmodule Ash.Query do
               )
             end
 
+          aggregate = Ash.Resource.Info.aggregate(query.resource, field) ->
+            load_through_aggregate(query, aggregate, rest, opts)
+
           true ->
             add_error(query, :load, Ash.Error.Query.InvalidLoad.exception(load: field))
         end
@@ -2304,6 +2314,27 @@ defmodule Ash.Query do
       field, query ->
         do_load(query, field, opts)
     end)
+  end
+
+  defp load_through_aggregate(query, aggregate, load_through, opts) do
+    query = do_load(query, aggregate.name, opts)
+
+    case Map.get(query.aggregates, aggregate.name) do
+      %Aggregate{type: type, constraints: constraints} ->
+        if Ash.Type.can_load?(type, constraints) do
+          load_through(query, :aggregate, aggregate.name, load_through)
+        else
+          add_error(
+            query,
+            :load,
+            Ash.Error.Query.InvalidLoad.exception(load: [{aggregate.name, load_through}])
+          )
+        end
+
+      nil ->
+        # `do_load/3` could not add the aggregate and has already added an error
+        query
+    end
   end
 
   defp load_resource_calculation(query, resource_calculation, args, load_through \\ nil) do
