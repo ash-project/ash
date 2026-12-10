@@ -1252,7 +1252,9 @@ defmodule Ash.Actions.Read do
         Map.put_new(acc, name, [])
       end)
 
-    # Embedded resources are cleaned up like related records, in one call per level.
+    # Direct embedded resource attributes are cleaned up in one batch per level, like
+    # relationships. Only check `resource?/1` (not `embedded_type?/1`) so NewTypes
+    # wrapping an embedded resource stay on the `Ash.Type.rewrite` path below.
     embedded_loads =
       for {name, further_load} <- attribute_load_through,
           type = Ash.Resource.Info.attribute(resource, name).type,
@@ -1369,38 +1371,43 @@ defmodule Ash.Actions.Read do
     |> Enum.at(0)
   end
 
-  # Cleans up the related records of all `records` in one call instead of one call per
-  # record. The same related record is often loaded under many records (e.g. the parent
-  # of many children, with its own loads), so each distinct related value is cleaned
+  defguardp is_skipped_for_cleanup(value)
+            when is_nil(value) or is_struct(value, Ash.NotLoaded) or
+                   is_struct(value, Ash.ForbiddenField)
+
+  # Cleans up a loaded relationship or embedded attribute across all `records` in one
+  # call instead of one call per record. The same record is often loaded under many
+  # parents (e.g. a belongs_to with its own loads), so each distinct value is cleaned
   # once and the result is reused wherever it appears.
   defp cleanup_related_field_auth(records, name, related_query) do
-    related =
-      Enum.flat_map(records, fn
-        %Ash.ForbiddenField{} -> []
-        %Ash.NotLoaded{} -> []
-        nil -> []
-        record -> record |> Map.fetch!(name) |> related_for_cleanup()
-      end)
-
     primary_key =
       case related_query do
         %Ash.Query{resource: resource} -> {resource, Ash.Resource.Info.primary_key(resource)}
         _ -> nil
       end
 
-    {indexes, distinct, _seen, _count} =
-      Enum.reduce(related, {[], [], %{}, 0}, fn value, {indexes, distinct, seen, count} ->
-        key = cleanup_dedup_key(value, primary_key)
+    dedup = &dedup_for_cleanup(&1, &2, primary_key)
 
-        case seen do
-          # Only reuse the result for exactly the same value, the key just finds it cheaply.
-          %{^key => {^value, index}} ->
-            {[index | indexes], distinct, seen, count}
+    {slots, {distinct, _seen, _count}} =
+      Enum.map_reduce(records, {[], %{}, 0}, fn
+        record, acc when is_skipped_for_cleanup(record) ->
+          {:skip, acc}
 
-          _ ->
-            seen = if key, do: Map.put(seen, key, {value, count}), else: seen
-            {[count | indexes], [value | distinct], seen, count + 1}
-        end
+        record, acc ->
+          case Map.fetch!(record, name) do
+            value when is_skipped_for_cleanup(value) ->
+              {:skip, acc}
+
+            list when is_list(list) ->
+              Enum.map_reduce(list, acc, dedup)
+
+            %struct{results: results} = page when struct in [Ash.Page.Keyset, Ash.Page.Offset] ->
+              {indexes, acc} = Enum.map_reduce(results, acc, dedup)
+              {{page, indexes}, acc}
+
+            value ->
+              dedup.(value, acc)
+          end
       end)
 
     cleaned =
@@ -1409,61 +1416,38 @@ defmodule Ash.Actions.Read do
       |> cleanup_field_auth(related_query, false)
       |> List.to_tuple()
 
-    {records, []} =
-      Enum.map_reduce(
-        records,
-        indexes |> Enum.reverse() |> Enum.map(&elem(cleaned, &1)),
-        fn
-          %Ash.ForbiddenField{} = record, cleaned ->
-            {record, cleaned}
+    Enum.zip_with(records, slots, fn
+      record, :skip ->
+        record
 
-          %Ash.NotLoaded{} = record, cleaned ->
-            {record, cleaned}
+      record, index when is_integer(index) ->
+        Map.put(record, name, elem(cleaned, index))
 
-          nil, cleaned ->
-            {nil, cleaned}
+      record, indexes when is_list(indexes) ->
+        Map.put(record, name, Enum.map(indexes, &elem(cleaned, &1)))
 
-          record, cleaned ->
-            {value, cleaned} = record |> Map.fetch!(name) |> put_back_cleaned(cleaned)
-            {Map.put(record, name, value), cleaned}
-        end
-      )
-
-    records
+      record, {page, indexes} ->
+        Map.put(record, name, %{page | results: Enum.map(indexes, &elem(cleaned, &1))})
+    end)
   end
 
-  defp cleanup_dedup_key(%resource{} = record, {resource, [_ | _] = primary_key}),
-    do: Map.take(record, primary_key)
+  defp dedup_for_cleanup(%resource{} = value, {distinct, seen, count}, {resource, [_ | _] = pk}) do
+    key = Map.take(value, pk)
 
-  defp cleanup_dedup_key(_value, _primary_key), do: nil
+    case seen do
+      # Only reuse the result for exactly the same value; the key just finds it cheaply.
+      %{^key => {^value, index}} ->
+        {index, {distinct, seen, count}}
 
-  defp related_for_cleanup(nil), do: []
-  defp related_for_cleanup(%Ash.NotLoaded{}), do: []
-  defp related_for_cleanup(%Ash.ForbiddenField{}), do: []
-  defp related_for_cleanup(related) when is_list(related), do: related
-
-  defp related_for_cleanup(%struct{results: results})
-       when struct in [Ash.Page.Keyset, Ash.Page.Offset],
-       do: results
-
-  defp related_for_cleanup(related), do: [related]
-
-  defp put_back_cleaned(nil, cleaned), do: {nil, cleaned}
-  defp put_back_cleaned(%Ash.NotLoaded{} = value, cleaned), do: {value, cleaned}
-  defp put_back_cleaned(%Ash.ForbiddenField{} = value, cleaned), do: {value, cleaned}
-
-  defp put_back_cleaned(related, cleaned) when is_list(related),
-    do: split_cleaned(related, cleaned)
-
-  defp put_back_cleaned(%struct{results: results} = page, cleaned)
-       when struct in [Ash.Page.Keyset, Ash.Page.Offset] do
-    {results, cleaned} = split_cleaned(results, cleaned)
-    {%{page | results: results}, cleaned}
+      _ ->
+        {count, {[value | distinct], Map.put(seen, key, {value, count}), count + 1}}
+    end
   end
 
-  defp put_back_cleaned(_related, [value | cleaned]), do: {value, cleaned}
-
-  defp split_cleaned(related, cleaned), do: Enum.split(cleaned, length(related))
+  # Records without a primary key (and non-matching values) are not deduplicated.
+  defp dedup_for_cleanup(value, {distinct, seen, count}, _primary_key) do
+    {count, {[value | distinct], seen, count + 1}}
+  end
 
   defp agg_refs(query, calculations_in_query) do
     sort_expressions =
