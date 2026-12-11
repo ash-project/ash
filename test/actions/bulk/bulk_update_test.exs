@@ -516,6 +516,8 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
 
       read :read_unhidden
 
+      update :update_as_actor
+
       update :set_forbidden_parent do
         require_atomic? false
         argument :parent_id, :uuid, allow_nil?: false
@@ -587,6 +589,10 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
 
       policy action(:read_unhidden) do
         authorize_if expr(title != "hidden")
+      end
+
+      policy action(:update_as_actor) do
+        authorize_if actor_present()
       end
 
       policy action(:update_with_policy_without_requiring_actor) do
@@ -1879,6 +1885,43 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
                  return_records?: true,
                  return_errors?: true
                )
+    end
+
+    # the stream strategy reads the query and then writes each record
+    test "a query that is built for a read action is read and written as the actor it is built with" do
+      Ash.bulk_create!([%{title: "visible"}, %{title: "hidden"}], Post, :create,
+        authorize?: false
+      )
+
+      assert %Ash.BulkResult{status: :success, records: [%{title: "visible"}]} =
+               Post
+               |> Ash.Query.for_read(:read_unhidden, %{}, actor: %{id: "user"})
+               |> Ash.bulk_update(:update_as_actor, %{title2: "updated value"},
+                 strategy: :stream,
+                 allow_stream_with: :full_read,
+                 return_records?: true,
+                 return_errors?: true
+               )
+
+      assert [%{title: "hidden", title2: nil}, %{title: "visible", title2: "updated value"}] =
+               Post |> Ash.Query.sort(:title) |> Ash.read!(authorize?: false)
+    end
+
+    test "an actor that is given to the bulk action is used, and not the one of its query" do
+      Ash.bulk_create!([%{title: "visible"}], Post, :create, authorize?: false)
+
+      assert %Ash.BulkResult{records: []} =
+               Post
+               |> Ash.Query.for_read(:read_unhidden, %{}, actor: %{id: "user"})
+               |> Ash.bulk_update(:update_as_actor, %{title2: "updated value"},
+                 actor: nil,
+                 strategy: :stream,
+                 allow_stream_with: :full_read,
+                 return_records?: true,
+                 return_errors?: true
+               )
+
+      assert [%{title: "visible", title2: nil}] = Ash.read!(Post, authorize?: false)
     end
 
     test "a policy requiring the original data is checked against each record given" do

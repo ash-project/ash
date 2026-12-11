@@ -443,6 +443,34 @@ defmodule Ash.Actions.Helpers do
     |> add_tracer()
   end
 
+  @doc false
+  # The options of a bulk action that is given a query already built for its read action.
+  #
+  # The actor is the one the caller gave, `nil` included, and otherwise the one the query was
+  # built with, so that the read and the writes of the action are authorized as one actor.
+  #
+  # `authorize?` is the one the caller gave. When the caller gave none, it is on if the query
+  # was built to be authorized, and otherwise it is the default of the domain. The query can
+  # add authorization this way and never remove it: `Ash.Query.for_read/4` stores
+  # `authorize?: false` whenever the domain did not ask for authorization at that point, which
+  # says nothing about the bulk action.
+  def set_opts_for_built_query(opts, domain, query) do
+    opts =
+      case query.context do
+        %{private: %{actor: actor}} -> Keyword.put_new(opts, :actor, actor)
+        _ -> opts
+      end
+
+    opts =
+      if is_nil(opts[:authorize?]) && match?(%{private: %{authorize?: true}}, query.context) do
+        Keyword.put(opts, :authorize?, true)
+      else
+        opts
+      end
+
+    set_opts(opts, domain, query)
+  end
+
   def add_context(query_or_changeset, opts) do
     private_context = Map.new(Keyword.take(opts, [:actor, :authorize?, :tracer]))
 

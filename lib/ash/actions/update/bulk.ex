@@ -71,7 +71,8 @@ defmodule Ash.Actions.Update.Bulk do
 
         {query, opts} =
           if query.__validated_for_action__ do
-            {query, opts}
+            # The query is already built, so only the options are resolved
+            {query, Ash.Actions.Helpers.set_opts_for_built_query(opts, domain, query)}
           else
             {query, opts} = Ash.Actions.Helpers.set_context_and_get_opts(domain, query, opts)
 
