@@ -16,6 +16,10 @@ defmodule Ash.Resource.Pipeline do
     __spark_metadata__: nil
   ]
 
+  @typedoc """
+  A named group of changes, validations, and preparations that actions
+  can reference with `pipe_through`.
+  """
   @type t :: %__MODULE__{
           name: atom(),
           description: String.t() | nil,
@@ -37,5 +41,6 @@ defmodule Ash.Resource.Pipeline do
     ]
   ]
 
+  @doc false
   def schema, do: @schema
 end

@@ -7,9 +7,17 @@ defmodule Ash.Sort do
   Utilities and types for sorting.
   """
 
+  @typedoc """
+  Sort direction, optionally with explicit placement of `nil` values.
+  `:asc` and `:desc` use the data layer's default nil ordering.
+  """
   @type sort_order ::
           :asc | :desc | :asc_nils_first | :asc_nils_last | :desc_nils_first | :desc_nils_last
 
+  @typedoc """
+  One sort criterion. Use a field name for ascending order or pair it
+  with a direction. Calculation sorts can also supply calculation arguments.
+  """
   @type sort_item ::
           String.t()
           | atom
@@ -18,6 +26,11 @@ defmodule Ash.Sort do
           | {%Ash.Query.Calculation{}, sort_order}
           | {atom, {Keyword.t() | map, sort_order}}
 
+  @typedoc """
+  A sort statement with one criterion or a list of criteria. List order
+  sets sort priority, with later criteria used to break ties. See
+  `Ash.Query.sort/3` and `parse_input/3`.
+  """
   @type t ::
           list(sort_item)
           | sort_item
@@ -142,6 +155,41 @@ defmodule Ash.Sort do
     end
   end
 
+  @doc """
+  Parses one sort field and direction for a resource.
+
+  Pass a field name, a field and direction tuple, or a string with an
+  optional prefix. An unprefixed name sorts in ascending order.
+
+  - `"+title"` sorts ascending.
+  - `"-title"` sorts descending.
+  - `"++title"` sorts ascending with nils first.
+  - `"--title"` sorts descending with nils last.
+
+  Returns `{:ok, {field, direction}}` or `{:error, error}`.
+
+  ## Arguments
+
+  - `handler` optionally resolves a string field name after the direction prefix
+    is stripped. See `parse_input/3` for the handler's return values.
+  - `public_only?` defaults to `true`. Pass `false` for trusted application
+    sorts that can refer to private fields.
+
+  ## Examples
+
+  With public `:title` and `:published_at` attributes on `MyApp.Post`:
+
+      Ash.Sort.parse_sort(MyApp.Post, "-published_at")
+      # => {:ok, {:published_at, :desc}}
+
+      Ash.Sort.parse_sort(MyApp.Post, "title")
+      # => {:ok, {:title, :asc}}
+
+  ## See also
+
+  - `parse_input/3` for parsing a complete sort statement
+  - `Ash.Query.sort_input/3` for applying a client-supplied sort to a query
+  """
   def parse_sort(resource, sort, handler \\ nil, public_only? \\ true)
 
   def parse_sort(resource, {field, {input, direction}}, handler, public_only?)

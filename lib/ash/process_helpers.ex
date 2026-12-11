@@ -21,6 +21,22 @@ defmodule Ash.ProcessHelpers do
     end)
   end
 
+  @doc """
+  Installs captured tracer context in the current process.
+
+  Capture context in the parent with `get_context_for_transfer/1`, then
+  call this in the worker before opening spans. The optional `opts`
+  argument is currently unused.
+
+      context = Ash.ProcessHelpers.get_context_for_transfer(tracer: MyApp.Tracer)
+
+      Task.async(fn ->
+        Ash.ProcessHelpers.transfer_context(context)
+        MyApp.run_work()
+      end)
+
+  See `async/2` to capture and install tracer context automatically.
+  """
   @spec transfer_context(term, opts :: Keyword.t()) :: :ok
   def transfer_context(tracer_context, _opts \\ []) do
     Enum.each(tracer_context || %{}, fn {tracer, tracer_context} ->
