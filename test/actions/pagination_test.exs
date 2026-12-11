@@ -769,12 +769,12 @@ defmodule Ash.Actions.PaginationTest do
       assert %{__metadata__: %{keyset: nil}} = Enum.find(results, &(&1.name == "term"))
     end
 
-    test "an untyped expression sort with no JSON form names the expression" do
+    test "an untyped expression sort over values with no JSON form names the expression and its type" do
       Ash.create!(Ash.Changeset.for_create(User, :create, %{name: "term", data: {:a, 1}}))
 
       assert_raise(
         Ash.Error.Unknown,
-        ~r/sorted by the expression `data`.*give the sort a type/s,
+        ~r/sorted by the expression `data`.*Ash.Type.Term/s,
         fn ->
           User
           |> Ash.Query.sort([{Ash.Sort.expr_sort(data), :asc}])

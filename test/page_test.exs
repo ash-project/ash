@@ -4,6 +4,54 @@
 
 alias Ash.Test.PageTest, as: ThisTest
 
+defmodule ThisTest.SealedBinary do
+  @moduledoc false
+  use Ash.Type.NewType, subtype_of: :binary
+end
+
+defmodule ThisTest.Status do
+  @moduledoc false
+  use Ash.Type.Enum, values: [:open, :closed]
+end
+
+defmodule ThisTest.HMACKeys do
+  @moduledoc false
+  @key :crypto.strong_rand_bytes(32)
+
+  def key, do: %{algorithm: :sha256, key: @key}
+end
+
+defmodule ThisTest.Person do
+  @moduledoc false
+  use Ash.Resource,
+    domain: ThisTest.Domain,
+    data_layer: Ash.DataLayer.Ets
+
+  ets do
+    private? true
+  end
+
+  actions do
+    defaults create: :*
+
+    read :read do
+      primary? true
+      pagination keyset?: true, required?: false
+    end
+  end
+
+  attributes do
+    uuid_primary_key :id
+    attribute :name, :string, public?: true
+
+    attribute :ssn_lookup, :hmac do
+      constraints key: {ThisTest.HMACKeys, :key, []}
+      sensitive? true
+      public? true
+    end
+  end
+end
+
 defmodule ThisTest.Obj do
   use Ash.Resource,
     domain: Ash.Test.Domain,
@@ -35,6 +83,11 @@ defmodule ThisTest.Obj do
     attribute :name, :string, allow_nil?: false, public?: true
     attribute :email, :ci_string, public?: true
     attribute :data, :term, public?: true
+    attribute :kind, :atom, public?: true
+    attribute :status, ThisTest.Status, public?: true
+    attribute :blob, :binary, public?: true
+    attribute :blobs, {:array, :binary}, public?: true
+    attribute :sealed_blob, ThisTest.SealedBinary, public?: true
   end
 end
 
@@ -95,12 +148,16 @@ defmodule ThisTest.Domain do
       define :create_obj, action: :create
       define :list_objs, action: :list_objs
     end
+
+    resource ThisTest.Person
   end
 end
 
 defmodule Ash.Test.PageTest do
   @moduledoc false
   use ExUnit.Case, async: true
+
+  require Ash.Sort
 
   setup_all do
     ids =
@@ -238,6 +295,10 @@ defmodule Ash.Test.PageTest do
       )
     end
 
+    defp expression_sort(resource, calculation) do
+      Ash.Query.sort(resource, [{calculation, :asc}]).sort
+    end
+
     defp keyset_of(record, sort) do
       [%{__metadata__: %{keyset: keyset}}] =
         Keyset.data_with_keyset([record], ThisTest.Obj, sort)
@@ -261,6 +322,124 @@ defmodule Ash.Test.PageTest do
       assert keyset_of(record, sort) == nil
 
       assert_raise ArgumentError, ~r/sorted by :data.*keyset_signing_secret/s, fn ->
+        Keyset.ensure_keysets!([%{record | __metadata__: %{keyset: nil}}], ThisTest.Obj, sort)
+      end
+    end
+
+    test "values of builtin types that dump to binaries are loaded back from their embedded form" do
+      record = obj(%{blob: <<255, 0>>})
+      sort = [{:blob, :asc}, {:id, :asc}]
+      keyset = keyset_of(record, sort)
+
+      assert keyset == json_keyset([Base.encode64(<<255, 0>>), record.id])
+
+      assert {:ok, [or: [[[or: [{_, [gt: <<255, 0>>]}, _]]], _]]} =
+               Keyset.filter(Ash.Query.new(ThisTest.Obj), keyset, sort, :after)
+    end
+
+    test "atoms are encoded as strings and cast back without creating atoms" do
+      record = obj(%{kind: :some_kind})
+      sort = [{:kind, :asc}, {:id, :asc}]
+
+      assert keyset_of(record, sort) == json_keyset(["some_kind", record.id])
+
+      name = "not_an_existing_atom_#{System.unique_integer([:positive])}"
+
+      assert {:ok, [or: [[[or: [{_, [gt: ^name]}, _]]], _]]} =
+               Keyset.filter(
+                 Ash.Query.new(ThisTest.Obj),
+                 json_keyset([name, record.id]),
+                 sort,
+                 :after
+               )
+    end
+
+    test "enum values are encoded as strings and only their values are cast back" do
+      record = obj(%{status: :open})
+      sort = [{:status, :asc}, {:id, :asc}]
+
+      assert keyset_of(record, sort) == json_keyset(["open", record.id])
+
+      assert {:ok, [or: [[[or: [{_, [gt: :closed]}, _]]], _]]} =
+               Keyset.filter(
+                 Ash.Query.new(ThisTest.Obj),
+                 json_keyset(["closed", record.id]),
+                 sort,
+                 :after
+               )
+
+      assert {:error, %Ash.Error.Page.InvalidKeyset{}} =
+               Keyset.filter(
+                 Ash.Query.new(ThisTest.Obj),
+                 json_keyset(["unknown", record.id]),
+                 sort,
+                 :after
+               )
+    end
+
+    test "pages sorted by hashes return every record" do
+      for name <- ~w(a b c d e), do: Ash.create!(ThisTest.Person, %{name: name, ssn_lookup: name})
+
+      query = Ash.Query.sort(ThisTest.Person, :ssn_lookup)
+      all = query |> Ash.read!() |> Enum.map(& &1.name)
+
+      page = Ash.read!(query, page: [limit: 2])
+
+      pages =
+        Stream.unfold(page, fn
+          nil -> nil
+          %{more?: true} = page -> {page.results, Ash.page!(page, :next)}
+          page -> {page.results, nil}
+        end)
+
+      assert pages |> Enum.flat_map(& &1) |> Enum.map(& &1.name) == all
+    end
+
+    test "lists of values of builtin types are encoded like their items" do
+      record = obj(%{blobs: [<<255, 0>>]})
+      sort = [{:blobs, :asc}, {:id, :asc}]
+      keyset = keyset_of(record, sort)
+
+      assert keyset == json_keyset([[Base.encode64(<<255, 0>>)], record.id])
+
+      assert {:ok, [or: [[[or: [{_, [gt: [<<255, 0>>]]}, _]]], _]]} =
+               Keyset.filter(Ash.Query.new(ThisTest.Obj), keyset, sort, :after)
+    end
+
+    test "sorts on expressions are encoded like the type of the expression" do
+      [{calculation, _}] = sort = expression_sort(ThisTest.Obj, Ash.Sort.expr_sort(blob))
+      record = obj(%{calculations: %{calculation.name => <<255, 0>>}})
+      keyset = keyset_of(record, sort)
+
+      assert keyset == json_keyset([Base.encode64(<<255, 0>>)])
+
+      assert {:ok, [or: [[[or: [{_, [gt: <<255, 0>>]}, _]]]]]} =
+               Keyset.filter(Ash.Query.new(ThisTest.Obj), keyset, sort, :after)
+    end
+
+    test "sorts on expressions with no type have no keyset without a signing secret" do
+      [{calculation, _}] =
+        sort = expression_sort(ThisTest.Obj, Ash.Sort.expr_sort(fragment("?", name)))
+
+      record = obj(%{calculations: %{calculation.name => "a"}})
+
+      assert keyset_of(record, sort) == nil
+
+      assert_raise ArgumentError, ~r/sorted by the expression.*give the sort a type/s, fn ->
+        Keyset.ensure_keysets!([%{record | __metadata__: %{keyset: nil}}], ThisTest.Obj, sort)
+      end
+
+      assert {:error, %Ash.Error.Page.InvalidKeyset{}} =
+               Keyset.filter(Ash.Query.new(ThisTest.Obj), json_keyset(["a"]), sort, :after)
+    end
+
+    test "values of types that are not builtin have no keyset without a signing secret" do
+      record = obj(%{sealed_blob: <<255, 0>>})
+      sort = [{:sealed_blob, :asc}, {:id, :asc}]
+
+      assert keyset_of(record, sort) == nil
+
+      assert_raise ArgumentError, ~r/sorted by :sealed_blob.*keyset_signing_secret/s, fn ->
         Keyset.ensure_keysets!([%{record | __metadata__: %{keyset: nil}}], ThisTest.Obj, sort)
       end
     end
