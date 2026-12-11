@@ -1141,6 +1141,18 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
              Ash.get(NotSelectedByDefaultRecord, denied.id, authorize?: true)
   end
 
+  test "a query with a runtime read check is only turned into a data layer query by a caller that runs the check" do
+    assert {:ok, true, query} =
+             Record
+             |> Ash.Query.for_read(:read)
+             |> Ash.can(nil, alter_source?: true, run_queries?: false, maybe_is: false)
+
+    assert [_] = query.authorize_results
+
+    assert {:error, %Ash.Error.Framework.AssumptionFailed{}} = Ash.Query.data_layer_query(query)
+    assert {:ok, _} = Ash.Query.data_layer_query(query, run_authorize_results?: true)
+  end
+
   describe "a filter check that is decided against the records" do
     test "looks at the related records of the tenant of the read only" do
       doc = Ash.create!(TenantDoc, %{owner_id: "owner"}, tenant: "org_a", authorize?: false)

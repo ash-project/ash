@@ -1346,7 +1346,7 @@ defmodule Ash.Can do
         parent_stack: Ash.Actions.Read.parent_stack_from_context(subject.context),
         source_context: subject.context
       )
-      |> Ash.Query.data_layer_query()
+      |> Ash.Query.data_layer_query(run_authorize_results?: true)
       |> case do
         {:ok, data_layer_query} ->
           data_layer_query
@@ -1570,7 +1570,7 @@ defmodule Ash.Can do
               parent_stack: Ash.Actions.Read.parent_stack_from_context(subject.context),
               source_context: subject.context
             )
-            |> Ash.Query.data_layer_query()
+            |> Ash.Query.data_layer_query(run_authorize_results?: true)
             |> case do
               {:ok, data_layer_query} ->
                 data_layer_query

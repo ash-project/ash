@@ -747,7 +747,8 @@ defmodule Ash.Actions.Read do
                      :ok <- validate_combinations(query, calculations_at_runtime, query.load),
                      {:ok, data_layer_query} <-
                        Ash.Query.data_layer_query(query,
-                         data_layer_calculations: data_layer_calculations
+                         data_layer_calculations: data_layer_calculations,
+                         run_authorize_results?: true
                        ),
                      {{:ok, results}, query} <-
                        run_query(
@@ -939,7 +940,10 @@ defmodule Ash.Actions.Read do
         with {:ok, query} <- paginate(query, action, opts[:skip_pagination?]),
              :ok <- validate_combinations(query, calculations_at_runtime, query.load),
              {:ok, data_layer_query} <-
-               Ash.Query.data_layer_query(query, data_layer_calculations: data_layer_calculations) do
+               Ash.Query.data_layer_query(query,
+                 data_layer_calculations: data_layer_calculations,
+                 run_authorize_results?: true
+               ) do
           # `Ash.page/2` reruns the read with these, so it must produce a page.
           page_opts = Keyword.delete(opts, :data_layer_query?)
 

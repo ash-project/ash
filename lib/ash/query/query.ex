@@ -4593,11 +4593,35 @@ defmodule Ash.Query do
     struct(query, [{key, Map.get(new, key)}])
   end
 
-  @doc "Return the underlying data layer query for an ash query"
+  @doc """
+  Return the underlying data layer query for an ash query
+
+  A query that was authorized can carry checks that have to be run against its results, which
+  is how a policy that cannot be turned into a filter is applied. Such a query is refused with
+  an error, because a data layer query cannot carry those checks. A caller that runs them
+  itself, as the read action does, passes `run_authorize_results?: true`.
+  """
   def data_layer_query(ash_query, opts \\ [])
 
   def data_layer_query(%{errors: errors}, _opts) when errors not in [[], nil] do
     {:error, Ash.Error.to_error_class(errors)}
+  end
+
+  # A query that carries checks to run against its results can only be turned into a data
+  # layer query by a caller that says it runs them. Anything else would act on records that
+  # the checks were to remove.
+  def data_layer_query(%{authorize_results: [_ | _]} = ash_query, opts) do
+    if opts[:run_authorize_results?] do
+      data_layer_query(%{ash_query | authorize_results: []}, opts)
+    else
+      {:error,
+       Ash.Error.Framework.AssumptionFailed.exception(
+         message: """
+         A query for #{inspect(ash_query.resource)} with authorization checks that have to be run \
+         against its results was turned into a data layer query by a caller that does not run them.
+         """
+       )}
+    end
   end
 
   def data_layer_query(%{resource: resource, domain: domain} = ash_query, opts) do
