@@ -8,6 +8,45 @@ SPDX-License-Identifier: MIT
 
 <!-- changelog -->
 
+## [v3.41.0](https://github.com/ash-project/ash/compare/v3.40.1...v3.41.0) (2026-12-11)
+
+
+
+
+### Features:
+
+* support loading through aggregates (#3198) by porterbrien [(#3198)](https://github.com/ash-project/ash/pull/3198)
+
+* add Ash.Filter.reduce/3 by [@maennchen](https://github.com/maennchen)
+
+* add encrypted and hmac types backed by Ecto.Encrypted and Ecto.HMAC (#3151) by [@maennchen](https://github.com/maennchen) [(#3151)](https://github.com/ash-project/ash/pull/3151)
+
+### Bug Fixes:
+
+* [security] match a target that `Ash.update_many/4` is given by its primary key with the read policies ([CVE-2026-140442](https://cna.erlef.org/cves/CVE-2026-140442.html), [GHSA-59wq-hgrm-hw43](https://github.com/ash-project/ash/security/advisories/GHSA-59wq-hgrm-hw43)) by Paul Schoenfelder
+
+* remove what a read loads for the dependencies of calculations from the records it returns by Paul Schoenfelder
+
+* load, sort and distinct in `Ash.Query.apply_to/3` with the actor, tenant and `authorize?` it is given by Paul Schoenfelder
+
+* [security] refuse a forbidden read before its `around_transaction` hooks run ([CVE-2026-146940](https://cna.erlef.org/cves/CVE-2026-146940.html), [GHSA-q2gj-7mqc-xjm9](https://github.com/ash-project/ash/security/advisories/GHSA-q2gj-7mqc-xjm9)) by Paul Schoenfelder
+
+* [security] give a runtime check the attributes that are not selected by default ([CVE-2026-146747](https://cna.erlef.org/cves/CVE-2026-146747.html), [GHSA-9hqh-w9xc-xhr6](https://github.com/ash-project/ash/security/advisories/GHSA-9hqh-w9xc-xhr6)) by Paul Schoenfelder
+
+* [security] decide a runtime filter check in the tenant and at the `as_of` of the action ([CVE-2026-146411](https://cna.erlef.org/cves/CVE-2026-146411.html), [GHSA-x2qv-hgrp-f2hh](https://github.com/ash-project/ash/security/advisories/GHSA-x2qv-hgrp-f2hh)) by Paul Schoenfelder
+
+* [security] resolve the `authorize?` default of the domain in `Ash.update_many/4` ([CVE-2026-137156](https://cna.erlef.org/cves/CVE-2026-137156.html), [GHSA-c3h7-r97r-rr2p](https://github.com/ash-project/ash/security/advisories/GHSA-c3h7-r97r-rr2p)) by Paul Schoenfelder
+
+* set embedded calculation domain (#3207) by [@zachdaniel](https://github.com/zachdaniel) [(#3207)](https://github.com/ash-project/ash/pull/3207)
+
+* use the aggregate's read action when its destination has no primary read (#3196) by agustin2606 [(#3196)](https://github.com/ash-project/ash/pull/3196)
+
+* read an unrelated exists in the query's tenant in runtime filters by [@zachdaniel](https://github.com/zachdaniel)
+
+* handle `{:error, error}` returned from changeset `before_transaction` hooks (#3195) by agustin2606 [(#3195)](https://github.com/ash-project/ash/pull/3195)
+
+* avoid unused function warnings when `infer_generic_action_reactors?` is disabled (#3194) by [@maennchen](https://github.com/maennchen) [(#3194)](https://github.com/ash-project/ash/pull/3194)
+
 ## [v3.40.1](https://github.com/ash-project/ash/compare/v3.40.0...v3.40.1) (2026-12-08)
 
 
