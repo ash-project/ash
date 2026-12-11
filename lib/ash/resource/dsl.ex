@@ -1951,6 +1951,7 @@ defmodule Ash.Resource.Dsl do
     Ash.Resource.Transformers.CacheRelationships,
     Ash.Resource.Transformers.ResolveAutoTypes,
     Ash.Resource.Transformers.CacheCalculations,
+    Ash.Resource.Transformers.CacheStableStorageFields,
     Ash.Resource.Transformers.AttributesByName,
     Ash.Resource.Transformers.ValidationsAndChangesForType,
     Ash.Resource.Transformers.CacheUniqueKeys,
@@ -1961,6 +1962,7 @@ defmodule Ash.Resource.Dsl do
   @verifiers [
     Ash.Resource.Verifiers.ValidateRelationshipAttributesMatch,
     Ash.Resource.Verifiers.ValidateEncryptedAttributes,
+    Ash.Resource.Verifiers.ValidateRelationshipStorageStability,
     Ash.Resource.Verifiers.VerifyReservedCalculationArguments,
     Ash.Resource.Verifiers.VerifyCalculations,
     Ash.Resource.Verifiers.VerifyIdentityFields,

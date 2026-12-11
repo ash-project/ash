@@ -7,6 +7,8 @@ defmodule Ash.Filter do
   @dialyzer {:nowarn_function, do_map: 2, map: 2}
   require Logger
 
+  alias Ash.Resource.Transformers.CacheStableStorageFields
+
   alias Ash.Error.Query.{
     InvalidFilterValue,
     NoSuchField,
@@ -394,32 +396,18 @@ defmodule Ash.Filter do
           ]
 
         ref ->
-          field = ref.attribute
-
-          # This handles manually added calculations and aggregates
-          case Map.fetch(field, :filterable?) do
-            :error ->
-              []
-
-            {:ok, true} ->
-              []
-
-            {:ok, false} ->
-              [Ash.Error.Query.InvalidFilterReference.exception(field: field.name)]
-
-            {:ok, :simple_equality} ->
-              if ref.simple_equality? do
-                []
-              else
-                [
-                  Ash.Error.Query.InvalidFilterReference.exception(
-                    field: field.name,
-                    simple_equality?: true
-                  )
-                ]
-              end
-          end
+          filterable_errors(ref)
       end)
+
+    unstable_storage_errors =
+      expression
+      |> unstable_storage_refs()
+      |> Enum.map(
+        &Ash.Error.Query.InvalidFilterReference.exception(
+          field: &1.attribute.name,
+          nil_check?: true
+        )
+      )
 
     multiple_filter_errors =
       refs
@@ -444,12 +432,325 @@ defmodule Ash.Filter do
           ]
       end)
 
-    case Enum.concat(errors, multiple_filter_errors) do
+    case Enum.concat([errors, multiple_filter_errors, unstable_storage_errors]) do
       [] ->
         :ok
 
       errors ->
         {:error, Enum.uniq(errors)}
+    end
+  end
+
+  @doc """
+  Whether an expression references attributes with unstable storage outside
+  of `is_nil` checks. The data layer cannot evaluate these expressions.
+
+  See `c:Ash.Type.storage_stability/1`.
+  """
+  @spec references_unstable_storage?(term()) :: boolean()
+  def references_unstable_storage?(expression), do: unstable_storage_refs(expression) != []
+
+  @doc false
+  # Walks the expression once. Expands calculations and looks into unrelated
+  # `exists`, because their expressions end up in the data layer too.
+  def unstable_storage_refs(expression) do
+    {refs, _cache} = do_unstable_storage_refs(expression, %{})
+    Enum.uniq(refs)
+  end
+
+  @doc false
+  def unstable_storage_refs(expression, resource) do
+    {refs, _cache} = unstable_storage_refs_in(expression, resource, %{})
+    Enum.uniq(refs)
+  end
+
+  # Hydrates the expression first. If that fails, looks the referenced
+  # attributes up by name, so that a failure never hides unstable storage.
+  defp unstable_storage_refs_in(expression, resource, cache) do
+    case hydrate_refs(expression, %{resource: resource, relationship_path: [], public?: false}) do
+      {:ok, expression} ->
+        do_unstable_storage_refs(expression, cache)
+
+      _ ->
+        refs =
+          expression
+          |> list_refs()
+          |> Enum.flat_map(fn
+            %Ref{attribute: name, relationship_path: path} = ref
+            when is_atom(name) or is_binary(name) ->
+              related = Ash.Resource.Info.related(resource, path)
+              attribute = related && Ash.Resource.Info.attribute(related, name)
+
+              if attribute &&
+                   Ash.Type.storage_stability(attribute.type, attribute.constraints) != :stable do
+                [%{ref | attribute: attribute, resource: related}]
+              else
+                []
+              end
+
+            _ ->
+              []
+          end)
+
+        {refs, cache}
+    end
+  end
+
+  defp do_unstable_storage_refs(expression, cache) do
+    {refs, cache} = reduce(expression, {[], cache}, &unstable_storage_step/2)
+    {Enum.reverse(refs), cache}
+  end
+
+  defp unstable_storage_step(%Ash.Query.Operator.IsNil{left: left, right: right}, acc) do
+    if nil_check_target?(left) do
+      {:skip, reduce(right, acc, &unstable_storage_step/2)}
+    else
+      {:cont, acc}
+    end
+  end
+
+  defp unstable_storage_step(
+         %Ash.Query.Function.GetPath{
+           arguments: [%Ref{attribute: %Ash.Resource.Attribute{} = attribute} = ref, path]
+         },
+         {refs, cache} = acc
+       )
+       when is_list(path) do
+    case type_at_path(attribute.type, attribute.constraints, path) do
+      {:ok, type, constraints} ->
+        if Ash.Type.storage_stability(type, constraints) == :stable,
+          do: {:skip, acc},
+          else: {:skip, {[ref | refs], cache}}
+
+      :error ->
+        {:cont, acc}
+    end
+  end
+
+  defp unstable_storage_step(
+         %Ref{attribute: %Calculation{} = calculation, resource: resource},
+         {refs, cache}
+       ) do
+    {nested, cache} = calculation_unstable_storage_refs(calculation, resource, cache)
+    {:skip, {Enum.reverse(nested, refs), cache}}
+  end
+
+  defp unstable_storage_step(
+         %Ref{attribute: %struct{type: type, constraints: constraints}} = ref,
+         {refs, cache} = acc
+       )
+       when struct in [Ash.Resource.Attribute, Ash.Query.Aggregate] and not is_nil(type) do
+    if Ash.Type.storage_stability(type, constraints || []) == :stable,
+      do: {:skip, acc},
+      else: {:skip, {[ref | refs], cache}}
+  end
+
+  defp unstable_storage_step(%Ash.Query.Exists{expr: expr}, acc),
+    do: {:skip, reduce(expr, acc, &unstable_storage_step/2)}
+
+  defp unstable_storage_step(%Ash.Query.Parent{expr: expr}, acc),
+    do: {:skip, reduce(expr, acc, &unstable_storage_step/2)}
+
+  defp unstable_storage_step(
+         %Ash.Query.UpsertConflict{attribute: name, resource: resource},
+         {refs, cache} = acc
+       )
+       when not is_nil(resource) do
+    case Ash.Resource.Info.attribute(resource, name) do
+      %Ash.Resource.Attribute{type: type, constraints: constraints} = attribute ->
+        if Ash.Type.storage_stability(type, constraints) == :stable,
+          do: {:skip, acc},
+          else: {:skip, {[%Ref{attribute: attribute, resource: resource} | refs], cache}}
+
+      nil ->
+        {:skip, acc}
+    end
+  end
+
+  defp unstable_storage_step(_expression, acc), do: {:cont, acc}
+
+  defp nil_check_target?(%Ref{attribute: %Calculation{}}), do: false
+  defp nil_check_target?(%Ref{}), do: true
+
+  defp nil_check_target?(%Ash.Query.Function.GetPath{
+         arguments: [%Ref{attribute: %Ash.Resource.Attribute{} = attribute}, path]
+       })
+       when is_list(path),
+       do: type_at_path(attribute.type, attribute.constraints, path) != :error
+
+  defp nil_check_target?(_), do: false
+
+  defp calculation_unstable_storage_refs(calculation, resource, cache) do
+    cond do
+      not Ash.Resource.Calculation.has_expression?(calculation.module) ->
+        {[], cache}
+
+      resource_calculation?(calculation, resource) ->
+        resource_calculation_unstable_storage_refs(calculation, resource, cache)
+
+      true ->
+        expand_calculation_unstable_storage_refs(calculation, resource, cache)
+    end
+  end
+
+  # `Ash.Query.calculate/4` can give a calculation the name of a calculation of
+  # the resource, so the expression must be the same too.
+  defp resource_calculation?(
+         %Calculation{module: Ash.Resource.Calculation.Expression, opts: opts} = calculation,
+         resource
+       )
+       when not is_nil(resource) do
+    match?(
+      %{calculation: {Ash.Resource.Calculation.Expression, ^opts}},
+      Ash.Resource.Info.calculation(resource, calculation_name(calculation))
+    )
+  end
+
+  defp resource_calculation?(_calculation, _resource), do: false
+
+  defp resource_calculation_unstable_storage_refs(calculation, resource, cache) do
+    name = calculation_name(calculation)
+
+    if CacheStableStorageFields.stable_storage_field?(resource, name) do
+      {[], cache}
+    else
+      case CacheStableStorageFields.cached_unstable_storage_refs(resource, name) do
+        {:ok, refs} ->
+          {refs, cache}
+
+        :error ->
+          {refs, cache} = expand_calculation_unstable_storage_refs(calculation, resource, cache)
+          CacheStableStorageFields.cache_unstable_storage_refs(resource, name, refs)
+          {refs, cache}
+      end
+    end
+  end
+
+  defp calculation_name(calculation), do: calculation.calc_name || calculation.name
+
+  # `cache` holds the result for each calculation that this check expanded,
+  # found with `===` like in `calculation_refs/4`.
+  defp expand_calculation_unstable_storage_refs(calculation, resource, cache) do
+    bucket = {resource, calculation.name}
+    key = {resource, calculation}
+    entries = Map.get(cache, bucket, [])
+
+    case Enum.find(entries, fn {entry_key, _} -> entry_key === key end) do
+      {_, refs} ->
+        {refs, cache}
+
+      nil ->
+        {refs, cache} =
+          calculation.module
+          |> Ash.Resource.Calculation.expression(calculation.opts, calculation.context)
+          |> unstable_storage_refs_in(resource, cache)
+
+        refs = Enum.uniq(refs)
+        {refs, Map.update(cache, bucket, [{key, refs}], &[{key, refs} | &1])}
+    end
+  end
+
+  # `profile[:name]` only reads one field of `profile`. Gives the reference the
+  # type of that field, so that a stable field of a container with unstable
+  # storage can still be used. Keeps the reference when the type of the field
+  # is unknown.
+  @doc false
+  def resolve_get_path_types(expression) do
+    map(expression, fn
+      %Ash.Query.Function.GetPath{
+        arguments: [%Ref{attribute: %Ash.Resource.Attribute{} = attribute} = ref, path]
+      } = get_path
+      when is_list(path) ->
+        case type_at_path(attribute.type, attribute.constraints, path) do
+          {:ok, type, constraints} ->
+            # A container with an unstable value is not sortable, but its
+            # stable fields can still be sorted on.
+            sortable? =
+              attribute.sortable? or
+                (Ash.Type.storage_stability(attribute.type, attribute.constraints) != :stable and
+                   Ash.Type.storage_stability(type, constraints) == :stable)
+
+            %{
+              ref
+              | attribute: %{
+                  attribute
+                  | type: type,
+                    constraints: constraints,
+                    sortable?: sortable?
+                }
+            }
+
+          :error ->
+            get_path
+        end
+
+      other ->
+        other
+    end)
+  end
+
+  defp type_at_path(type, constraints, []), do: {:ok, type, constraints}
+
+  defp type_at_path({:array, type}, constraints, [index | rest]) when is_integer(index),
+    do: type_at_path(type, constraints[:items] || [], rest)
+
+  defp type_at_path(type, constraints, [key | rest] = path) do
+    type = Ash.Type.get_type(type)
+
+    cond do
+      not is_atom(type) ->
+        :error
+
+      Ash.Type.storage_stability(type, constraints) == :stable ->
+        {:ok, type, constraints}
+
+      Ash.Type.NewType.new_type?(type) ->
+        type_at_path(
+          Ash.Type.NewType.subtype_of(type),
+          Ash.Type.NewType.constraints(type, constraints),
+          path
+        )
+
+      Ash.Type.embedded_type?(type) ->
+        case Ash.Resource.Info.attribute(type, key) do
+          %{type: type, constraints: constraints} -> type_at_path(type, constraints, rest)
+          nil -> :error
+        end
+
+      Keyword.has_key?(constraints, :fields) ->
+        case Enum.find(constraints[:fields], fn {name, _} -> to_string(name) == to_string(key) end) do
+          {_name, config} -> type_at_path(config[:type], config[:constraints] || [], rest)
+          nil -> :error
+        end
+
+      true ->
+        :error
+    end
+  end
+
+  # This handles manually added calculations and aggregates
+  defp filterable_errors(%{attribute: field} = ref) do
+    case Map.fetch(field, :filterable?) do
+      :error ->
+        []
+
+      {:ok, true} ->
+        []
+
+      {:ok, false} ->
+        [Ash.Error.Query.InvalidFilterReference.exception(field: field.name)]
+
+      {:ok, :simple_equality} ->
+        if ref.simple_equality? do
+          []
+        else
+          [
+            Ash.Error.Query.InvalidFilterReference.exception(
+              field: field.name,
+              simple_equality?: true
+            )
+          ]
+        end
     end
   end
 

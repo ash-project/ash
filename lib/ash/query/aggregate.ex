@@ -405,6 +405,15 @@ defmodule Ash.Query.Aggregate do
 
           with :ok <- validate_uniq(uniq?, kind),
                :ok <-
+                 validate_storage_stability(
+                   kind,
+                   uniq?,
+                   implementation,
+                   field,
+                   attribute_type,
+                   attribute_constraints
+                 ),
+               :ok <-
                  if(related?,
                    do: validate_path(resource, relationship_path, read_action),
                    else: :ok
@@ -503,6 +512,70 @@ defmodule Ash.Query.Aggregate do
        "#{kind} aggregates do not support the `uniq?` option. Only count and list are supported currently."}
 
   defp validate_uniq(_, _), do: :ok
+
+  @doc """
+  Returns the least stable storage that an aggregate supports for its field.
+
+  Storage stabilities go from `:stable` to `:runtime` to `:opaque`. An
+  aggregate supports its minimum and every more stable level. The data layer
+  can count values with unstable storage, return them, and check whether they
+  exist. It cannot compare them, so `uniq?`, `max`, `min`, `sum` and `avg`
+  need `:stable` storage. Custom aggregates answer through
+  `c:Ash.Resource.Aggregate.CustomAggregate.min_supported_storage_stability/1`.
+
+  See `c:Ash.Type.storage_stability/1`.
+  """
+  @spec min_supported_storage_stability(kind(), boolean(), term()) ::
+          Ash.Type.storage_stability()
+  def min_supported_storage_stability(kind, uniq?, implementation \\ nil)
+
+  def min_supported_storage_stability(:custom, _uniq?, {module, opts}),
+    do: module.min_supported_storage_stability(opts)
+
+  def min_supported_storage_stability(kind, false, _implementation)
+      when kind in [:count, :first, :list, :exists],
+      do: :opaque
+
+  def min_supported_storage_stability(_kind, _uniq?, _implementation), do: :stable
+
+  defp storage_stability_rank(:stable), do: 0
+  defp storage_stability_rank(:runtime), do: 1
+  defp storage_stability_rank(:opaque), do: 2
+
+  defp validate_storage_stability(
+         _kind,
+         _uniq?,
+         _implementation,
+         nil,
+         _type,
+         _constraints
+       ),
+       do: :ok
+
+  defp validate_storage_stability(
+         kind,
+         uniq?,
+         implementation,
+         field,
+         type,
+         constraints
+       ) do
+    stability = if type, do: Ash.Type.storage_stability(type, constraints), else: :stable
+
+    minimum = min_supported_storage_stability(kind, uniq?, implementation)
+
+    if storage_stability_rank(stability) <= storage_stability_rank(minimum) do
+      :ok
+    else
+      {:error,
+       Ash.Error.Query.InvalidQuery.exception(
+         field: field,
+         message:
+           "#{inspect(kind)} aggregates#{if uniq?, do: " with `uniq?`"} cannot use #{inspect(field)}, " <>
+             "because its storage is not stable"
+       )}
+    end
+  end
 
   defp get_type(:custom, type, _, _attribute_constraints, provided_constraints),
     do: {:ok, type, provided_constraints || []}

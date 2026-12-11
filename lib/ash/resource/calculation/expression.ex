@@ -73,7 +73,20 @@ defmodule Ash.Resource.Calculation.Expression do
               {:cont, {:ok, [value | values]}}
 
             :unknown ->
-              {:cont, {:ok, [nil | values]}}
+              # Expressions with unstable storage cannot run in the data layer
+              # either, so `nil` would hide that they cannot be calculated.
+              if Ash.Filter.references_unstable_storage?(expression) do
+                {:halt,
+                 {:error,
+                  Ash.Error.Query.InvalidExpression.exception(
+                    expression: expression,
+                    message:
+                      "cannot be calculated in Elixir, and cannot be calculated in the " <>
+                        "data layer, because it references values with unstable storage"
+                  )}}
+              else
+                {:cont, {:ok, [nil | values]}}
+              end
 
             {:error, error} ->
               {:halt, {:error, error}}

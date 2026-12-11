@@ -1950,10 +1950,28 @@ defmodule Ash.Actions.Read do
   end
 
   defp hydrate_sort_calculation(query, calc, direction) do
-    with {:ok, [{calc, expression}]} <- hydrate_calculations(query, [calc]) do
+    with {:ok, [{calc, expression}]} <- hydrate_calculations(query, [calc]),
+         :ok <- validate_stable_sort(query, calc, expression) do
       {:ok,
        {%{calc | module: Ash.Resource.Calculation.Expression, opts: [expr: expression]},
         direction}}
+    end
+  end
+
+  # Unlike `sortable?`, this applies to every sort, because the data layer
+  # cannot sort on values with unstable storage.
+  defp validate_stable_sort(query, calc, expression) do
+    case Ash.Filter.unstable_storage_refs(expression) do
+      [] ->
+        :ok
+
+      [ref | _] ->
+        {:error,
+         Ash.Error.Query.UnsortableField.exception(
+           field: calc.calc_name || ref.attribute.name,
+           resource: query.resource,
+           reason: :unstable_storage
+         )}
     end
   end
 
@@ -5530,6 +5548,24 @@ defmodule Ash.Actions.Read do
     |> Enum.any?()
   end
 
+  # The data layer evaluates the expression of the field, so it cannot use values with unstable
+  # storage. The expression can depend on the actor, so it is checked only here.
+  defp validate_aggregate_field_storage(field, expr) do
+    case Ash.Filter.unstable_storage_refs(expr) do
+      [] ->
+        :ok
+
+      [ref | _] ->
+        {:error,
+         Ash.Error.Query.InvalidQuery.exception(
+           field: field.name,
+           message:
+             "aggregates cannot use #{field.name}, because it references " <>
+               "#{ref.attribute.name}, whose storage is unstable"
+         )}
+    end
+  end
+
   defp aggregate_field_with_related_filters(
          %{field: nil},
          _path_filters,
@@ -5619,7 +5655,8 @@ defmodule Ash.Actions.Read do
 
       # Aggregates are authorized according to their `authorize?` option, whatever the
       # calculation's is.
-      with {:ok, expr} <- do_filter_with_related(related_resource, expr, path_filters),
+      with :ok <- validate_aggregate_field_storage(field, expr),
+           {:ok, expr} <- do_filter_with_related(related_resource, expr, path_filters),
            {:ok, expr} <-
              authorize_expression_aggregates(
                expr,

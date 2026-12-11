@@ -448,6 +448,7 @@ defmodule Ash.Sort do
   # the same reason.
   def validate_expression_refs(resource, expression, opts \\ []) do
     expression
+    |> Ash.Filter.resolve_get_path_types()
     |> Ash.Filter.list_refs()
     |> Enum.find_value(:ok, fn ref ->
       case validate_expression_ref(resource, ref) do
@@ -536,7 +537,8 @@ defmodule Ash.Sort do
     # An `avg` aggregate's type is the short name `:float`.
     type = Ash.Type.get_type(type)
 
-    if Ash.Type.embedded_type?(type) do
+    if Ash.Type.embedded_type?(type) or
+         Ash.Type.storage_stability(type, constraints || []) != :stable do
       false
     else
       Ash.DataLayer.data_layer_can?(
