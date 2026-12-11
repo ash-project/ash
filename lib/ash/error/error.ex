@@ -10,6 +10,7 @@ defmodule Ash.Error do
     error_classes: [
       forbidden: Ash.Error.Forbidden,
       invalid: Ash.Error.Invalid,
+      application: Ash.Error.Application,
       framework: Ash.Error.Framework,
       unknown: Ash.Error.Unknown
     ],
@@ -184,7 +185,7 @@ defmodule Ash.Error do
     |> Map.get(:errors)
     |> Enum.group_by(& &1.class)
     |> Enum.sort_by(fn {group, _} ->
-      Enum.find_index([:forbidden, :invalid, :framework, :unknown], &(&1 == group))
+      Enum.find_index([:forbidden, :invalid, :application, :framework, :unknown], &(&1 == group))
     end)
     |> Enum.map_join("\n\n", fn {class, class_errors} ->
       header = header(class) <> "\n\n"
@@ -195,6 +196,7 @@ defmodule Ash.Error do
 
   defp header(:forbidden), do: "Forbidden"
   defp header(:invalid), do: "Input Invalid"
+  defp header(:application), do: "Application Error"
   defp header(:framework), do: "Framework Error"
   defp header(:unknown), do: "Unknown Error"
 
