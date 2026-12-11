@@ -36,7 +36,9 @@ defmodule Ash.Actions.Read do
   def run(query, action, opts) do
     query = Ash.Query.new(query)
 
-    domain = query.domain || opts[:domain] || Ash.Resource.Info.domain(query.resource)
+    domain =
+      query.domain || opts[:domain] || Ash.Resource.Info.domain(query.resource) ||
+        Ash.Actions.Helpers.maybe_embedded_domain(query.resource)
 
     if !domain do
       raise Ash.Error.Framework.AssumptionFailed, message: "got a query without a domain"

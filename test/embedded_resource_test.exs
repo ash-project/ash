@@ -1331,4 +1331,70 @@ defmodule Ash.Test.Changeset.EmbeddedResourceTest do
       refute Ash.Changeset.changing_attribute?(changeset, :items)
     end
   end
+
+  describe "loading a calculation directly on an embedded resource" do
+    defmodule LoadRecipient do
+      @moduledoc false
+      use Ash.Resource, data_layer: :embedded
+
+      attributes do
+        attribute :address, :string, public?: true
+      end
+
+      calculations do
+        calculate :foo, :string, fn records, _context ->
+          Enum.map(records, fn _records -> "foo" end)
+        end
+      end
+    end
+
+    defmodule LoadNotification do
+      @moduledoc false
+      use Ash.Resource,
+        domain: Ash.Test.Changeset.EmbeddedResourceTest.LoadDomain,
+        data_layer: Ash.DataLayer.Ets
+
+      ets do
+        private?(true)
+      end
+
+      actions do
+        default_accept :*
+        defaults [:create, :read]
+      end
+
+      attributes do
+        uuid_primary_key :id
+        attribute :recipient, LoadRecipient, public?: true
+      end
+    end
+
+    defmodule LoadDomain do
+      @moduledoc false
+      use Ash.Domain
+
+      resources do
+        resource LoadNotification
+      end
+    end
+
+    test "Ash.load works on a embedded struct" do
+      notification =
+        LoadNotification
+        |> Ash.Changeset.for_create(:create, %{recipient: %{address: "example@ash.com"}})
+        |> Ash.create!()
+
+      assert {:ok, %{foo: "foo"}} = Ash.load(notification.recipient, :foo)
+    end
+
+    test "Ash.load works on a embedded struct when given a domain" do
+      notification =
+        LoadNotification
+        |> Ash.Changeset.for_create(:create, %{recipient: %{address: "example@ash.com"}})
+        |> Ash.create!()
+
+      assert {:ok, %{foo: "foo"}} =
+               Ash.load(notification.recipient, :foo, domain: LoadDomain)
+    end
+  end
 end
