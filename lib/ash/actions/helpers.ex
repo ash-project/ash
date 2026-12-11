@@ -273,7 +273,8 @@ defmodule Ash.Actions.Helpers do
       opts
       |> set_when_ok(:actor, actor, fn l, _r -> l end)
       |> set_when_ok(:tenant, tenant, fn l, _r -> l end)
-      |> set_when_ok(:authorize?, authorize?, fn l, _r -> l end)
+      # `authorize?: nil` is the same as not giving the option
+      |> set_when_ok(:authorize?, authorize?, fn l, r -> if is_nil(l), do: r, else: l end)
       |> set_when_ok(
         :context,
         context,
@@ -330,7 +331,7 @@ defmodule Ash.Actions.Helpers do
           }
         }
         when not is_nil(authorize?) ->
-          Keyword.put_new(opts, :authorize?, authorize?)
+          put_new_authorize?(opts, authorize?)
 
         _ ->
           opts
@@ -552,6 +553,15 @@ defmodule Ash.Actions.Helpers do
   defp skip_requiring_actor?(%{context: %{private: %{require_actor?: false}}}), do: true
   defp skip_requiring_actor?(_), do: false
 
+  # `authorize?: nil` is the same as not giving the option
+  defp put_new_authorize?(opts, authorize?) do
+    if is_nil(opts[:authorize?]) do
+      Keyword.put(opts, :authorize?, authorize?)
+    else
+      opts
+    end
+  end
+
   defp add_authorize?(opts, query_or_changeset, domain) do
     if !domain do
       raise Ash.Error.Framework.AssumptionFailed,
@@ -571,11 +581,11 @@ defmodule Ash.Actions.Helpers do
         end
 
       :by_default ->
-        Keyword.put_new(opts, :authorize?, true)
+        put_new_authorize?(opts, true)
 
       :when_requested ->
         if Keyword.has_key?(opts, :actor) do
-          Keyword.put_new(opts, :authorize?, true)
+          put_new_authorize?(opts, true)
         else
           Keyword.put(opts, :authorize?, opts[:authorize?] || Keyword.has_key?(opts, :actor))
         end

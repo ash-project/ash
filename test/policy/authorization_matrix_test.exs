@@ -182,34 +182,17 @@ defmodule Ash.Test.Policy.AuthorizationMatrixTest do
   # are to be removed from here as they are fixed.
   defp known_gap(mode, operation, built, called) do
     bulk? = match?({_, _}, operation)
-    expected = expected(mode, built, called)
     built_opts = if built == :unbuilt, do: [], else: built
 
     cond do
-      operation == :action and called == [authorize?: nil] and expected != :refused ->
-        {"a generic action does not take `authorize?: nil`", :invalid}
-
-      mode != :always and expected == :authorized and called == [authorize?: nil] and
-          !(bulk? and built_authorized?(mode, built)) ->
-        {"`authorize?: nil` turns authorization off", :unauthorized}
-
-      bulk? and mode != :always and built_opts[:authorize?] == false and called == [] and
+      bulk? and mode != :always and built_opts[:authorize?] == false and
+        !is_boolean(called[:authorize?]) and
           (mode == :by_default or Keyword.has_key?(built_opts, :actor)) ->
         {"a bulk action does not take `authorize?: false` from the query it is given",
          :authorized}
 
       true ->
         nil
-    end
-  end
-
-  # whether `for_read` stores `authorize?: true` on a query built with these options
-  defp built_authorized?(_mode, :unbuilt), do: false
-
-  defp built_authorized?(mode, built) do
-    case built[:authorize?] do
-      nil -> mode == :by_default or Keyword.has_key?(built, :actor)
-      authorize? -> authorize?
     end
   end
 
@@ -238,6 +221,15 @@ defmodule Ash.Test.Policy.AuthorizationMatrixTest do
           assert observe(resource, operation, built, called) == gap, "no longer a gap: #{reason}"
       end
     end
+  end
+
+  test "the `authorize?` of a scope applies when the option is `nil`" do
+    seed(WhenRequestedPost)
+
+    assert ["free", "locked"] ==
+             WhenRequestedPost
+             |> Ash.read!(scope: %{authorize?: true}, authorize?: nil)
+             |> names()
   end
 
   defp seed(resource) do
@@ -279,7 +271,13 @@ defmodule Ash.Test.Policy.AuthorizationMatrixTest do
   defp refused?(_), do: false
 
   defp run(resource, _records, :read, built, called) do
-    case resource |> query(built) |> Ash.read!(called) |> names() do
+    query = query(resource, built)
+    records = Ash.read!(query, called)
+
+    # a count is authorized as the read it counts is
+    assert Ash.count!(query, called) == length(records)
+
+    case names(records) do
       ["free", "locked"] -> :authorized
       ["free", "hidden", "locked"] -> :unauthorized
     end
@@ -374,9 +372,4 @@ defmodule Ash.Test.Policy.AuthorizationMatrixTest do
 
   # only an error of the policies shows that they were applied
   defp forbidden(%Ash.Error.Forbidden{}), do: :authorized
-
-  defp forbidden(%Ash.Error.Unknown{
-         errors: [%{error: "** (Spark.Options.ValidationError)" <> _}]
-       }),
-       do: :invalid
 end

@@ -63,8 +63,11 @@ defmodule Ash do
     ],
     authorize?: [
       type: {:or, [:boolean, {:literal, nil}]},
-      doc:
-        "If an actor option is provided (even if it is `nil`), authorization happens automatically. If not, this flag can be used to authorize with no user."
+      doc: """
+      If an actor option is provided (even if it is `nil`), authorization happens automatically. If not, this flag can be used to authorize with no user.
+
+      `nil` is the same as not giving the option: whether to authorize is then decided by what the query, changeset or action input was built with, and otherwise by the `authorize` setting of the domain. A read, create, update, destroy or generic action that is called with `nil` stays unauthorized when its query, changeset or input was built with `authorize?: false`.
+      """
     ],
     context: [
       type: :map,
@@ -898,10 +901,10 @@ defmodule Ash do
       """
     ],
     authorize?: [
-      type: :boolean,
+      type: {:or, [:boolean, {:literal, nil}]},
       default: true,
       doc: """
-      Whether or not the request is being authorized, provided to calculation context.
+      Whether or not the request is being authorized, provided to calculation context. `nil` is the same as not giving the option.
       """
     ],
     tracer: [
@@ -968,7 +971,7 @@ defmodule Ash do
       """
     ],
     authorize?: [
-      type: :boolean,
+      type: {:or, [:boolean, {:literal, nil}]},
       doc: """
       Whether or not the request should be authorized.
       """
@@ -2442,6 +2445,15 @@ defmodule Ash do
 
     with {:ok, opts} <- CalculateOpts.validate(opts) do
       opts = CalculateOpts.to_options(opts)
+
+      # `authorize?: nil` is the same as not giving the option
+      opts =
+        if is_nil(opts[:authorize?]) do
+          Keyword.put(opts, :authorize?, true)
+        else
+          opts
+        end
+
       Ash.Actions.Read.Calculations.calculate(resource_or_record, calculation, opts)
     end
   end

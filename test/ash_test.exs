@@ -399,6 +399,12 @@ defmodule Ash.Test.AshTest do
 
       assert {:ok, true} = Ash.calculate(user, :awaken?, opts)
     end
+
+    test "takes `authorize?: nil` as the option not being given" do
+      user = Ash.create!(User, %{name: "Alice"})
+
+      assert Ash.calculate(user, :awaken?, authorize?: nil) == Ash.calculate(user, :awaken?)
+    end
   end
 
   describe "run_action/2" do

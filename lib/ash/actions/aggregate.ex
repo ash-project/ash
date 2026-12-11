@@ -28,8 +28,8 @@ defmodule Ash.Actions.Aggregate do
            Ash.Resource.Info.primary_action!(query.resource, :read).name}
 
       {_name, _kind, agg_opts} ->
-        authorize? =
-          Keyword.get(agg_opts, :authorize?, true) && opts[:authorize?]
+        # `authorize?: nil` is the same as not giving the option
+        authorize? = agg_opts[:authorize?] != false && opts[:authorize?]
 
         {authorize?,
          agg_opts[:read_action] || opts[:read_action] || agg_opts[:action] || opts[:action] ||
