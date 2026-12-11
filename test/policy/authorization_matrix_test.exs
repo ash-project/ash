@@ -178,24 +178,6 @@ defmodule Ash.Test.Policy.AuthorizationMatrixTest do
     end
   end
 
-  # Combinations that are known to go wrong, with the reason and what they do instead. They
-  # are to be removed from here as they are fixed.
-  defp known_gap(mode, operation, built, called) do
-    bulk? = match?({_, _}, operation)
-    built_opts = if built == :unbuilt, do: [], else: built
-
-    cond do
-      bulk? and mode != :always and built_opts[:authorize?] == false and
-        !is_boolean(called[:authorize?]) and
-          (mode == :by_default or Keyword.has_key?(built_opts, :actor)) ->
-        {"a bulk action does not take `authorize?: false` from the query it is given",
-         :authorized}
-
-      true ->
-        nil
-    end
-  end
-
   for {mode, resource} <- @resources,
       operation <- @operations,
       {built, called} <- @subjects,
@@ -206,20 +188,11 @@ defmodule Ash.Test.Policy.AuthorizationMatrixTest do
         "called with #{inspect(called)}"
 
     test name do
-      mode = unquote(mode)
-      resource = unquote(resource)
-      operation = unquote(Macro.escape(operation))
       built = unquote(Macro.escape(built))
       called = unquote(Macro.escape(called))
 
-      case known_gap(mode, operation, built, called) do
-        nil ->
-          assert observe(resource, operation, built, called) == expected(mode, built, called)
-
-        {reason, gap} ->
-          # an entry that no longer shows is to be removed
-          assert observe(resource, operation, built, called) == gap, "no longer a gap: #{reason}"
-      end
+      assert observe(unquote(resource), unquote(Macro.escape(operation)), built, called) ==
+               expected(unquote(mode), built, called)
     end
   end
 
@@ -230,6 +203,18 @@ defmodule Ash.Test.Policy.AuthorizationMatrixTest do
              WhenRequestedPost
              |> Ash.read!(scope: %{authorize?: true}, authorize?: nil)
              |> names()
+  end
+
+  # Giving a bulk action an actor that its query was not built with is not supported. This is
+  # here so that such a call stays authorized, as the actor it gives.
+  test "a bulk action that is given an actor does not take `authorize?: false` from its query" do
+    seed(ByDefaultPost)
+
+    ByDefaultPost
+    |> Ash.Query.for_read(:read, %{}, authorize?: false)
+    |> Ash.bulk_update(:update, %{text: "changed"}, bulk_opts(:atomic, actor: @actor))
+
+    assert changed(ByDefaultPost) == ["free"]
   end
 
   defp seed(resource) do

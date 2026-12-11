@@ -445,26 +445,30 @@ defmodule Ash.Actions.Helpers do
   end
 
   @doc false
-  # The options of a bulk action that is given a query already built for its read action.
+  # The options of a bulk action that is given a query already built for its read action: the
+  # actor and `authorize?` are the ones the caller gave, and otherwise the ones the query was
+  # built with. The read and the writes of the action are then authorized as one actor, or
+  # not at all for a query that was built with `authorize?: false`.
   #
-  # The actor is the one the caller gave, `nil` included, and otherwise the one the query was
-  # built with, so that the read and the writes of the action are authorized as one actor.
-  #
-  # `authorize?` is the one the caller gave. When the caller gave none, it is on if the query
-  # was built to be authorized, and otherwise it is the default of the domain. The query can
-  # add authorization this way and never remove it: `Ash.Query.for_read/4` stores
-  # `authorize?: false` whenever the domain did not ask for authorization at that point, which
-  # says nothing about the bulk action.
+  # A caller that gives an actor does not take `authorize?: false` from the query, so that a
+  # call with an actor is never left without authorization by the query it is given. `false`
+  # is also what a domain that authorizes when requested records on every query that is built
+  # without an actor.
   def set_opts_for_built_query(opts, domain, query) do
+    private = query.context[:private] || %{}
+    actor_given? = Keyword.has_key?(opts, :actor)
+
     opts =
-      case query.context do
-        %{private: %{actor: actor}} -> Keyword.put_new(opts, :actor, actor)
-        _ -> opts
+      if Map.has_key?(private, :actor) do
+        Keyword.put_new(opts, :actor, private.actor)
+      else
+        opts
       end
 
     opts =
-      if is_nil(opts[:authorize?]) && match?(%{private: %{authorize?: true}}, query.context) do
-        Keyword.put(opts, :authorize?, true)
+      if is_nil(opts[:authorize?]) &&
+           (private[:authorize?] == true || (private[:authorize?] == false && !actor_given?)) do
+        Keyword.put(opts, :authorize?, private.authorize?)
       else
         opts
       end

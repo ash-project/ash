@@ -36,7 +36,8 @@ MyDomain.create_post!(Post, authorize?: true)
 
 > ### Set the actor on the query/changeset/input {: .warning}
 > The hooks on a query/changeset/input to an action may need to know the actor, so you
-> need to set the actor when building them, not when calling the action.
+> need to set the actor when building them, not when calling the action. The same goes
+> for `authorize?`.
 > ```elixir
 > # DO THIS
 >
@@ -50,6 +51,16 @@ MyDomain.create_post!(Post, authorize?: true)
 > |> Ash.Query.for_read!(:read)
 > |> Ash.read!(actor: current_user)
 > ```
+>
+> Giving an actor or `authorize?` when calling the action of a query/changeset/input that
+> is already built is not supported, and may be refused in a future version. What its
+> changes, preparations and validations did when it was built, they did with the actor and
+> `authorize?` it was built with. In a domain with `authorize :when_requested`, a read,
+> create, update, destroy or generic action that is built without an actor is not
+> authorized when it is then called with one.
+>
+> A bulk action or a load that is given a query that is already built, and no actor or
+> `authorize?` of its own, uses the ones the query was built with.
 
 ## Default value of `authorize?`
 
