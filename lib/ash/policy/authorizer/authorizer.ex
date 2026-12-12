@@ -2007,6 +2007,7 @@ defmodule Ash.Policy.Authorizer do
             domain: authorizer.domain,
             resource: authorizer.resource,
             actor: authorizer.actor,
+            action: authorizer.action,
             subject: authorizer.subject,
             for_fields: authorizer.for_fields
           )
