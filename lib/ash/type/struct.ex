@@ -364,7 +364,11 @@ defmodule Ash.Type.Struct do
       right = Ash.Query.load(instance_of, right)
 
       if left.valid? do
-        {:ok, Ash.Query.merge_query_load(left, right, context)}
+        # A merge that fails leaves its error on the merged query.
+        case Ash.Query.merge_query_load(left, right, context) do
+          %{valid?: true} = merged -> {:ok, merged}
+          merged -> {:error, Ash.Error.to_ash_error(merged.errors)}
+        end
       else
         {:error, Ash.Error.to_ash_error(left.errors)}
       end
