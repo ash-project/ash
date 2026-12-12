@@ -677,6 +677,459 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
     end
   end
 
+  # Loads `opts[:load]`, and returns what is at `opts[:path]` in each record.
+  defmodule LoadedValue do
+    @moduledoc false
+    use Ash.Resource.Calculation
+
+    @impl true
+    def load(_query, opts, _context), do: opts[:load]
+
+    @impl true
+    def calculate(records, opts, _context) do
+      {:ok, Enum.map(records, &dig(&1, opts[:path]))}
+    end
+
+    defp dig(value, []), do: value
+    defp dig(nil, _path), do: nil
+
+    defp dig(values, path) when is_list(values),
+      do: values |> Enum.map(&dig(&1, path)) |> Enum.sort()
+
+    defp dig(value, [key | rest]), do: value |> Map.get(key) |> dig(rest)
+  end
+
+  defmodule Note do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :body, :string, public?: true
+      attribute :visible, :boolean, public?: true, default: true
+      attribute :shelf_id, :uuid, public?: true
+    end
+
+    policies do
+      policy action_type(:read) do
+        authorize_if expr(visible == true)
+      end
+
+      policy action_type(:create) do
+        authorize_if always()
+      end
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, :create]
+    end
+  end
+
+  defmodule Pin do
+    @moduledoc false
+    use Ash.Resource, data_layer: :embedded
+
+    relationships do
+      belongs_to :note, Note, public?: true, attribute_writable?: true, domain: Domain
+    end
+  end
+
+  # Has no authorizer.
+  defmodule Shelf do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Domain,
+      data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :library_id, :uuid, public?: true
+      attribute :outer_shelf_id, :uuid, public?: true
+      attribute :pin, Pin, public?: true
+      attribute :secret_embed, Embedded, public?: true
+    end
+
+    relationships do
+      has_many :notes, Note, destination_attribute: :shelf_id, public?: true
+
+      has_one :first_note, Note do
+        destination_attribute :shelf_id
+        from_many? true
+        sort body: :asc
+        public? true
+      end
+
+      has_one :inner_shelf, __MODULE__, destination_attribute: :outer_shelf_id, public?: true
+    end
+
+    aggregates do
+      count :note_count, :notes, public?: true
+    end
+
+    calculations do
+      calculate :note_count_in_expression, :integer, expr(count(notes)), public?: true
+
+      calculate :has_hidden_note, :boolean, expr(exists(notes, body == "hidden")) do
+        public? true
+        authorize? true
+      end
+
+      calculate :first_note_body, :string, expr(first_note.body) do
+        public? true
+        authorize? true
+      end
+
+      calculate :note_bodies,
+                {:array, :string},
+                {LoadedValue, load: [notes: [:body]], path: [:notes, :body]} do
+        public? true
+        authorize? true
+      end
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, :create]
+
+      read :with_note_count do
+        prepare build(load: [:note_count])
+      end
+    end
+  end
+
+  # The same as `Shelf`, with an authorizer that allows everything.
+  defmodule GuardedShelf do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :library_id, :uuid, public?: true
+    end
+
+    relationships do
+      has_many :notes, Note, destination_attribute: :shelf_id, public?: true
+    end
+
+    aggregates do
+      count :note_count, :notes, public?: true
+    end
+
+    policies do
+      policy always() do
+        authorize_if always()
+      end
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, :create]
+    end
+  end
+
+  # Has no authorizer.
+  defmodule Tag do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Domain,
+      data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :name, :string, public?: true
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, :create]
+    end
+  end
+
+  defmodule Tagging do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :library_id, :uuid, public?: true
+      attribute :tag_id, :uuid, public?: true
+      attribute :visible, :boolean, public?: true, default: true
+    end
+
+    relationships do
+      belongs_to :tag, Tag do
+        define_attribute? false
+        source_attribute :tag_id
+        public? true
+      end
+    end
+
+    policies do
+      policy action_type(:read) do
+        authorize_if expr(visible == true)
+      end
+
+      policy action_type(:create) do
+        authorize_if always()
+      end
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, :create]
+    end
+  end
+
+  defmodule HasShelfWithTwoNotes do
+    @moduledoc false
+    use Ash.Resource.Calculation
+
+    @impl true
+    def load(_query, _opts, _context) do
+      [shelf: Shelf |> Ash.Query.filter(note_count == 2)]
+    end
+
+    @impl true
+    def calculate(records, _opts, _context) do
+      {:ok, Enum.map(records, &(!is_nil(&1.shelf)))}
+    end
+  end
+
+  defmodule Library do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+    end
+
+    relationships do
+      has_one :shelf, Shelf, destination_attribute: :library_id, public?: true
+
+      has_one :shelf_with_two_notes, Shelf do
+        destination_attribute :library_id
+        filter expr(note_count == 2)
+        public? true
+      end
+
+      has_many :shelf_list, Shelf, destination_attribute: :library_id, public?: true
+
+      has_many :inner_shelves_counted, Shelf do
+        through [:shelf_list, :inner_shelf]
+        read_action :with_note_count
+        public? true
+      end
+
+      has_one :guarded_shelf, GuardedShelf, destination_attribute: :library_id, public?: true
+
+      has_one :shelf_with_note_count, Shelf do
+        destination_attribute :library_id
+        read_action :with_note_count
+        public? true
+      end
+
+      many_to_many :tags, Tag do
+        through Tagging
+        source_attribute_on_join_resource :library_id
+        destination_attribute_on_join_resource :tag_id
+        public? true
+      end
+
+      has_many :taggings, Tagging, destination_attribute: :library_id, public?: true
+
+      has_many :tags_through_taggings, Tag do
+        through [:taggings, :tag]
+        public? true
+      end
+    end
+
+    calculations do
+      calculate :shelf_note_count,
+                :integer,
+                {LoadedValue, load: [shelf: [:note_count]], path: [:shelf, :note_count]} do
+        authorize? true
+      end
+
+      calculate :guarded_shelf_note_count,
+                :integer,
+                {LoadedValue,
+                 load: [guarded_shelf: [:note_count]], path: [:guarded_shelf, :note_count]} do
+        authorize? true
+      end
+
+      calculate :trusted_shelf_note_count,
+                :integer,
+                {LoadedValue, load: [shelf: [:note_count]], path: [:shelf, :note_count]}
+
+      calculate :inner_shelf_note_count,
+                :integer,
+                {LoadedValue,
+                 load: [shelf: [inner_shelf: [:note_count]]],
+                 path: [:shelf, :inner_shelf, :note_count]} do
+        authorize? true
+      end
+
+      calculate :shelf_note_count_in_expression,
+                :integer,
+                {LoadedValue,
+                 load: [shelf: [:note_count_in_expression]],
+                 path: [:shelf, :note_count_in_expression]} do
+        authorize? true
+      end
+
+      calculate :shelf_has_hidden_note,
+                :boolean,
+                {LoadedValue, load: [shelf: [:has_hidden_note]], path: [:shelf, :has_hidden_note]} do
+        authorize? true
+      end
+
+      calculate :shelf_first_note_body,
+                :string,
+                {LoadedValue, load: [shelf: [:first_note_body]], path: [:shelf, :first_note_body]} do
+        authorize? true
+      end
+
+      calculate :shelf_note_bodies,
+                {:array, :string},
+                {LoadedValue, load: [shelf: [:note_bodies]], path: [:shelf, :note_bodies]} do
+        authorize? true
+      end
+
+      calculate :shelf_pin_body,
+                :string,
+                {LoadedValue,
+                 load: [shelf: [pin: [note: [:body]]]], path: [:shelf, :pin, :note, :body]} do
+        authorize? true
+      end
+
+      calculate :prepared_shelf_note_count,
+                :integer,
+                {LoadedValue,
+                 load: [:shelf_with_note_count], path: [:shelf_with_note_count, :note_count]} do
+        authorize? true
+      end
+
+      calculate :tag_names,
+                {:array, :string},
+                {LoadedValue, load: [tags: [:name]], path: [:tags, :name]} do
+        authorize? true
+      end
+
+      calculate :tag_names_through_taggings,
+                {:array, :string},
+                {LoadedValue,
+                 load: [tags_through_taggings: [:name]], path: [:tags_through_taggings, :name]} do
+        authorize? true
+      end
+
+      calculate :filtered_shelf_id,
+                :uuid,
+                {LoadedValue,
+                 load: [shelf_with_two_notes: [:id]], path: [:shelf_with_two_notes, :id]} do
+        authorize? true
+      end
+
+      calculate :shelf_secret_embed,
+                :term,
+                {LoadedValue, load: [shelf: [:secret_embed]], path: [:shelf, :secret_embed]} do
+        authorize? true
+      end
+
+      calculate :inner_shelf_note_counts_through,
+                {:array, :integer},
+                {LoadedValue,
+                 load: [:inner_shelves_counted], path: [:inner_shelves_counted, :note_count]} do
+        authorize? true
+      end
+
+      calculate :has_shelf_with_two_notes, :boolean, HasShelfWithTwoNotes do
+        authorize? true
+      end
+    end
+
+    policies do
+      policy always() do
+        authorize_if always()
+      end
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, :create]
+    end
+  end
+
+  defp create_library(_) do
+    library = Ash.create!(Library, %{}, authorize?: false)
+    pinned_note = Ash.create!(Note, %{body: "pinned", visible: false}, authorize?: false)
+
+    shelf =
+      Ash.create!(
+        Shelf,
+        %{
+          library_id: library.id,
+          pin: %{note_id: pinned_note.id},
+          secret_embed: %{allowed: "shown", not_allowed: "hidden"}
+        },
+        authorize?: false
+      )
+
+    inner_shelf = Ash.create!(Shelf, %{outer_shelf_id: shelf.id}, authorize?: false)
+    guarded_shelf = Ash.create!(GuardedShelf, %{library_id: library.id}, authorize?: false)
+
+    for shelf_id <- [shelf.id, inner_shelf.id, guarded_shelf.id],
+        {body, visible} <- [{"hidden", false}, {"shown", true}] do
+      Ash.create!(Note, %{shelf_id: shelf_id, body: body, visible: visible}, authorize?: false)
+    end
+
+    for {name, visible} <- [{"hidden", false}, {"shown", true}] do
+      tag = Ash.create!(Tag, %{name: name}, authorize?: false)
+
+      Ash.create!(Tagging, %{library_id: library.id, tag_id: tag.id, visible: visible},
+        authorize?: false
+      )
+    end
+
+    :ok
+  end
+
   defp create_posts(_) do
     hidden_a = Ash.create!(Author, %{name: "a", visible: false}, authorize?: false)
     visible_b = Ash.create!(Author, %{name: "b", visible: true}, authorize?: false)
@@ -1210,6 +1663,126 @@ defmodule Ash.Test.Resource.CalculationWithAuthTest do
                |> calculate.([])
                |> Ash.read!(authorize?: true)
                |> Enum.map(& &1.calculations.adhoc_loaded_author_name)
+    end
+  end
+
+  defp load_library(load, opts) do
+    [library] = Library |> Ash.Query.load(load) |> Ash.read!(opts)
+    library
+  end
+
+  describe "calculations with authorize? true that load related data through a resource with no authorizer" do
+    setup :create_library
+
+    test "authorize its aggregates" do
+      assert %{shelf_note_count: 1} = load_library(:shelf_note_count, authorize?: true)
+    end
+
+    test "authorize the aggregates in the expressions of its calculations" do
+      assert %{shelf_note_count_in_expression: 1} =
+               load_library(:shelf_note_count_in_expression, authorize?: true)
+    end
+
+    test "authorize its calculations with authorize? true" do
+      assert %{
+               shelf_has_hidden_note: false,
+               shelf_first_note_body: nil,
+               shelf_note_bodies: ["shown"]
+             } =
+               load_library(
+                 [:shelf_has_hidden_note, :shelf_first_note_body, :shelf_note_bodies],
+                 authorize?: true
+               )
+    end
+
+    test "authorize the aggregates of its relationships with no authorizer" do
+      assert %{inner_shelf_note_count: 1} =
+               load_library(:inner_shelf_note_count, authorize?: true)
+    end
+
+    test "authorize the relationships of its embedded attributes" do
+      assert %{shelf_pin_body: nil} = load_library(:shelf_pin_body, authorize?: true)
+    end
+
+    test "authorize the aggregates in the filter of what they load" do
+      assert %{has_shelf_with_two_notes: false} =
+               load_library(:has_shelf_with_two_notes, authorize?: true)
+    end
+
+    test "authorize what the read action of the relationship loads" do
+      assert %{prepared_shelf_note_count: 1} =
+               load_library(:prepared_shelf_note_count, authorize?: true)
+    end
+
+    test "authorize the join resource of a many to many relationship" do
+      assert %{tag_names: ["shown"]} = load_library(:tag_names, authorize?: true)
+    end
+
+    test "authorize the resources a relationship goes through" do
+      assert %{tag_names_through_taggings: ["shown"]} =
+               load_library(:tag_names_through_taggings, authorize?: true)
+    end
+
+    test "are kept apart from calculations without authorize? true" do
+      assert %{shelf_note_count: 1, trusted_shelf_note_count: 2} =
+               load_library([:shelf_note_count, :trusted_shelf_note_count], authorize?: true)
+
+      assert %{shelf_note_count: 1, trusted_shelf_note_count: 2} =
+               load_library([:trusted_shelf_note_count, :shelf_note_count], authorize?: true)
+    end
+
+    test "don't reuse a relationship loaded without authorization" do
+      [library] =
+        Library |> Ash.Query.load(shelf: [:note_count]) |> Ash.read!(authorize?: false)
+
+      assert library.shelf.note_count == 2
+
+      assert %{shelf_note_count: 1} =
+               Ash.load!(library, :shelf_note_count, authorize?: true, reuse_values?: true)
+    end
+
+    test "authorize the aggregates in the filter of the relationship they load" do
+      assert %{filtered_shelf_id: nil} = load_library(:filtered_shelf_id, authorize?: true)
+    end
+
+    test "apply the field policies of the embedded attributes of what they load" do
+      assert %{shelf_secret_embed: %{allowed: "shown", not_allowed: %Ash.ForbiddenField{}}} =
+               load_library(:shelf_secret_embed, authorize?: true)
+    end
+
+    test "authorize what the read action of a through relationship loads" do
+      assert %{inner_shelf_note_counts_through: [1]} =
+               load_library(:inner_shelf_note_counts_through, authorize?: true)
+    end
+
+    test "see everything when the query is not authorized" do
+      for {calculation, value} <- [
+            shelf_note_count: 2,
+            shelf_note_count_in_expression: 2,
+            shelf_has_hidden_note: true,
+            shelf_first_note_body: "hidden",
+            shelf_note_bodies: ["hidden", "shown"],
+            inner_shelf_note_count: 2,
+            shelf_pin_body: "pinned",
+            has_shelf_with_two_notes: true,
+            prepared_shelf_note_count: 2,
+            tag_names: ["hidden", "shown"],
+            tag_names_through_taggings: ["hidden", "shown"],
+            inner_shelf_note_counts_through: [2]
+          ] do
+        assert Map.fetch!(load_library(calculation, authorize?: false), calculation) == value
+      end
+
+      assert %{filtered_shelf_id: id} = load_library(:filtered_shelf_id, authorize?: false)
+      refute is_nil(id)
+
+      assert %{shelf_secret_embed: %{not_allowed: "hidden"}} =
+               load_library(:shelf_secret_embed, authorize?: false)
+    end
+
+    test "authorize the aggregates of a relationship with an authorizer" do
+      assert %{guarded_shelf_note_count: 1} =
+               load_library(:guarded_shelf_note_count, authorize?: true)
     end
   end
 end
