@@ -40,11 +40,11 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
 
     actions do
       default_accept(:*)
-      defaults([:read, create: :*])
+      defaults([:read, :destroy, create: :*, update: :*])
     end
 
     policies do
-      policy action_type(:create) do
+      policy action_type([:create, :update, :destroy]) do
         authorize_if(always())
       end
 
@@ -679,6 +679,44 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
 
       assert [ctx.denied.id] ==
                MnesiaRecord |> Ash.read!(authorize?: false) |> Enum.map(& &1.id)
+    end
+  end
+
+  describe "an atomic bulk destroy" do
+    # It does not read the records it destroys, so a read check that is decided against them
+    # cannot run.
+    setup do
+      create_allowed_and_denied(Record)
+    end
+
+    test "is forbidden by a runtime read check, and destroys nothing" do
+      for opts <- [[], [strategy: [:atomic]]] do
+        assert %Ash.BulkResult{status: :error, errors: [%Ash.Error.Forbidden{}]} =
+                 Ash.bulk_destroy(
+                   Record,
+                   :destroy,
+                   %{},
+                   [authorize?: true, return_errors?: true] ++ opts
+                 )
+
+        assert [_, _] = Ash.read!(Record, authorize?: false)
+      end
+    end
+
+    test "control: an atomic bulk update is forbidden by it too" do
+      assert %Ash.BulkResult{status: :error, errors: [%Ash.Error.Forbidden{}]} =
+               Ash.bulk_update(Record, :update, %{allowed: true},
+                 authorize?: true,
+                 strategy: [:atomic],
+                 return_errors?: true
+               )
+    end
+
+    test "control: a bulk destroy on :stream destroys only the records the check allows", ctx do
+      assert %Ash.BulkResult{status: :success} =
+               Ash.bulk_destroy(Record, :destroy, %{}, authorize?: true, strategy: [:stream])
+
+      assert [ctx.denied.id] == Record |> Ash.read!(authorize?: false) |> Enum.map(& &1.id)
     end
   end
 end
