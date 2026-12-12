@@ -2151,23 +2151,95 @@ defmodule Ash.Policy.Authorizer do
       Ash.load!(
         authorizer.data,
         missing,
-        [
-          domain: authorizer.domain,
-          tenant: subject_tenant(authorizer.subject),
-          authorize?: false,
-          reuse_values?: true
-        ] ++ subject_as_of(authorizer.subject)
+        [reuse_values?: true] ++ check_read_opts(authorizer)
       )
     end
   end
+
+  @doc false
+  # The options of a read that the authorizer makes itself, to decide a check against the
+  # records of an action. The records are read for the action's actor, in its tenant and with
+  # its multitenancy, at its point in time, and with its context, which expressions and
+  # calculations read with `^actor(...)`, `^context(...)` and the like. Otherwise a check that
+  # depends on any of them is decided on other values than the action's. The context of the
+  # action's data layer is not passed on: it belongs to the action's own query (a lateral join
+  # it is part of, for example). The read is not authorized itself.
+  def check_read_opts(%{subject: subject} = authorizer) do
+    [
+      authorize?: false,
+      actor: authorizer.actor,
+      domain: authorizer.domain,
+      tenant: subject_tenant(subject),
+      context: check_read_context(authorizer)
+    ] ++ subject_as_of(subject)
+  end
+
+  # Keys of a query's context that Ash sets to steer how that query itself is read (how it is
+  # paginated and counted, the relationship or calculations it is loaded for, options that
+  # override the read's own). They describe the action's read, not the context a check is
+  # decided in, so the read of the records does not take them over.
+  @read_control_context_keys [
+    :private,
+    :data_layer,
+    :override_domain_params,
+    :calculation_dependencies,
+    :parent_stack,
+    :accessing_from,
+    :loading_relationships?,
+    :query_for,
+    :full_count,
+    :pagination_more?,
+    :pagination_more_by_source
+  ]
+
+  # The context of the action, but not the private context, that the read is given by its
+  # options, nor the context of its data layer, which is the action's own, such as a lateral
+  # join it is part of, nor what steers the action's own read. The read is internal: it is made
+  # by the authorizer, so a domain that requires authorization allows it.
+  defp check_read_context(%{subject: subject} = authorizer) do
+    context = Map.get(subject, :context) || %{}
+
+    context
+    |> Map.drop(@read_control_context_keys)
+    |> then(fn
+      %{shared: shared} = context when is_map(shared) ->
+        %{context | shared: Map.drop(shared, [:private, :data_layer])}
+
+      context ->
+        context
+    end)
+    |> Map.put(:private, %{internal?: true, multitenancy: subject_multitenancy(authorizer)})
+  end
+
+  # An action that bypasses multitenancy reads the records of every tenant, so the records are
+  # read again in the same way. The context of the subject decides before its action, as it
+  # does for the action itself.
+  defp subject_multitenancy(%{subject: %{context: %{private: %{multitenancy: multitenancy}}}})
+       when not is_nil(multitenancy),
+       do: multitenancy
+
+  defp subject_multitenancy(%{subject: %{context: %{multitenancy: multitenancy}}})
+       when not is_nil(multitenancy),
+       do: multitenancy
+
+  defp subject_multitenancy(%{action: action}), do: Map.get(action, :multitenancy)
 
   @doc false
   def subject_tenant(%{tenant: tenant}), do: tenant
   def subject_tenant(_), do: nil
 
   @doc false
-  # A read "as of" a point in time is given that version's attributes.
+  # A read "as of" a point in time is given that version's attributes. A write "as of" one
+  # changes the version of that point in time, or of the start of the range it is given.
   def subject_as_of(%Ash.Query{as_of: as_of}) when not is_nil(as_of), do: [as_of: as_of]
+
+  def subject_as_of(%Ash.Changeset{as_of: as_of}) when not is_nil(as_of) do
+    case Ash.Temporal.resolve_write_as_of(as_of) do
+      nil -> []
+      as_of -> [as_of: as_of]
+    end
+  end
+
   def subject_as_of(_), do: []
 
   defp find_fact_to_check(scenarios, authorizer) do

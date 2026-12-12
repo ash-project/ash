@@ -350,7 +350,8 @@ defmodule Ash.Policy.FilterCheck do
           actor: actor,
           tenant: authorizer.subject.to_tenant,
           args: Ash.Policy.FilterCheck.args(authorizer),
-          context: context
+          context: context,
+          changeset: Ash.Policy.FilterCheck.changeset(authorizer)
         )
       end
 
@@ -368,7 +369,8 @@ defmodule Ash.Policy.FilterCheck do
           actor: actor,
           tenant: authorizer.subject.to_tenant,
           args: Ash.Policy.FilterCheck.args(authorizer),
-          context: context
+          context: context,
+          changeset: Ash.Policy.FilterCheck.changeset(authorizer)
         )
       end
 
@@ -395,8 +397,10 @@ defmodule Ash.Policy.FilterCheck do
               Map.take(record, pkey) in authorized_pkeys
             end)
 
+          # `check/4` returns the records the check is true for. A check that cannot be
+          # decided raises the reason, rather than the return value being taken for a wrong one.
           {:error, error} ->
-            {:error, error}
+            raise Ash.Error.to_error_class(error)
         end
       end
 
@@ -433,35 +437,15 @@ defmodule Ash.Policy.FilterCheck do
   end
 
   @doc false
-  # Reads the records a filter check is decided against as the action reads them: in its
-  # tenant, with its multitenancy, and at the point in time of a read "as of" one. Otherwise
-  # the filter is decided on the rows of every tenant, and on the current version of the
-  # records.
-  def read_as_subject(query, %{subject: subject} = authorizer) do
-    query
-    |> Ash.Query.set_context(%{private: %{multitenancy: subject_multitenancy(authorizer)}})
-    |> Ash.Actions.Read.unpaginated_read(
+  # Reads the records a filter check is decided against as the action reads them. See
+  # `Ash.Policy.Authorizer.check_read_opts/1`.
+  def read_as_subject(query, authorizer) do
+    Ash.Actions.Read.unpaginated_read(
+      query,
       nil,
-      [
-        authorize?: false,
-        domain: authorizer.domain,
-        tenant: Ash.Policy.Authorizer.subject_tenant(subject)
-      ] ++ Ash.Policy.Authorizer.subject_as_of(subject)
+      Ash.Policy.Authorizer.check_read_opts(authorizer)
     )
   end
-
-  # An action that bypasses multitenancy reads the records of every tenant, so the records are
-  # read again in the same way. The context of the subject decides before its action, as it
-  # does for the action itself.
-  defp subject_multitenancy(%{subject: %{context: %{private: %{multitenancy: multitenancy}}}})
-       when not is_nil(multitenancy),
-       do: multitenancy
-
-  defp subject_multitenancy(%{subject: %{context: %{multitenancy: multitenancy}}})
-       when not is_nil(multitenancy),
-       do: multitenancy
-
-  defp subject_multitenancy(%{action: action}), do: Map.get(action, :multitenancy)
 
   def is_filter_check?(module) do
     :erlang.function_exported(module, :filter, 3)
@@ -481,4 +465,9 @@ defmodule Ash.Policy.FilterCheck do
   end
 
   def args(_), do: %{}
+
+  @doc false
+  # The changeset of a write, whose new values `^atomic_ref(...)` refers to.
+  def changeset(%{subject: %Ash.Changeset{} = changeset}), do: changeset
+  def changeset(_), do: nil
 end

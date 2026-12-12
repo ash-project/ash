@@ -172,6 +172,64 @@ defmodule Ash.Test.Policy.CreateFilterTest do
     end
   end
 
+  # Filter checks on calculations that depend on the actor or on the context of the create,
+  # which are decided against the inserted record.
+  defmodule ActorCalcPost do
+    use Ash.Resource,
+      domain: Domain,
+      data_layer: Ash.DataLayer.Mnesia,
+      authorizers: [Ash.Policy.Authorizer]
+
+    mnesia do
+      table :create_filter_test_actor_calc_posts
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :text, :string, public?: true, allow_nil?: false
+    end
+
+    relationships do
+      belongs_to :organization, Organization, public?: true, attribute_writable?: true
+    end
+
+    calculations do
+      calculate :in_others_org?,
+                :boolean,
+                expr(not is_nil(^actor(:id)) and organization.owner_id != ^actor(:id))
+
+      calculate :in_actors_org?, :boolean, expr(organization.owner_id == ^actor(:id))
+      calculate :in_context_org?, :boolean, expr(organization.id == ^context(:organization_id))
+    end
+
+    policies do
+      policy action(:create_forbid_others) do
+        forbid_if expr(in_others_org? == true)
+        authorize_if always()
+      end
+
+      policy action(:create_authorize_own) do
+        authorize_if expr(in_actors_org? == true)
+      end
+
+      policy action(:create_in_context_org) do
+        authorize_if expr(in_context_org? == true)
+      end
+
+      policy action_type(:read) do
+        authorize_if always()
+      end
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read]
+      create :create_forbid_others
+      create :create_authorize_own
+      create :create_in_context_org
+    end
+  end
+
   defmodule BeforeTxnPost do
     use Ash.Resource,
       domain: Domain,
@@ -297,7 +355,8 @@ defmodule Ash.Test.Policy.CreateFilterTest do
         Post,
         UnknownPost,
         MixedPost,
-        BeforeTxnPost
+        BeforeTxnPost,
+        ActorCalcPost
       ])
     end)
 
@@ -341,6 +400,59 @@ defmodule Ash.Test.Policy.CreateFilterTest do
                |> Ash.create(actor: %{id: other_actor_id})
 
       assert {:ok, []} = Ash.read(Post, authorize?: false)
+    end
+  end
+
+  describe "filter policy on a calculation, decided against the inserted record" do
+    setup do
+      owner_id = Ash.UUID.generate()
+
+      org =
+        Organization
+        |> Ash.Changeset.for_create(:create, %{owner_id: owner_id})
+        |> Ash.create!()
+
+      other_org =
+        Organization
+        |> Ash.Changeset.for_create(:create, %{owner_id: Ash.UUID.generate()})
+        |> Ash.create!()
+
+      %{actor: %{id: owner_id}, org: org, other_org: other_org}
+    end
+
+    defp create_actor_calc_post(action, org, opts) do
+      ActorCalcPost
+      |> Ash.Changeset.for_create(action, %{text: "hi", organization_id: org.id}, opts)
+      |> Ash.create()
+    end
+
+    test "that depends on the actor forbids the records it is true for", ctx do
+      assert {:error, %Ash.Error.Forbidden{}} =
+               create_actor_calc_post(:create_forbid_others, ctx.other_org, actor: ctx.actor)
+
+      assert {:ok, _} = create_actor_calc_post(:create_forbid_others, ctx.org, actor: ctx.actor)
+      assert [_] = Ash.read!(ActorCalcPost)
+    end
+
+    test "that depends on the actor authorizes the records it is true for", ctx do
+      assert {:ok, _} = create_actor_calc_post(:create_authorize_own, ctx.org, actor: ctx.actor)
+
+      assert {:error, %Ash.Error.Forbidden{}} =
+               create_actor_calc_post(:create_authorize_own, ctx.other_org, actor: ctx.actor)
+    end
+
+    test "that depends on the context of the create is decided in that context", ctx do
+      assert {:ok, _} =
+               create_actor_calc_post(:create_in_context_org, ctx.org,
+                 actor: ctx.actor,
+                 context: %{organization_id: ctx.org.id}
+               )
+
+      assert {:error, %Ash.Error.Forbidden{}} =
+               create_actor_calc_post(:create_in_context_org, ctx.org,
+                 actor: ctx.actor,
+                 context: %{organization_id: ctx.other_org.id}
+               )
     end
   end
 

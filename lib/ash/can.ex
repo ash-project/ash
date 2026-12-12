@@ -847,7 +847,7 @@ defmodule Ash.Can do
 
     cond do
       create_pending && subject.action_type == :create ->
-        subject = install_create_authorize_results(subject, create_pending)
+        subject = install_create_authorize_results(subject, actor, opts, create_pending)
 
         case alter_source({:ok, true}, domain, actor, subject, opts) do
           {:ok, true, new_subject} -> {:ok, true, new_subject}
@@ -1633,7 +1633,7 @@ defmodule Ash.Can do
     end
   end
 
-  defp install_create_authorize_results(changeset, pending) do
+  defp install_create_authorize_results(changeset, actor, opts, pending) do
     cond do
       !Ash.DataLayer.data_layer_can?(changeset.resource, :transact) ->
         raise Ash.Error.Forbidden.CannotFilterCreates,
@@ -1668,7 +1668,7 @@ defmodule Ash.Can do
         # when the hook fires, the post-insert authorization can't roll back
         # the row — fail loudly rather than silently authorize.
         if Ash.DataLayer.in_transaction?(cs.resource) do
-          evaluate_create_pending(entry, cs, record)
+          evaluate_create_pending(entry, cs, record, actor, opts)
         else
           raise Ash.Error.Forbidden.CannotFilterCreates,
             filter: nil,
@@ -1682,13 +1682,15 @@ defmodule Ash.Can do
   defp evaluate_create_pending(
          {authorizer, authorizer_state, context, {kind, filter}},
          changeset,
-         record
+         record,
+         actor,
+         opts
        ) do
     case kind do
       :filter ->
         # All scenarios were filterable — the combined filter is both
         # necessary and sufficient. One SELECT covers every filter check.
-        case filter_matches?(changeset, record, filter) do
+        case filter_matches?(changeset, record, filter, actor, opts) do
           {:ok, true} -> {:ok, [record]}
           {:ok, false} -> forbidden(authorizer, authorizer_state)
           {:error, error} -> {:error, error}
@@ -1698,7 +1700,7 @@ defmodule Ash.Can do
         # The filter is globally required but not sufficient on its own.
         # One SELECT short-circuits the forbidden case; if the row matches,
         # fall through to check/3 to evaluate the remaining scenarios.
-        case filter_matches?(changeset, record, filter) do
+        case filter_matches?(changeset, record, filter, actor, opts) do
           {:ok, false} ->
             forbidden(authorizer, authorizer_state)
 
@@ -1717,19 +1719,34 @@ defmodule Ash.Can do
     end
   end
 
-  defp filter_matches?(_changeset, _record, nil), do: {:ok, true}
-  defp filter_matches?(_changeset, _record, true), do: {:ok, true}
+  defp filter_matches?(_changeset, _record, nil, _actor, _opts), do: {:ok, true}
+  defp filter_matches?(_changeset, _record, true, _actor, _opts), do: {:ok, true}
 
-  defp filter_matches?(changeset, record, filter) do
+  # The filter is decided on the inserted record as the create action would decide it: for its
+  # actor, in its tenant and with its context, which the calculations the filter refers to read
+  # with `^actor(...)`, `^context(...)` and the like.
+  defp filter_matches?(changeset, record, filter, actor, opts) do
     resource = changeset.resource
     pkey = Ash.Resource.Info.primary_key(resource)
     pkey_filter = record |> Map.take(pkey) |> Map.to_list()
 
     resource
+    |> Ash.Query.new(domain: changeset.domain)
+    |> Ash.Query.set_tenant(changeset.tenant)
+    |> Ash.Query.set_context(changeset.context)
+    |> Ash.Query.set_context(%{private: %{actor: actor, internal?: true}})
     |> Ash.Query.do_filter(pkey_filter)
     |> Ash.Query.filter(^filter)
-    |> Ash.Query.set_tenant(changeset.tenant)
-    |> Ash.Query.set_context(%{private: %{internal?: true}})
+    |> Ash.Actions.Read.add_calc_context_to_query(
+      actor,
+      true,
+      changeset.tenant,
+      opts[:tracer],
+      changeset.domain,
+      expand?: true,
+      parent_stack: Ash.Actions.Read.parent_stack_from_context(changeset.context),
+      source_context: changeset.context
+    )
     |> Ash.Query.data_layer_query()
     |> case do
       {:ok, data_layer_query} ->
