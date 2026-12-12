@@ -166,6 +166,23 @@ defmodule Ash.Test.Policy.SimpleTest do
     end
   end
 
+  defmodule OldEnoughToDrinkWhenWriting do
+    use Ash.Policy.FilterCheck
+
+    @impl true
+    def describe(_opts) do
+      "is old enough to drink when writing"
+    end
+
+    @impl true
+    def filter(_actor, authorizer, _opts) do
+      case authorizer.action.type do
+        :read -> expr(true)
+        _ -> expr(age > 21)
+      end
+    end
+  end
+
   defmodule ConditionalAccessCheckBroken do
     use Ash.Policy.FilterCheck
 
@@ -219,6 +236,7 @@ defmodule Ash.Test.Policy.SimpleTest do
 
     actions do
       defaults [:create, :read, :update]
+      update :update_by_action_type
     end
 
     policies do
@@ -231,12 +249,53 @@ defmodule Ash.Test.Policy.SimpleTest do
         authorize_if expr(id == ^actor(:id))
         authorize_if relates_to_actor_via(:self)
       end
+
+      policy action(:update_by_action_type) do
+        authorize_if OldEnoughToDrinkWhenWriting
+      end
     end
 
     relationships do
       belongs_to :self, __MODULE__ do
         source_attribute :id
         destination_attribute :id
+      end
+    end
+  end
+
+  defmodule ResourceWithActionTypeFieldPolicy do
+    use Ash.Resource,
+      domain: Ash.Test.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :secret, :string, public?: true
+    end
+
+    actions do
+      defaults [:read]
+    end
+
+    policies do
+      policy always() do
+        authorize_if always()
+      end
+    end
+
+    field_policies do
+      field_policy :secret do
+        forbid_unless actor_attribute_equals(:admin, true)
+        authorize_if OldEnoughToDrinkWhenWriting
+      end
+
+      field_policy :* do
+        authorize_if always()
       end
     end
   end
@@ -418,6 +477,61 @@ defmodule Ash.Test.Policy.SimpleTest do
     assert message =~ "Actor: %{id: \"#{actor_id}\"}"
     assert message =~ "authorize if: is old enough to drink | age > 21 | ? | 🔎"
     assert message =~ "authorize if: id == \"#{actor_id}\" | ? | 🔎"
+  end
+
+  test "a filter check that reads the action can describe itself in the breakdown" do
+    actor_id = Ash.UUID.generate()
+
+    exception =
+      assert_raise Ash.Error.Forbidden, fn ->
+        ResourceWithFailedFilterTest
+        |> Ash.create!(%{}, actor: %{id: actor_id})
+        |> Ash.Changeset.for_update(:update_by_action_type, %{})
+        |> Ash.update!(%{}, actor: %{id: actor_id})
+      end
+
+    assert Exception.message(exception) =~
+             "authorize if: is old enough to drink when writing | age > 21"
+  end
+
+  describe "logged breakdowns with a filter check that reads the action" do
+    setup do
+      old_policies = Application.get_env(:ash, :policies, [])
+
+      policies = Keyword.put(old_policies, :log_successful_policy_breakdowns, :error)
+      Application.put_env(:ash, :policies, policies)
+
+      on_exit(fn -> Application.put_env(:ash, :policies, old_policies) end)
+    end
+
+    test "the check describes itself in a successful breakdown" do
+      record = Ash.Seed.seed!(ResourceWithFailedFilterTest, %{age: 30})
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          record
+          |> Ash.Changeset.for_update(:update_by_action_type, %{})
+          |> Ash.update!(actor: %{id: Ash.UUID.generate()})
+        end)
+
+      assert log =~ "authorize if: is old enough to drink when writing | age > 21"
+    end
+
+    test "the check describes itself when field-level auth hides a field" do
+      record = %ResourceWithActionTypeFieldPolicy{id: Ash.UUID.generate(), secret: "secret"}
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, [%{secret: %Ash.ForbiddenField{}}]} =
+                   Ash.Authorizer.apply_field_level_auth(
+                     ResourceWithActionTypeFieldPolicy,
+                     [record],
+                     actor: %{admin: false}
+                   )
+        end)
+
+      assert log =~ "authorize if: is old enough to drink when writing | true"
+    end
   end
 
   test "Ash.can? returns false when forbid_unless denies and authorize_if would pass" do
