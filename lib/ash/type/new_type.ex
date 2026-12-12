@@ -50,7 +50,11 @@ defmodule Ash.Type.NewType do
   @doc "Returns true if the corresponding type is an Ash.Type.NewType"
   @spec new_type?(Ash.Type.t()) :: boolean
   def new_type?({:array, type}), do: new_type?(type)
-  def new_type?(type), do: Spark.implements_behaviour?(type, __MODULE__)
+
+  def new_type?(type) when is_atom(type),
+    do: Ash.Type.elixir_module?(type) and Spark.implements_behaviour?(type, __MODULE__)
+
+  def new_type?(_type), do: false
 
   @doc "Returns the type that the given newtype is a subtype of"
   @spec subtype_of(t()) :: Ash.Type.t()

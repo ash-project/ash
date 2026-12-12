@@ -1070,7 +1070,7 @@ defmodule Ash.Type do
   def ash_type?({:array, value}), do: ash_type?(value)
 
   def ash_type?(module) when is_atom(module) do
-    ash_type_module?(module)
+    elixir_module?(module) and ash_type_module?(module)
   end
 
   def ash_type?(_), do: false
@@ -2543,6 +2543,9 @@ defmodule Ash.Type do
                      with_type_parameter: 2
     end
   end
+
+  @doc false
+  def elixir_module?(module), do: match?("Elixir." <> _, Atom.to_string(module))
 
   defp ash_type_module?(module) do
     module.ash_type?()
