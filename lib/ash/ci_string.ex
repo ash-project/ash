@@ -47,6 +47,16 @@ defmodule Ash.CiString do
     end
   end
 
+  if Code.ensure_loaded?(JSON.Encoder) do
+    defimpl JSON.Encoder do
+      def encode(ci_string, encoder) do
+        ci_string
+        |> Ash.CiString.value()
+        |> encoder.(encoder)
+      end
+    end
+  end
+
   defimpl String.Chars do
     def to_string(ci_string) do
       Ash.CiString.value(ci_string)
