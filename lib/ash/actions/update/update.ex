@@ -724,6 +724,7 @@ defmodule Ash.Actions.Update do
             record: changeset.data,
             resource: changeset.resource,
             action: changeset.action.name,
+            arguments: changeset.arguments,
             actor: opts[:actor]
           }
         }

@@ -584,6 +584,7 @@ defmodule Ash.Actions.Create do
           metadata: %{
             resource: changeset.resource,
             action: changeset.action.name,
+            arguments: changeset.arguments,
             actor: opts[:actor]
           }
         }

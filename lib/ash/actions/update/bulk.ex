@@ -374,7 +374,8 @@ defmodule Ash.Actions.Update.Bulk do
                       metadata: %{
                         resource: query.resource,
                         action: atomic_changeset.action.name,
-                        actor: opts[:actor]
+                        actor: opts[:actor],
+                        arguments: atomic_changeset.arguments
                       },
                       tenant: opts[:tenant],
                       data_layer_context: opts[:data_layer_context] || %{}

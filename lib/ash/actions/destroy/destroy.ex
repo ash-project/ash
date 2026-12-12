@@ -317,7 +317,8 @@ defmodule Ash.Actions.Destroy do
           actor: opts[:actor],
           record: changeset.data,
           resource: changeset.resource,
-          action: changeset.action.name
+          action: changeset.action.name,
+          arguments: changeset.arguments
         }
       }
     )

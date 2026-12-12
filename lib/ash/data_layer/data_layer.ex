@@ -15,17 +15,23 @@ defmodule Ash.DataLayer do
   @type transaction_reason ::
           %{
             required(:type) => :create,
-            required(:metadata) => %{resource: Ash.Resource.t(), action: atom},
+            required(:metadata) => %{
+              required(:resource) => Ash.Resource.t(),
+              required(:action) => atom,
+              optional(:arguments) => map(),
+              optional(:actor) => term()
+            },
             optional(:tenant) => term(),
             optional(:data_layer_context) => %{}
           }
           | %{
               required(:type) => :update,
               required(:metadata) => %{
-                resource: Ash.Resource.t(),
-                action: atom,
-                record: Ash.Resource.Record.t(),
-                actor: term()
+                required(:resource) => Ash.Resource.t(),
+                required(:action) => atom,
+                required(:record) => Ash.Resource.Record.t(),
+                required(:actor) => term(),
+                optional(:arguments) => map()
               },
               optional(:tenant) => term(),
               optional(:data_layer_context) => %{}
@@ -33,10 +39,11 @@ defmodule Ash.DataLayer do
           | %{
               required(:type) => :destroy,
               required(:metadata) => %{
-                resource: Ash.Resource.t(),
-                action: atom,
-                record: Ash.Resource.Record.t(),
-                actor: term()
+                required(:resource) => Ash.Resource.t(),
+                required(:action) => atom,
+                required(:record) => Ash.Resource.Record.t(),
+                required(:actor) => term(),
+                optional(:arguments) => map()
               },
               optional(:tenant) => term(),
               optional(:data_layer_context) => %{}
