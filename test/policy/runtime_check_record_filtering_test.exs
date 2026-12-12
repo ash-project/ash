@@ -990,7 +990,9 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
       # second post by a denied one.
       Ash.create!(
         RuntimePostTag,
-        %{post_id: other_post.id, tag_id: allowed_tag.id, allowed: false}, authorize?: false)
+        %{post_id: other_post.id, tag_id: allowed_tag.id, allowed: false},
+        authorize?: false
+      )
 
       assert {:ok, [first, second]} =
                Ash.load([ctx.post, other_post], [:runtime_tags], authorize?: true)
@@ -999,14 +1001,19 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
       assert second.runtime_tags == []
     end
 
-    test "a through relationship whose last step reads its destination per parent is forbidden when the destination's read check is decided against the records",
-         %{post: post} do
+    # The last step of the path is a has_one with a sort, so it reads its destination per
+    # parent, in a lateral-join step on the destination, where the destination's check can't run.
+    test "a through relationship that reads its destination per parent is forbidden", ctx do
       for {name, allowed?} <- [{"allowed", true}, {"denied", false}] do
-        Ash.create!(RuntimeTag, %{name: name, allowed: allowed?}, authorize?: false)
+        tag = Ash.create!(RuntimeTag, %{name: name, allowed: allowed?}, authorize?: false)
+
+        Ash.create!(FilterPostTag, %{post_id: ctx.post.id, tag_id: tag.id, allowed: true},
+          authorize?: false
+        )
       end
 
       assert {:error, %Ash.Error.Forbidden{}} =
-               Ash.load(post, [:runtime_destination_tags_through], authorize?: true)
+               Ash.load(ctx.post, [:runtime_destination_tags_through], authorize?: true)
     end
 
     test "a many_to_many that must be a lateral join is forbidden", %{post: post} do
