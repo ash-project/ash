@@ -505,15 +505,20 @@ defmodule Ash.Actions.Read.Relationships do
 
             if source_query.context[:private][:authorize?] &&
                  Ash.Actions.Helpers.authorizers?(through_query) do
-              case Ash.can(
-                     through_query,
-                     source_query.context[:private][:actor],
-                     return_forbidden_error?: true,
-                     pre_flight?: false,
-                     alter_source?: true,
-                     run_queries?: false,
-                     base_query: through_query
-                   ) do
+              read_join_records? =
+                !lateral_join?(related_query, source_query, relationship, records, false)
+
+              can_opts =
+                [
+                  return_forbidden_error?: true,
+                  pre_flight?: false,
+                  alter_source?: true,
+                  run_queries?: false,
+                  base_query: through_query,
+                  no_check?: true
+                ] ++ read_join_records_instead(read_join_records?)
+
+              case Ash.can(through_query, source_query.context[:private][:actor], can_opts) do
                 {:ok, true} ->
                   {:ok,
                    [
@@ -549,6 +554,10 @@ defmodule Ash.Actions.Read.Relationships do
                 {:ok, false, error} ->
                   {:error, Ash.Error.set_path(error, join_relationship.name)}
 
+                {:error, %Ash.Error.Forbidden.InitialDataRequired{source: :read_join_records}}
+                when read_join_records? ->
+                  :read_join_records
+
                 {:error, error} ->
                   {:error, Ash.Error.set_path(error, join_relationship.name)}
               end
@@ -579,6 +588,9 @@ defmodule Ash.Actions.Read.Relationships do
             }
           })
 
+        :read_join_records ->
+          related_query
+
         {:error, error} ->
           Ash.Query.add_error(related_query, error)
       end
@@ -586,6 +598,21 @@ defmodule Ash.Actions.Read.Relationships do
       related_query
     end
   end
+
+  # A lateral join reads the join records in the data layer, where a check that is decided
+  # against the records cannot run, so such a check forbids the lateral join (`no_check?`).
+  # A `many_to_many` that only prefers a lateral join is instead loaded without one: its join
+  # records are then read by an authorized read, which runs the check. `Ash.can/3` returns
+  # this marker in place of the forbidden error to ask for that, and only a load that can go
+  # without the lateral join is given it.
+  defp read_join_records_instead(true) do
+    [
+      on_must_pass_strict_check:
+        {:error, %Ash.Error.Forbidden.InitialDataRequired{source: :read_join_records}}
+    ]
+  end
+
+  defp read_join_records_instead(false), do: []
 
   defp hydrate_refs(query, actor, parent, source_args) do
     query.filter
@@ -655,6 +682,8 @@ defmodule Ash.Actions.Read.Relationships do
     end
   end
 
+  # The step is read in the data layer, as part of the lateral join, so a check that is
+  # decided against its records cannot run and forbids the load (`no_check?`).
   defp authorize_through_step(step_query, source_query, path) do
     if source_query.context[:private][:authorize?] &&
          Ash.Actions.Helpers.authorizers?(step_query) do
@@ -665,7 +694,8 @@ defmodule Ash.Actions.Read.Relationships do
              pre_flight?: false,
              alter_source?: true,
              run_queries?: false,
-             base_query: step_query
+             base_query: step_query,
+             no_check?: true
            ) do
         {:ok, true} -> {:ok, step_query}
         {:ok, true, authorized_query} -> {:ok, authorized_query}
@@ -2100,7 +2130,14 @@ defmodule Ash.Actions.Read.Relationships do
     end
   end
 
-  defp lateral_join?(%{action: action} = query, source_query, relationship, source_data) do
+  # With `prefer_for_many_to_many?: false`, whether only a lateral join can load the relationship.
+  defp lateral_join?(
+         %{action: action} = query,
+         source_query,
+         relationship,
+         source_data,
+         prefer_for_many_to_many? \\ true
+       ) do
     if action.manual do
       raise_if_parent_expr!(relationship, query, "manual actions")
       false
@@ -2163,7 +2200,8 @@ defmodule Ash.Actions.Read.Relationships do
         has_parent_expr?(relationship, query.context, query.domain) ->
           true
 
-        relationship.type == :many_to_many && !is_list(relationship.through) &&
+        prefer_for_many_to_many? && relationship.type == :many_to_many &&
+          !is_list(relationship.through) &&
             Ash.DataLayer.prefer_lateral_join_for_many_to_many?(
               Ash.DataLayer.data_layer(relationship.source)
             ) ->
