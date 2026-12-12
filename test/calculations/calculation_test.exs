@@ -794,6 +794,16 @@ defmodule Ash.Test.CalculationTest do
       end
     end
 
+    preparations do
+      prepare fn query, _ ->
+        if query.context[:only_special] do
+          Ash.Query.filter(query, special == true)
+        else
+          query
+        end
+      end
+    end
+
     attributes do
       uuid_primary_key(:id)
       attribute(:first_name, :string, public?: true)
@@ -1854,6 +1864,86 @@ defmodule Ash.Test.CalculationTest do
                :names_of_best_friends_of_me
              )
              |> Ash.read_one!()
+  end
+
+  describe "a calculation's relationship dependency and a load of the same relationship that reads different records" do
+    setup %{user1: user1} do
+      User
+      |> Ash.Changeset.for_create(:create, %{
+        first_name: "chidi",
+        last_name: "anagonye",
+        special: true
+      })
+      |> Ash.Changeset.manage_relationship(:best_friend, user1, type: :append_and_remove)
+      |> Ash.create!()
+
+      :ok
+    end
+
+    test "a limited load does not limit the calculation", %{user1: %{id: user1_id}} do
+      assert %{names_of_best_friends_of_me: "brian cranston - chidi anagonye"} =
+               user =
+               User
+               |> Ash.Query.filter(id == ^user1_id)
+               |> Ash.Query.load([
+                 :names_of_best_friends_of_me,
+                 best_friends_of_me: Ash.Query.limit(User, 1)
+               ])
+               |> Ash.read_one!(authorize?: false)
+
+      assert length(user.best_friends_of_me) == 1
+    end
+
+    test "an offset load does not offset the calculation", %{user1: %{id: user1_id}} do
+      assert %{names_of_best_friends_of_me: "brian cranston - chidi anagonye"} =
+               user =
+               User
+               |> Ash.Query.filter(id == ^user1_id)
+               |> Ash.Query.load([
+                 :names_of_best_friends_of_me,
+                 best_friends_of_me: Ash.Query.offset(User, 1)
+               ])
+               |> Ash.read_one!(authorize?: false)
+
+      assert length(user.best_friends_of_me) == 1
+    end
+
+    test "a load with a different context does not change the calculation", %{
+      user1: %{id: user1_id}
+    } do
+      assert %{names_of_best_friends_of_me: "brian cranston - chidi anagonye"} =
+               user =
+               User
+               |> Ash.Query.filter(id == ^user1_id)
+               |> Ash.Query.load([
+                 :names_of_best_friends_of_me,
+                 best_friends_of_me: Ash.Query.set_context(User, %{only_special: true})
+               ])
+               |> Ash.read_one!(authorize?: false)
+
+      assert [%{first_name: "chidi"}] = user.best_friends_of_me
+    end
+
+    test "a limited load does not limit the calculation when reusing values", %{
+      user1: %{id: user1_id}
+    } do
+      user =
+        User
+        |> Ash.Query.filter(id == ^user1_id)
+        |> Ash.Query.load(:best_friends_of_me)
+        |> Ash.read_one!(authorize?: false)
+
+      assert %{names_of_best_friends_of_me: "brian cranston - chidi anagonye"} =
+               user =
+               Ash.load!(
+                 user,
+                 [:names_of_best_friends_of_me, best_friends_of_me: Ash.Query.limit(User, 1)],
+                 reuse_values?: true,
+                 authorize?: false
+               )
+
+      assert length(user.best_friends_of_me) == 1
+    end
   end
 
   test "calculations that depend on many to many relationships will load", %{user2: user2} do
