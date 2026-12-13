@@ -29,6 +29,11 @@ defmodule Ash.Policy.Authorizer.Transformers.CachePolicyExpressions do
     module = Transformer.get_persisted(dsl, :module)
     policies = Ash.Policy.Info.policies(nil, dsl)
 
+    dsl =
+      dsl
+      |> Transformer.persist(:policies, policies)
+      |> Transformer.persist(:field_policies, Ash.Policy.Info.field_policies(dsl))
+
     if Ash.Domain.Dsl in Transformer.get_persisted(dsl, :spark_extensions, []) do
       {:ok,
        Transformer.persist(dsl, :domain_policy_expression, %{
