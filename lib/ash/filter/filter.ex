@@ -2961,7 +2961,7 @@ defmodule Ash.Filter do
 
   defp aggregate_refs(path, aggregate, include_exists?, with_refs?, cache) do
     {query_rel_paths, cache} =
-      if aggregate.query && aggregate.query.filter do
+      if aggregate.related? && aggregate.query && aggregate.query.filter do
         do_relationship_paths(aggregate.query.filter, include_exists?, with_refs?, true, cache)
       else
         {[], cache}
