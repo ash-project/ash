@@ -188,9 +188,15 @@ defmodule Ash.Policy.Info do
   end
 
   def field_policies(resource) do
-    resource
-    |> Extension.get_entities([:field_policies])
-    |> set_access_type(default_access_type(resource))
+    case Extension.get_persisted(resource, :field_policies) do
+      nil ->
+        resource
+        |> Extension.get_entities([:field_policies])
+        |> set_access_type(default_access_type(resource))
+
+      field_policies ->
+        field_policies
+    end
   end
 
   @private_fields_policy_default Application.compile_env(:ash, :policies)[:private_fields] ||
@@ -214,10 +220,16 @@ defmodule Ash.Policy.Info do
   end
 
   defp do_policies(resource) do
-    resource
-    |> Extension.get_entities([:policies])
-    |> flatten_groups()
-    |> set_access_type(default_access_type(resource))
+    case Extension.get_persisted(resource, :policies) do
+      nil ->
+        resource
+        |> Extension.get_entities([:policies])
+        |> flatten_groups()
+        |> set_access_type(default_access_type(resource))
+
+      policies ->
+        policies
+    end
   end
 
   defp flatten_groups(policies) do
@@ -238,7 +250,6 @@ defmodule Ash.Policy.Info do
     Extension.get_opt(resource, [:policies], :default_access_type, :filter, false)
   end
 
-  # This should be done at compile time
   defp set_access_type(policies, default) when is_list(policies) do
     Enum.map(policies, &set_access_type(&1, default))
   end
