@@ -43,6 +43,11 @@ defmodule Ash.Type.Float do
   @impl true
   def constraints, do: @constraints
 
+  @constraints_schema Spark.Options.new!(@constraints)
+
+  @impl true
+  def constraints_schema, do: @constraints_schema
+
   @doc false
   def float(value) do
     case cast_input(value, []) do

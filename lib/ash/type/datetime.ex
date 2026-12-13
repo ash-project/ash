@@ -35,6 +35,11 @@ defmodule Ash.Type.DateTime do
   @impl true
   def constraints, do: @constraints
 
+  @constraints_schema Spark.Options.new!(@constraints)
+
+  @impl true
+  def constraints_schema, do: @constraints_schema
+
   @impl true
   def cast_atomic(new_value, _constraints) do
     {:atomic, new_value}
