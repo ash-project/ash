@@ -51,6 +51,11 @@ defmodule Ash.Type.Function do
   @impl true
   def constraints, do: @constraints
 
+  @constraints_schema Spark.Options.new!(@constraints)
+
+  @impl true
+  def constraints_schema, do: @constraints_schema
+
   @impl true
   def apply_constraints(nil, _), do: {:ok, nil}
 

@@ -427,6 +427,11 @@ defmodule Ash.Type.Union do
   @impl true
   def constraints, do: @constraints
 
+  @constraints_schema Spark.Options.new!(@constraints)
+
+  @impl true
+  def constraints_schema, do: @constraints_schema
+
   @impl true
   def matches_type?(%Ash.Union{type: type, value: value}, constraints) do
     Ash.Type.matches_type?(constraints[:types][type], value)
