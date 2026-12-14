@@ -50,7 +50,11 @@ defmodule Ash.Type.NewType do
   @doc "Returns true if the corresponding type is an Ash.Type.NewType"
   @spec new_type?(Ash.Type.t()) :: boolean
   def new_type?({:array, type}), do: new_type?(type)
-  def new_type?(type), do: Spark.implements_behaviour?(type, __MODULE__)
+
+  def new_type?(type) when is_atom(type),
+    do: Ash.Type.elixir_module?(type) and Spark.implements_behaviour?(type, __MODULE__)
+
+  def new_type?(_type), do: false
 
   @doc "Returns the type that the given newtype is a subtype of"
   @spec subtype_of(t()) :: Ash.Type.t()
@@ -109,6 +113,23 @@ defmodule Ash.Type.NewType do
     end
   end
 
+  @doc false
+  def verify_subtype_constraints(module) do
+    case Ash.Type.validate_constraints(module.subtype_of(), module.subtype_constraints()) do
+      {:ok, _} ->
+        :ok
+
+      {:error, error} ->
+        message = if is_exception(error), do: Exception.message(error), else: error
+
+        IO.warn(
+          "Invalid constraints given to `use Ash.Type.NewType` in #{inspect(module)}: #{message}",
+          module: module,
+          file: List.to_string(module.module_info(:compile)[:source])
+        )
+    end
+  end
+
   defmacro __using__(opts) do
     case Keyword.keys(opts) -- [:subtype_of, :constraints, :lazy_init?] do
       [] ->
@@ -130,6 +151,7 @@ defmodule Ash.Type.NewType do
           generated: true do
       if !lazy_init? do
         Code.ensure_compiled!(subtype_of)
+        @after_verify {Ash.Type.NewType, :verify_subtype_constraints}
       end
 
       @compile {:inline, custom_constraint_keys: 0, custom_constraints: 1, subtype_constraints: 1}
@@ -516,11 +538,21 @@ defmodule Ash.Type.NewType do
       end
 
       defp custom_constraint_keys do
-        Keyword.keys(constraints()) -- Keyword.keys(unquote(subtype_of).constraints())
+        own = constraints()
+        subtype = unquote(subtype_of).constraints()
+
+        if own == subtype do
+          []
+        else
+          Keyword.keys(own) -- Keyword.keys(subtype)
+        end
       end
 
       defp subtype_constraints(constraints) do
-        Keyword.drop(constraints, custom_constraint_keys())
+        case custom_constraint_keys() do
+          [] -> constraints
+          keys -> Keyword.drop(constraints, keys)
+        end
       end
 
       defp custom_constraints(constraints) do

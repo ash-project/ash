@@ -754,6 +754,57 @@ defmodule Ash.Test.Resource.UnrelatedAggregatesTest do
 
       assert result.profile_summary == "Found 1 secure profiles"
     end
+
+    test "unrelated aggregates filtering over a relationship path work with authorize?: true" do
+      user1 = Ash.create!(User, %{name: "NoteUser1", email: "noteuser1@test.com", role: :user})
+      user2 = Ash.create!(User, %{name: "NoteUser2", email: "noteuser2@test.com", role: :user})
+
+      defmodule ProfileNote do
+        use Ash.Resource,
+          domain: Domain,
+          data_layer: Ash.DataLayer.Ets,
+          authorizers: [Ash.Policy.Authorizer]
+
+        ets do
+          private? true
+        end
+
+        attributes do
+          uuid_primary_key :id
+          attribute :body, :string, public?: true
+        end
+
+        relationships do
+          belongs_to :profile, Profile, public?: true
+        end
+
+        actions do
+          defaults [:read, :destroy, create: :*, update: :*]
+        end
+
+        policies do
+          policy action_type([:create, :update, :destroy, :read]) do
+            authorize_if always()
+          end
+        end
+      end
+
+      profile1 = Ash.create!(Profile, %{name: "NoteUser1"})
+      profile2 = Ash.create!(Profile, %{name: "UnmatchedName"})
+
+      Ash.create!(ProfileNote, %{body: "First", profile_id: profile1.id})
+      Ash.create!(ProfileNote, %{body: "Second", profile_id: profile2.id})
+
+      results =
+        User
+        |> Ash.Query.filter(id in ^[user1.id, user2.id])
+        |> Ash.Query.filter(
+          count(ProfileNote, query: [filter: expr(profile.name == parent(name))]) > 0
+        )
+        |> Ash.read!(actor: user1, authorize?: true)
+
+      assert Enum.map(results, & &1.id) == [user1.id]
+    end
   end
 
   describe "edge cases" do

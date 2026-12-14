@@ -530,6 +530,18 @@ defmodule Ash.Type do
   @doc "Returns a `Spark.Options` spec for the constraints supported by the type."
   @callback constraints() :: constraints()
 
+  @doc """
+  Returns `c:constraints/0` as a schema built by `Spark.Options.new!/1`. Defined automatically.
+
+  A type whose constraints never change can build its schema once, in a module attribute:
+
+      @constraints_schema Spark.Options.new!(@constraints)
+
+      @impl true
+      def constraints_schema, do: @constraints_schema
+  """
+  @callback constraints_schema() :: Spark.Options.t()
+
   @doc "Returns a `Spark.Options` spec for the additional constraints supported when used in a list."
   @callback array_constraints() :: constraints()
 
@@ -1070,7 +1082,7 @@ defmodule Ash.Type do
   def ash_type?({:array, value}), do: ash_type?(value)
 
   def ash_type?(module) when is_atom(module) do
-    ash_type_module?(module)
+    elixir_module?(module) and ash_type_module?(module)
   end
 
   def ash_type?(_), do: false
@@ -1090,7 +1102,7 @@ defmodule Ash.Type do
   end
 
   def cast_input(type, term, nil) do
-    with {:ok, constraints} <- Spark.Options.validate([], Ash.Type.constraints(type)),
+    with {:ok, constraints} <- Spark.Options.validate([], Ash.Type.constraints_schema(type)),
          {:ok, constraints} <- Ash.Type.init(type, constraints) do
       cast_input(type, term, constraints)
     end
@@ -1188,7 +1200,7 @@ defmodule Ash.Type do
   def coerce(type, term, constraints \\ nil)
 
   def coerce(type, term, nil) do
-    with {:ok, constraints} <- Spark.Options.validate([], Ash.Type.constraints(type)),
+    with {:ok, constraints} <- Spark.Options.validate([], Ash.Type.constraints_schema(type)),
          {:ok, constraints} <- Ash.Type.init(type, constraints) do
       coerce(type, term, constraints)
     end
@@ -1483,6 +1495,13 @@ defmodule Ash.Type do
     type = get_type(type)
     type.constraints()
   end
+
+  @array_constraints_schema Spark.Options.new!(@array_constraints)
+
+  @doc "Returns the constraint schema for a type, built by `Spark.Options.new!/1`"
+  @spec constraints_schema(t()) :: Spark.Options.t()
+  def constraints_schema({:array, _type}), do: @array_constraints_schema
+  def constraints_schema(type), do: get_type(type).constraints_schema()
 
   @doc """
   The type that the given type acts as in expressions, if any.
@@ -2208,6 +2227,9 @@ defmodule Ash.Type do
       def constraints, do: []
 
       @impl true
+      def constraints_schema, do: Spark.Options.new!(constraints())
+
+      @impl true
       def describe([]), do: String.trim_leading(inspect(__MODULE__), "Ash.Type.")
 
       @impl true
@@ -2511,6 +2533,7 @@ defmodule Ash.Type do
       def may_support_atomic_update?(_), do: true
 
       defoverridable constraints: 0,
+                     constraints_schema: 0,
                      init: 1,
                      include_source: 2,
                      describe: 1,
@@ -2543,6 +2566,9 @@ defmodule Ash.Type do
                      with_type_parameter: 2
     end
   end
+
+  @doc false
+  def elixir_module?(module), do: match?("Elixir." <> _, Atom.to_string(module))
 
   defp ash_type_module?(module) do
     module.ash_type?()
@@ -2875,9 +2901,7 @@ defmodule Ash.Type do
         end
 
       type ->
-        schema = constraints(type)
-
-        case Spark.Options.validate(constraints, schema) do
+        case Spark.Options.validate(constraints, constraints_schema(type)) do
           {:ok, constraints} ->
             validate_none_reserved(constraints, type)
 

@@ -36,7 +36,9 @@ defmodule Ash.Actions.Read do
   def run(query, action, opts) do
     query = Ash.Query.new(query)
 
-    domain = query.domain || opts[:domain] || Ash.Resource.Info.domain(query.resource)
+    domain =
+      query.domain || opts[:domain] || Ash.Resource.Info.domain(query.resource) ||
+        Ash.Actions.Helpers.maybe_embedded_domain(query.resource)
 
     if !domain do
       raise Ash.Error.Framework.AssumptionFailed, message: "got a query without a domain"
@@ -86,39 +88,19 @@ defmodule Ash.Actions.Read do
                                   skip?: !!opts[:initial_data] do
           Ash.Tracer.set_metadata(tracer, :action, metadata)
 
-          run_around_transaction_hooks(query, fn query ->
-            case do_run(query, action, opts) do
-              {:error, error} ->
-                error =
-                  Ash.Error.to_error_class(
-                    error,
-                    bread_crumbs: "Error returned from: #{inspect(query.resource)}.#{action.name}"
-                  )
+          case forbidden_before_around_transaction(query, action, opts) do
+            {:error, error} ->
+              {:error, error}
+              |> run_after_transaction_hooks(query)
+              |> handle_run_error(query, action, opts)
 
-                if opts[:tracer] do
-                  stacktrace =
-                    case error do
-                      %{stacktrace: %{stacktrace: stacktrace}} ->
-                        stacktrace || []
-
-                      _ ->
-                        {:current_stacktrace, stacktrace} =
-                          Process.info(self(), :current_stacktrace)
-
-                        stacktrace
-                    end
-
-                  Ash.Tracer.set_handled_error(opts[:tracer], Ash.Error.to_error_class(error),
-                    stacktrace: stacktrace
-                  )
-                end
-
-                {:error, error}
-
-              other ->
-                other
-            end
-          end)
+            :ok ->
+              run_around_transaction_hooks(query, fn query ->
+                query
+                |> do_run(action, opts)
+                |> handle_run_error(query, action, opts)
+              end)
+          end
         end
       end
     rescue
@@ -131,6 +113,59 @@ defmodule Ash.Actions.Read do
                   ]
                 ),
                 __STACKTRACE__
+    end
+  end
+
+  defp handle_run_error({:error, error}, query, action, opts) do
+    error =
+      Ash.Error.to_error_class(
+        error,
+        bread_crumbs: "Error returned from: #{inspect(query.resource)}.#{action.name}"
+      )
+
+    if opts[:tracer] do
+      stacktrace =
+        case error do
+          %{stacktrace: %{stacktrace: stacktrace}} ->
+            stacktrace || []
+
+          _ ->
+            {:current_stacktrace, stacktrace} =
+              Process.info(self(), :current_stacktrace)
+
+            stacktrace
+        end
+
+      Ash.Tracer.set_handled_error(opts[:tracer], Ash.Error.to_error_class(error),
+        stacktrace: stacktrace
+      )
+    end
+
+    {:error, error}
+  end
+
+  defp handle_run_error(other, _query, _action, _opts), do: other
+
+  # An `around_transaction` hook wraps the whole read, and the read is authorized inside it.
+  # So that the hook does not run for a read the policies forbid outright, such a read is
+  # refused before its hooks. The hooks of a query that was not built for the action are
+  # the caller's own, and the action is not known to be authorized with them yet.
+  #
+  # Only a forbidden read is refused here. Anything else is left to the read, which
+  # authorizes again with everything it knows.
+  defp forbidden_before_around_transaction(%{around_transaction: []}, _action, _opts), do: :ok
+
+  defp forbidden_before_around_transaction(query, action, opts) do
+    opts = sanitize_opts(opts, query)
+
+    with true <- query.__validated_for_action__ == action.name,
+         false <- !!opts[:unsafe_no_authorize?],
+         {:ok, %{valid?: true} = query} <- handle_multitenancy(query),
+         {:error, error} <- authorize_query(query, opts),
+         %Ash.Error.Forbidden{} = error <- Ash.Error.to_error_class(error, query: query) do
+      {:error, error}
+    else
+      _ -> :ok
     end
   end
 
@@ -492,7 +527,8 @@ defmodule Ash.Actions.Read do
                      %{
                        query
                        | calculations: Map.new(calculations_at_runtime, &{&1.name, &1}),
-                         load_through: Map.delete(query.load_through || %{}, :attribute)
+                         load_through:
+                           Map.drop(query.load_through || %{}, [:attribute, :aggregate])
                      },
                      query.domain,
                      opts[:actor],
@@ -505,6 +541,7 @@ defmodule Ash.Actions.Read do
               |> add_read_metadata(new_query)
               |> attach_fields(opts[:initial_data], initial_query, query, missing_pkeys?)
               |> cleanup_field_auth(query)
+              |> Ash.Actions.Read.Calculations.remove_dependencies(query, initial_query)
               |> add_page(
                 query.action,
                 count,
@@ -1177,7 +1214,7 @@ defmodule Ash.Actions.Read do
              %{
                query
                | calculations: Map.new(calculations_at_runtime, &{&1.name, &1}),
-                 load_through: Map.delete(query.load_through || %{}, :attribute)
+                 load_through: Map.drop(query.load_through || %{}, [:attribute, :aggregate])
              },
              query.domain,
              opts[:actor],
@@ -1191,6 +1228,7 @@ defmodule Ash.Actions.Read do
         |> add_read_metadata(query)
         |> attach_fields(nil, initial_query, query, false)
         |> cleanup_field_auth(query)
+        |> Ash.Actions.Read.Calculations.remove_dependencies(query, initial_query)
 
       {:ok, records}
     else
@@ -2252,29 +2290,38 @@ defmodule Ash.Actions.Read do
       end)
     end)
     |> Enum.reduce_while({:ok, results}, fn
-      {:calculation, load_through}, {:ok, results} ->
+      {kind, load_through}, {:ok, results} when kind in [:calculation, :aggregate] ->
+        # Calculations and aggregates both store their value either in a
+        # named field (when `load` is set) or in the record's `calculations`
+        # or `aggregates` map, so they are loaded through the same way.
+        {fields, record_key} =
+          case kind do
+            :calculation -> {query.calculations, :calculations}
+            :aggregate -> {query.aggregates, :aggregates}
+          end
+
         load_through
-        |> Map.take(Map.keys(query.calculations))
+        |> Map.take(Map.keys(fields))
         |> Enum.reduce_while({:ok, results}, fn {name, load_statement}, {:ok, results} ->
-          calculation = Map.get(query.calculations, name)
+          field = Map.get(fields, name)
 
           values =
-            case calculation.load do
+            case field.load do
               nil ->
-                Enum.map(results, &Map.get(&1.calculations, calculation.name))
+                Enum.map(results, &Map.get(Map.get(&1, record_key), field.name))
 
               load ->
                 Enum.map(results, &Map.get(&1, load))
             end
 
-          case calculation.type do
+          case field.type do
             {:array, type} ->
               Enum.reduce_while(values, {:ok, []}, fn list, {:ok, acc} ->
                 case Ash.Type.load(
                        type,
                        list,
                        load_statement,
-                       calculation.constraints[:items] || [],
+                       field.constraints[:items] || [],
                        %{
                          domain: domain,
                          actor: actor,
@@ -2292,13 +2339,13 @@ defmodule Ash.Actions.Read do
               end)
               |> case do
                 {:ok, list} ->
-                  case calculation.load do
+                  case field.load do
                     nil ->
                       {:cont,
                        {:ok,
                         Enum.zip_with(results, Enum.reverse(list), fn record, value ->
-                          Map.update!(record, :calculations, fn calculations ->
-                            Map.put(calculations, calculation.name, value)
+                          Map.update!(record, record_key, fn existing ->
+                            Map.put(existing, field.name, value)
                           end)
                         end)}}
 
@@ -2316,10 +2363,10 @@ defmodule Ash.Actions.Read do
 
             _ ->
               case Ash.Type.load(
-                     calculation.type,
+                     field.type,
                      values,
                      load_statement,
-                     calculation.constraints,
+                     field.constraints,
                      %{
                        domain: domain,
                        actor: actor,
@@ -2329,13 +2376,13 @@ defmodule Ash.Actions.Read do
                      }
                    ) do
                 {:ok, new_values} ->
-                  case calculation.load do
+                  case field.load do
                     nil ->
                       {:cont,
                        {:ok,
                         Enum.zip_with(results, new_values, fn record, value ->
-                          Map.update!(record, :calculations, fn calculations ->
-                            Map.put(calculations, calculation.name, value)
+                          Map.update!(record, record_key, fn existing ->
+                            Map.put(existing, field.name, value)
                           end)
                         end)}}
 
@@ -2943,6 +2990,11 @@ defmodule Ash.Actions.Read do
             Map.merge(
               base.load_through[:attribute] || %{},
               overrides.load_through[:attribute] || %{}
+            ),
+          aggregate:
+            Map.merge(
+              base.load_through[:aggregate] || %{},
+              overrides.load_through[:aggregate] || %{}
             )
         }
     }
@@ -3404,13 +3456,22 @@ defmodule Ash.Actions.Read do
   end
 
   defp add_keysets(original_query, data, sort) do
-    action =
-      Enum.find(
-        Ash.Resource.Info.actions(original_query.resource),
-        &(&1.type == :read && &1.pagination && &1.pagination.keyset?)
-      )
+    pagination =
+      if Application.get_env(:ash, :show_keysets_for_all_actions?, true) do
+        action =
+          Enum.find(
+            Ash.Resource.Info.actions(original_query.resource),
+            &(&1.type == :read && &1.pagination && &1.pagination.keyset?)
+          )
 
-    pagination = action && action.pagination
+        action && action.pagination
+      else
+        pagination = original_query.action.pagination
+
+        if pagination_type(original_query.page, pagination) == :keyset do
+          pagination
+        end
+      end
 
     if pagination && !use_data_layer_keyset?(original_query, pagination) do
       Ash.Page.Keyset.data_with_keyset(data, original_query.resource, sort)

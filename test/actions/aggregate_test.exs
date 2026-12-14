@@ -334,6 +334,73 @@ defmodule Ash.Test.Actions.AggregateTest do
     end
   end
 
+  defmodule NoPrimaryReadComment do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private?(true)
+    end
+
+    actions do
+      defaults create: :*
+      read :list
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :post_id, :uuid, public?: true
+      attribute :parent_id, :uuid, public?: true
+    end
+
+    relationships do
+      has_many :replies, __MODULE__ do
+        destination_attribute :parent_id
+        read_action :list
+      end
+    end
+  end
+
+  defmodule NoPrimaryReadPost do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private?(true)
+    end
+
+    actions do
+      defaults [:read, create: :*]
+    end
+
+    attributes do
+      uuid_primary_key :id
+    end
+
+    relationships do
+      has_many :comments, NoPrimaryReadComment do
+        destination_attribute :post_id
+        read_action :list
+      end
+
+      has_many :comments_without_read_action, NoPrimaryReadComment do
+        destination_attribute :post_id
+      end
+    end
+
+    aggregates do
+      count :comment_count, :comments do
+        read_action :list
+      end
+
+      count :reply_count, [:comments, :replies] do
+        read_action :list
+      end
+
+      count :comment_count_without_read_action, :comments_without_read_action
+    end
+  end
+
   describe "Ash.aggregate" do
     test "aggregates with a path are rejected" do
       assert {:error,
@@ -981,6 +1048,24 @@ defmodule Ash.Test.Actions.AggregateTest do
       post = Ash.load!(post, :sum_of_count_of_child_posts)
 
       assert post.sum_of_count_of_child_posts == 1
+    end
+
+    test "aggregates use their read action when the destination has no primary read action" do
+      post = Ash.create!(NoPrimaryReadPost, %{})
+      comment = Ash.create!(NoPrimaryReadComment, %{post_id: post.id})
+      Ash.create!(NoPrimaryReadComment, %{parent_id: comment.id})
+
+      assert %{comment_count: 1, reply_count: 1} =
+               Ash.load!(post, [:comment_count, :reply_count])
+    end
+
+    test "aggregates over a destination with no read action to use return an error" do
+      post = Ash.create!(NoPrimaryReadPost, %{})
+
+      assert {:error,
+              %Ash.Error.Invalid{
+                errors: [%Ash.Error.Query.NoReadAction{resource: NoPrimaryReadComment}]
+              }} = Ash.load(post, :comment_count_without_read_action)
     end
   end
 end

@@ -4087,8 +4087,8 @@ defmodule Ash do
     * `:return_notifications?` - Whether to return notifications instead of sending them
       (default `false`).
     * `:select` - The fields to return when `return_records?: true`.
-    * Plus the usual `:actor`, `:tenant`, `:authorize?`, `:context`, `:timeout` and `:domain`
-      options.
+    * Plus the usual `:actor`, `:tenant`, `:as_of`, `:authorize?`, `:context`, `:timeout` and
+      `:domain` options.
   """
   @spec update_many(
           Enumerable.t({Ash.Resource.Record.t() | term(), map()}),
@@ -4111,6 +4111,7 @@ defmodule Ash do
       inputs ->
         case Ash.Domain.Info.resource(domain, resource) do
           {:ok, resource} ->
+            opts = Ash.Actions.Helpers.pin_temporal_now(opts, resource)
             Ash.Actions.Update.UpdateMany.run(domain, resource, action, inputs, opts)
 
           {:error, error} ->

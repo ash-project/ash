@@ -350,6 +350,20 @@ end
 For update and destroy listeners, it is also true for the read action that selects the records
 they run on.
 
+Two things follow from this:
+
+- `signal_in/2` does not look at the records. In a read policy, `authorize_if signal_in(...)`
+  makes the policy pass for every record when the read is run by a listener of that signal,
+  also next to a check that filters the records. Checks before it in the policy, and the other
+  policies of the read, still apply. That is what an update or destroy listener needs to find
+  the records it runs on, also when the actor that emitted the signal cannot read them. Which
+  records it runs on is decided by its `get_by` or its read action, so make sure that what a
+  signal carries can only select records that the listener should change.
+- The `signal_path` is context, and `signal_in/2` trusts it like the other checks that look at
+  the context of an action, such as `accessing_from/2` and `context_equals/2`. Code that can set
+  the context of an action can also turn its authorization off, so this adds nothing to what
+  that code can do. Never build the context of an action from the input of a request.
+
 ## Delivery
 
 A listener's `delivery` decides how signals reach it. Because it's part of the listener, each

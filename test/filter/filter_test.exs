@@ -326,6 +326,42 @@ defmodule Ash.Test.Filter.FilterTest do
     end
   end
 
+  describe "reduce/3" do
+    setup do
+      %{filter: Filter.parse!(Post, expr(title == "a" or (points > 1 and contents == "b")))}
+    end
+
+    defp ref_names(filter, func) do
+      filter
+      |> Filter.reduce([], func)
+      |> Enum.reverse()
+    end
+
+    test "visits every reference", %{filter: filter} do
+      assert ref_names(filter, fn
+               %Ash.Query.Ref{attribute: %{name: name}}, acc -> {:cont, [name | acc]}
+               _, acc -> {:cont, acc}
+             end)
+             |> Enum.sort() == [:contents, :points, :title]
+    end
+
+    test "skips the expressions inside of an expression", %{filter: filter} do
+      assert ref_names(filter, fn
+               %Ash.Query.BooleanExpression{op: :and}, acc -> {:skip, acc}
+               %Ash.Query.Ref{attribute: %{name: name}}, acc -> {:cont, [name | acc]}
+               _, acc -> {:cont, acc}
+             end) == [:title]
+    end
+
+    test "stops the walk", %{filter: filter} do
+      assert ref_names(filter, fn
+               %Ash.Query.Ref{attribute: %{name: name}}, acc -> {:halt, [name | acc]}
+               _, acc -> {:cont, acc}
+             end)
+             |> length() == 1
+    end
+  end
+
   describe "in" do
     test "in can be done with references on both sides" do
       Post

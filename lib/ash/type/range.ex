@@ -128,6 +128,11 @@ defmodule Ash.Type.Range do
   @impl true
   def constraints, do: @constraints
 
+  @constraints_schema Spark.Options.new!(@constraints)
+
+  @impl true
+  def constraints_schema, do: @constraints_schema
+
   @impl true
   # A temporal period is generated from `as_of` by `Ash.Generator`, not here.
   def generator(constraints) do

@@ -19,6 +19,21 @@ defmodule Ash.Test.Type.TypeTest do
     def dump_to_native(value, _), do: {:ok, value}
   end
 
+  defmodule ConfiguredDefault do
+    @moduledoc false
+    use Ash.Type
+
+    def storage_type(_), do: :string
+
+    def constraints do
+      [prefix: [type: :string, default: Application.get_env(:ash, __MODULE__, "a")]]
+    end
+
+    def cast_input(value, _), do: {:ok, value}
+    def cast_stored(value, _), do: {:ok, value}
+    def dump_to_native(value, _), do: {:ok, value}
+  end
+
   defmodule PostTitle do
     @moduledoc false
     use Ash.Type
@@ -137,6 +152,15 @@ defmodule Ash.Test.Type.TypeTest do
                [],
                %{domain: Domain, actor: nil, tenant: nil, tracer: nil, authorize?: false}
              )
+  end
+
+  test "init/2 reads constraints/0 each time, so a type's defaults can come from config" do
+    assert {:ok, [prefix: "a"]} = Ash.Type.init(ConfiguredDefault, [])
+
+    Application.put_env(:ash, ConfiguredDefault, "b")
+    on_exit(fn -> Application.delete_env(:ash, ConfiguredDefault) end)
+
+    assert {:ok, [prefix: "b"]} = Ash.Type.init(ConfiguredDefault, [])
   end
 
   test "returns error for invalid keys" do

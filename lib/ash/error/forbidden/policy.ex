@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 defmodule Ash.Error.Forbidden.Policy do
-  @dialyzer {:nowarn_function, describe: 5}
+  @dialyzer {:nowarn_function, describe: 4}
   @moduledoc "Raised when policy authorization for an action fails"
 
   require Logger
@@ -232,6 +232,8 @@ defmodule Ash.Error.Forbidden.Policy do
         Ash.Policy.Policy.debug_expr(opts[:solver_statement], "SAT Solver statement")
       end
 
+    authorizer = describe_authorizer(opts)
+
     policy_explanation =
       policies
       |> Kernel.||([])
@@ -273,8 +275,7 @@ defmodule Ash.Error.Forbidden.Policy do
             facts,
             opts[:success?] || false,
             opts[:actor],
-            opts[:subject],
-            opts[:resource]
+            authorizer
           )
         )
         |> Enum.intersperse("\n")
@@ -337,7 +338,7 @@ defmodule Ash.Error.Forbidden.Policy do
   defp title(other, title, true), do: [title, ":\n", other]
   defp title(other, title, false), do: [title, "\n", other]
 
-  defp explain_policy(policy, facts, success?, actor, subject, resource) do
+  defp explain_policy(policy, facts, success?, actor, authorizer) do
     bypass =
       if policy.bypass? do
         "Bypass: "
@@ -346,11 +347,11 @@ defmodule Ash.Error.Forbidden.Policy do
       end
 
     {condition_description, applies} =
-      describe_conditions(policy.condition, resource, facts, actor, subject)
+      describe_conditions(policy.condition, facts, actor, authorizer)
 
     if applies == true do
       {description, state} =
-        describe_checks(policy.policies, resource, facts, success?, actor, subject)
+        describe_checks(policy.policies, facts, success?, actor, authorizer)
 
       tag =
         case state do
@@ -396,7 +397,7 @@ defmodule Ash.Error.Forbidden.Policy do
     end
   end
 
-  defp describe_conditions(condition, resource, facts, actor, subject) do
+  defp describe_conditions(condition, facts, actor, authorizer) do
     condition
     |> List.wrap()
     |> Enum.reduce({[], true}, fn condition, {conditions, status} ->
@@ -425,15 +426,14 @@ defmodule Ash.Error.Forbidden.Policy do
           end
         end
 
-      {[["condition: ", describe(mod, opts, resource, actor, subject) <> "\n"] | conditions],
-       new_status}
+      {[["condition: ", describe(mod, opts, actor, authorizer) <> "\n"] | conditions], new_status}
     end)
     |> then(fn {conditions, status} ->
       {Enum.reverse(conditions), status}
     end)
   end
 
-  defp describe_checks(checks, resource, facts, success?, actor, subject) do
+  defp describe_checks(checks, facts, success?, actor, authorizer) do
     {description, state} =
       Enum.reduce(checks, {[], :unknown}, fn check, {descriptions, state} ->
         fact_result = Policy.fetch_fact(facts, check.check)
@@ -471,13 +471,12 @@ defmodule Ash.Error.Forbidden.Policy do
         {[
            describe_check(
              check,
-             resource,
              fact_result,
              tag,
              success?,
              filter_check?,
              actor,
-             subject
+             authorizer
            )
            | descriptions
          ], new_state}
@@ -486,7 +485,7 @@ defmodule Ash.Error.Forbidden.Policy do
     {Enum.intersperse(Enum.reverse(description), "\n"), state}
   end
 
-  defp describe_check(check, resource, fact_result, tag, success?, filter_check?, actor, subject) do
+  defp describe_check(check, fact_result, tag, success?, filter_check?, actor, authorizer) do
     fact_result =
       case fact_result do
         {:ok, true} ->
@@ -502,7 +501,7 @@ defmodule Ash.Error.Forbidden.Policy do
     [
       check_type(check),
       ": ",
-      describe(check.check_module, check.check_opts, resource, actor, subject),
+      describe(check.check_module, check.check_opts, actor, authorizer),
       " | ",
       fact_result,
       " | ",
@@ -510,57 +509,48 @@ defmodule Ash.Error.Forbidden.Policy do
     ]
   end
 
-  defp describe(mod, opts, resource, actor, subject) do
+  defp describe(mod, opts, actor, authorizer) do
     description = Ash.Policy.Check.describe(mod, opts)
 
-    if subject && function_exported?(mod, :expand_description, 3) do
-      authorizer =
-        case subject do
-          %Ash.Changeset{} = subject ->
-            %Ash.Policy.Authorizer{
-              subject: subject,
-              actor: actor,
-              resource: resource
-            }
-            |> Map.put(:changeset, subject)
+    if authorizer && function_exported?(mod, :expand_description, 3) do
+      case Ash.Policy.Check.expand_description(mod, actor, authorizer, opts) do
+        {:ok, desc} ->
+          if Ash.Policy.Check.prefer_expanded_description?(mod) do
+            desc
+          else
+            description <> " | #{desc}"
+          end
 
-          %Ash.Query{} = subject ->
-            %Ash.Policy.Authorizer{
-              subject: subject,
-              actor: actor,
-              resource: resource
-            }
-            |> Map.put(:query, subject)
-
-          %Ash.ActionInput{} = subject ->
-            %Ash.Policy.Authorizer{
-              subject: subject,
-              actor: actor,
-              resource: resource
-            }
-            |> Map.put(:action_input, subject)
-
-          _ ->
-            nil
-        end
-
-      if authorizer do
-        case Ash.Policy.Check.expand_description(mod, actor, authorizer, opts) do
-          {:ok, desc} ->
-            if Ash.Policy.Check.prefer_expanded_description?(mod) do
-              desc
-            else
-              description <> " | #{desc}"
-            end
-
-          _ ->
-            description
-        end
-      else
-        description
+        _ ->
+          description
       end
     else
       description
+    end
+  end
+
+  # Uses the action and domain authorization ran with, not the subject's: field-level auth
+  # runs its checks with the primary read action on a query that has no action.
+  defp describe_authorizer(opts) do
+    subject = opts[:subject]
+
+    key =
+      case subject do
+        %Ash.Changeset{} -> :changeset
+        %Ash.Query{} -> :query
+        %Ash.ActionInput{} -> :action_input
+        _ -> nil
+      end
+
+    if key do
+      %Ash.Policy.Authorizer{
+        subject: subject,
+        actor: opts[:actor],
+        resource: opts[:resource],
+        action: opts[:action],
+        domain: opts[:domain]
+      }
+      |> Map.put(key, subject)
     end
   end
 

@@ -137,6 +137,86 @@ defmodule Ash.TypedStructTest do
     end
   end
 
+  # A shared helper, like the one in issue #2295: `use BaseEvent` adds a `platform`
+  # field to any module that uses it. `define_struct?(false)` tells this call not to
+  # build the struct yet, so the module's own `typed_struct` call builds it once,
+  # with every field
+  defmodule BaseEvent do
+    defmacro __using__(_opts) do
+      quote do
+        use Ash.TypedStruct
+
+        typed_struct do
+          define_struct?(false)
+          field(:platform, :atom, allow_nil?: false)
+        end
+      end
+    end
+  end
+
+  # The modules below are defined inside each test, so that a failure shows up as
+  # that test failing rather than as a compile error for this whole file
+  describe "a struct whose fields come from more than one typed_struct call" do
+    test "builds one struct with the fields from every call" do
+      {:module, channel_followed, _, _} =
+        defmodule ChannelFollowed do
+          use BaseEvent
+
+          typed_struct do
+            field(:follower_id, :string, allow_nil?: false)
+          end
+        end
+
+      assert %{__struct__: ^channel_followed, platform: :twitch, follower_id: "123"} =
+               channel_followed.new!(%{platform: :twitch, follower_id: "123"})
+    end
+
+    test "checks required fields no matter which call added them" do
+      {:module, channel_raided, _, _} =
+        defmodule ChannelRaided do
+          use BaseEvent
+
+          typed_struct do
+            field(:raider_id, :string, allow_nil?: false)
+          end
+        end
+
+      # missing `platform`, which the shared helper's call added
+      assert_raise Ash.Error.Invalid, fn ->
+        channel_raided.new!(%{raider_id: "123"})
+      end
+
+      # missing `raider_id`, which the module's own call added
+      assert_raise Ash.Error.Invalid, fn ->
+        channel_raided.new!(%{platform: :twitch})
+      end
+    end
+
+    test "still lets you override new" do
+      {:module, trimmed_name, _, _} =
+        defmodule TrimmedName do
+          use Ash.TypedStruct
+
+          typed_struct do
+            define_struct?(false)
+            field(:id, :string)
+          end
+
+          typed_struct do
+            field(:name, :string, allow_nil?: false)
+          end
+
+          def new(fields) do
+            fields = Map.update(fields, :name, nil, &String.trim/1)
+            super(fields)
+          end
+        end
+
+      assert {:ok, %{__struct__: ^trimmed_name, id: "1", name: "Ann"}} =
+               trimmed_name.new(%{id: "1", name: "  Ann  "})
+    end
+  end
+
   describe "typed struct DSL" do
     test "struct DSL creates a proper struct type" do
       assert {:ok, struct} =

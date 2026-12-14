@@ -127,6 +127,11 @@ defmodule Ash.Type.HMAC do
   @impl Ash.Type
   def constraints, do: @constraints
 
+  @constraints_schema Spark.Options.new!(@constraints)
+
+  @impl Ash.Type
+  def constraints_schema, do: @constraints_schema
+
   @impl Ash.Type
   def init(constraints), do: Ash.Type.Encrypted.init_inner_type(constraints)
 

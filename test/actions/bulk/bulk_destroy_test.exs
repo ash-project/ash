@@ -740,6 +740,37 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
     assert remaining_id == changed.id
   end
 
+  for strategy <- [:atomic, :atomic_batches, :stream] do
+    test "the `filter` option applies to a query input with the #{strategy} strategy" do
+      Ash.bulk_create!([%{title: "keep"}, %{title: "destroy"}], Post, :create, authorize?: false)
+
+      Ash.bulk_destroy!(Post, :destroy, %{},
+        strategy: unquote(strategy),
+        filter: [title: "destroy"],
+        authorize?: false
+      )
+
+      assert [%{title: "keep"}] = Ash.read!(Post, authorize?: false)
+    end
+
+    test "the `filter` option applies to a list input with the #{strategy} strategy" do
+      records =
+        Ash.bulk_create!([%{title: "keep"}, %{title: "destroy"}], Post, :create,
+          return_records?: true,
+          authorize?: false
+        ).records
+
+      Ash.bulk_destroy!(records, :destroy, %{},
+        resource: Post,
+        strategy: unquote(strategy),
+        filter: [title: "destroy"],
+        authorize?: false
+      )
+
+      assert [%{title: "keep"}] = Ash.read!(Post, authorize?: false)
+    end
+  end
+
   for strategy <- [:atomic, :stream] do
     test "returns private attributes selected by default with the #{strategy} strategy" do
       Ash.bulk_create!([%{title: "title1"}], Post, :create)

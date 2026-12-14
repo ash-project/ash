@@ -766,6 +766,68 @@ defmodule Ash.Actions.MultitenancyTest do
     end
   end
 
+  describe "changesets without a tenant" do
+    setup do
+      user =
+        User
+        |> Ash.Changeset.for_create(:create, %{}, tenant: Ash.UUID.generate())
+        |> Ash.create!()
+        |> Map.update!(:__metadata__, &Map.delete(&1, :tenant))
+
+      %{user: user}
+    end
+
+    test "a create returns a TenantRequired error" do
+      assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Invalid.TenantRequired{} = error]}} =
+               User
+               |> Ash.Changeset.for_create(:create, %{})
+               |> Ash.create()
+
+      assert error.resource == User
+    end
+
+    test "an update returns a TenantRequired error", %{user: user} do
+      assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Invalid.TenantRequired{} = error]}} =
+               user
+               |> Ash.Changeset.for_update(:update, %{})
+               |> Ash.update()
+
+      assert error.resource == User
+    end
+
+    test "a destroy returns a TenantRequired error", %{user: user} do
+      assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Invalid.TenantRequired{} = error]}} =
+               user
+               |> Ash.Changeset.for_destroy(:destroy)
+               |> Ash.destroy()
+
+      assert error.resource == User
+    end
+  end
+
+  describe "Ash.Query.apply_to/3" do
+    test "sorts and loads in the tenant it is given" do
+      other_b = Ash.create!(MultitenantThing, %{name: "b"}, tenant: "1")
+      other_a = Ash.create!(MultitenantThing, %{name: "a"}, tenant: "1")
+
+      # records that do not carry the tenant they were read in
+      things =
+        for other <- [other_b, other_a] do
+          MultitenantThing
+          |> Ash.create!(%{other_thing_id: other.id}, tenant: "1")
+          |> Map.put(:__metadata__, %{})
+        end
+
+      assert {:ok, sorted} =
+               MultitenantThing
+               |> Ash.Query.sort(:other_thing_name)
+               |> Ash.Query.load(:other_thing)
+               |> Ash.Query.apply_to(things, tenant: "1")
+
+      assert Enum.map(sorted, & &1.other_thing.id) == [other_a.id, other_b.id]
+    end
+  end
+
   describe "contextual multitenancy" do
     setup do
       %{tenant1: Ash.UUID.generate(), tenant2: Ash.UUID.generate()}

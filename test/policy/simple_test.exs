@@ -166,6 +166,23 @@ defmodule Ash.Test.Policy.SimpleTest do
     end
   end
 
+  defmodule OldEnoughToDrinkWhenWriting do
+    use Ash.Policy.FilterCheck
+
+    @impl true
+    def describe(_opts) do
+      "is old enough to drink when writing"
+    end
+
+    @impl true
+    def filter(_actor, authorizer, _opts) do
+      case authorizer.action.type do
+        :read -> expr(true)
+        _ -> expr(age > 21)
+      end
+    end
+  end
+
   defmodule ConditionalAccessCheckBroken do
     use Ash.Policy.FilterCheck
 
@@ -219,6 +236,7 @@ defmodule Ash.Test.Policy.SimpleTest do
 
     actions do
       defaults [:create, :read, :update]
+      update :update_by_action_type
     end
 
     policies do
@@ -231,12 +249,53 @@ defmodule Ash.Test.Policy.SimpleTest do
         authorize_if expr(id == ^actor(:id))
         authorize_if relates_to_actor_via(:self)
       end
+
+      policy action(:update_by_action_type) do
+        authorize_if OldEnoughToDrinkWhenWriting
+      end
     end
 
     relationships do
       belongs_to :self, __MODULE__ do
         source_attribute :id
         destination_attribute :id
+      end
+    end
+  end
+
+  defmodule ResourceWithActionTypeFieldPolicy do
+    use Ash.Resource,
+      domain: Ash.Test.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :secret, :string, public?: true
+    end
+
+    actions do
+      defaults [:read]
+    end
+
+    policies do
+      policy always() do
+        authorize_if always()
+      end
+    end
+
+    field_policies do
+      field_policy :secret do
+        forbid_unless actor_attribute_equals(:admin, true)
+        authorize_if OldEnoughToDrinkWhenWriting
+      end
+
+      field_policy :* do
+        authorize_if always()
       end
     end
   end
@@ -418,6 +477,61 @@ defmodule Ash.Test.Policy.SimpleTest do
     assert message =~ "Actor: %{id: \"#{actor_id}\"}"
     assert message =~ "authorize if: is old enough to drink | age > 21 | ? | 🔎"
     assert message =~ "authorize if: id == \"#{actor_id}\" | ? | 🔎"
+  end
+
+  test "a filter check that reads the action can describe itself in the breakdown" do
+    actor_id = Ash.UUID.generate()
+
+    exception =
+      assert_raise Ash.Error.Forbidden, fn ->
+        ResourceWithFailedFilterTest
+        |> Ash.create!(%{}, actor: %{id: actor_id})
+        |> Ash.Changeset.for_update(:update_by_action_type, %{})
+        |> Ash.update!(%{}, actor: %{id: actor_id})
+      end
+
+    assert Exception.message(exception) =~
+             "authorize if: is old enough to drink when writing | age > 21"
+  end
+
+  describe "logged breakdowns with a filter check that reads the action" do
+    setup do
+      old_policies = Application.get_env(:ash, :policies, [])
+
+      policies = Keyword.put(old_policies, :log_successful_policy_breakdowns, :error)
+      Application.put_env(:ash, :policies, policies)
+
+      on_exit(fn -> Application.put_env(:ash, :policies, old_policies) end)
+    end
+
+    test "the check describes itself in a successful breakdown" do
+      record = Ash.Seed.seed!(ResourceWithFailedFilterTest, %{age: 30})
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          record
+          |> Ash.Changeset.for_update(:update_by_action_type, %{})
+          |> Ash.update!(actor: %{id: Ash.UUID.generate()})
+        end)
+
+      assert log =~ "authorize if: is old enough to drink when writing | age > 21"
+    end
+
+    test "the check describes itself when field-level auth hides a field" do
+      record = %ResourceWithActionTypeFieldPolicy{id: Ash.UUID.generate(), secret: "secret"}
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, [%{secret: %Ash.ForbiddenField{}}]} =
+                   Ash.Authorizer.apply_field_level_auth(
+                     ResourceWithActionTypeFieldPolicy,
+                     [record],
+                     actor: %{admin: false}
+                   )
+        end)
+
+      assert log =~ "authorize if: is old enough to drink when writing | true"
+    end
   end
 
   test "Ash.can? returns false when forbid_unless denies and authorize_if would pass" do
@@ -1078,6 +1192,24 @@ defmodule Ash.Test.Policy.SimpleTest do
         require_atomic? false
       end
 
+      read :read_with_transaction_hooks do
+        prepare fn query, _context ->
+          query
+          |> Ash.Query.before_transaction(fn query ->
+            send(self(), {:hook_ran, :before_transaction})
+            query
+          end)
+          |> Ash.Query.around_transaction(fn query, callback ->
+            send(self(), {:hook_ran, :around_transaction})
+            callback.(query)
+          end)
+          |> Ash.Query.after_transaction(fn _query, result ->
+            send(self(), {:hook_ran, :after_transaction})
+            result
+          end)
+        end
+      end
+
       action :generic_with_transaction_hooks, :boolean do
         prepare fn input, _context ->
           input
@@ -1104,10 +1236,28 @@ defmodule Ash.Test.Policy.SimpleTest do
         authorize_if always()
       end
 
+      policy action(:read_with_transaction_hooks) do
+        access_type :strict
+        authorize_if actor_present()
+      end
+
       policy action_type(:create) do
         authorize_if always()
       end
     end
+  end
+
+  test "Ash.Query.apply_to/3 authorizes what it loads with the options it is given", %{
+    user: user,
+    admin: admin
+  } do
+    Ash.create!(Post, %{text: "foo", author: user.id}, authorize?: false)
+
+    query = Ash.Query.load(User, :posts)
+
+    assert {:ok, [%{posts: [%{text: "foo"}]}]} = Ash.Query.apply_to(query, [user], actor: user)
+    assert {:ok, [%{posts: []}]} = Ash.Query.apply_to(query, [user], actor: admin)
+    assert {:ok, [%{posts: [_]}]} = Ash.Query.apply_to(query, [user], authorize?: false)
   end
 
   test "bypass with only admin check should not allow non-admin creates", %{
@@ -1180,6 +1330,27 @@ defmodule Ash.Test.Policy.SimpleTest do
              |> Ash.run_action(authorize?: true)
 
     refute_received {:hook_ran, _}
+  end
+
+  test "an `around_transaction` hook should not run when a read is not authorized" do
+    assert {:error, %Ash.Error.Forbidden{query: %Ash.Query{}}} =
+             ResourceWithBeforeTransactionHook
+             |> Ash.Query.for_read(:read_with_transaction_hooks, %{})
+             |> Ash.read(authorize?: true)
+
+    refute_received {:hook_ran, :around_transaction}
+    # An `after_transaction` hook runs for a read that failed too.
+    assert_received {:hook_ran, :after_transaction}
+
+    assert {:ok, []} =
+             ResourceWithBeforeTransactionHook
+             |> Ash.Query.for_read(:read_with_transaction_hooks, %{})
+             |> Ash.DataLayer.Simple.set_data([])
+             |> Ash.read(authorize?: true, actor: %{id: 1})
+
+    assert_received {:hook_ran, :around_transaction}
+    assert_received {:hook_ran, :before_transaction}
+    assert_received {:hook_ran, :after_transaction}
   end
 
   describe "ResourceWithMixedActionTypePolicy" do

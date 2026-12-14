@@ -642,6 +642,126 @@ defmodule Ash.Test.Resource.UnrelatedExistsTest do
     end
   end
 
+  defmodule ContextComment do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    multitenancy do
+      strategy :context
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :post_id, :uuid, public?: true
+    end
+
+    actions do
+      defaults [:read, create: [:post_id]]
+    end
+  end
+
+  defmodule ContextPost do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    multitenancy do
+      strategy :context
+    end
+
+    attributes do
+      uuid_primary_key :id
+    end
+
+    actions do
+      defaults [:read, create: []]
+    end
+  end
+
+  defmodule AttributeComment do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    multitenancy do
+      strategy :attribute
+      attribute :org
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :org, :string, allow_nil?: false, public?: true
+      attribute :post_id, :uuid, public?: true
+    end
+
+    actions do
+      defaults [:read, create: [:post_id]]
+    end
+  end
+
+  defmodule AttributePost do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private? true
+    end
+
+    multitenancy do
+      strategy :attribute
+      attribute :org
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :org, :string, allow_nil?: false, public?: true
+    end
+
+    actions do
+      defaults [:read, create: []]
+    end
+  end
+
+  describe "unrelated exists with multitenancy" do
+    test "the unrelated resource is read in the tenant of the query (context strategy)" do
+      with_comment = Ash.create!(ContextPost, %{}, tenant: "one")
+      without_comment = Ash.create!(ContextPost, %{}, tenant: "one")
+      Ash.create!(ContextComment, %{post_id: with_comment.id}, tenant: "one")
+
+      assert [%{id: id}] =
+               ContextPost
+               |> Ash.Query.filter(not exists(ContextComment, post_id == parent(id)))
+               |> Ash.read!(tenant: "one")
+
+      assert id == without_comment.id
+    end
+
+    test "the unrelated resource is read in the tenant of the query (attribute strategy)" do
+      with_comment = Ash.create!(AttributePost, %{}, tenant: "one")
+      without_comment = Ash.create!(AttributePost, %{}, tenant: "one")
+      Ash.create!(AttributeComment, %{post_id: with_comment.id}, tenant: "one")
+      # a comment on `without_comment` in another tenant must not count
+      Ash.create!(AttributeComment, %{post_id: without_comment.id}, tenant: "two")
+
+      assert [%{id: id}] =
+               AttributePost
+               |> Ash.Query.filter(not exists(AttributeComment, post_id == parent(id)))
+               |> Ash.read!(tenant: "one")
+
+      assert id == without_comment.id
+    end
+  end
+
   describe "data layer capability checking" do
     test "ETS data layer should support unrelated exists" do
       # This will fail until we implement the capability

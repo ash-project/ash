@@ -281,6 +281,9 @@ defmodule Ash.Actions.Destroy.Bulk do
               warn_on_aggregates_loaded_after_destroy(query.resource, action, :atomic, opts)
             end
 
+            atomic_changeset =
+              Ash.Changeset.filter(atomic_changeset, opts[:filter])
+
             {atomic_changeset, opts} =
               Ash.Actions.Helpers.set_context_and_get_opts(domain, atomic_changeset, opts)
 
@@ -1416,6 +1419,9 @@ defmodule Ash.Actions.Destroy.Bulk do
     end)
   end
 
+  # The atomic destroy never reads the records it destroys, so a read policy that can only
+  # be decided against them (a runtime check) must forbid it, rather than come back as a
+  # hook on the query that nothing would run. This is what `Ash.Actions.Update.Bulk` does.
   defp authorize_bulk_query(query, atomic_changeset, opts) do
     if opts[:authorize?] && opts[:authorize_query?] && Ash.Actions.Helpers.authorizers?(query) do
       case Ash.can(query, opts[:actor],
@@ -1425,7 +1431,8 @@ defmodule Ash.Actions.Destroy.Bulk do
              filter_with: opts[:authorize_query_with] || opts[:authorize_with] || :filter,
              run_queries?: false,
              maybe_is: false,
-             alter_source?: true
+             alter_source?: true,
+             no_check?: true
            ) do
         {:ok, true} ->
           {:ok, query}

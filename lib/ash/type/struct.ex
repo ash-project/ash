@@ -121,6 +121,11 @@ defmodule Ash.Type.Struct do
   @impl true
   def constraints, do: @constraints
 
+  @constraints_schema Spark.Options.new!(@constraints)
+
+  @impl true
+  def constraints_schema, do: @constraints_schema
+
   @impl true
   def storage_type(_), do: :map
 

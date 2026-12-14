@@ -85,6 +85,72 @@ defmodule Ash.Test.Actions.UpdateManyAuthorizationTest do
     end
   end
 
+  defmodule AlwaysDomain do
+    @moduledoc false
+    use Ash.Domain, validate_config_inclusion?: false
+
+    authorization do
+      authorize :always
+    end
+
+    resources do
+      allow_unregistered? true
+    end
+  end
+
+  defmodule AlwaysPost do
+    @moduledoc false
+    use Ash.Resource,
+      domain: AlwaysDomain,
+      data_layer: RecordingDataLayer,
+      authorizers: [Ash.Policy.Authorizer]
+
+    actions do
+      defaults [:read, update: [:body]]
+    end
+
+    attributes do
+      attribute :id, :integer, primary_key?: true, allow_nil?: false, public?: true
+      attribute :owner_id, :string, allow_nil?: false, public?: true
+      attribute :body, :string, public?: true
+    end
+
+    policies do
+      policy action_type(:update) do
+        authorize_if expr(owner_id == ^actor(:id))
+      end
+    end
+  end
+
+  # Anyone may update a post, and only its owner may read it.
+  defmodule ReadGatedPost do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Domain,
+      data_layer: RecordingDataLayer,
+      authorizers: [Ash.Policy.Authorizer]
+
+    actions do
+      defaults [:read, update: [:body]]
+    end
+
+    attributes do
+      attribute :id, :integer, primary_key?: true, allow_nil?: false, public?: true
+      attribute :owner_id, :string, allow_nil?: false, public?: true
+      attribute :body, :string, public?: true
+    end
+
+    policies do
+      policy action_type(:read) do
+        authorize_if expr(owner_id == ^actor(:id))
+      end
+
+      policy action_type(:update) do
+        authorize_if always()
+      end
+    end
+  end
+
   defmodule ArgPost do
     @moduledoc false
     use Ash.Resource,
@@ -192,6 +258,64 @@ defmodule Ash.Test.Actions.UpdateManyAuthorizationTest do
     assert 1 in updated_ids
     refute 2 in updated_ids
     assert Enum.all?(result.records || [], &(&1.body == "after"))
+  end
+
+  describe "a target that is given by its primary key" do
+    test "is only updated when the actor can read it" do
+      result =
+        Ash.update_many([{1, %{body: "after"}}], ReadGatedPost, :update,
+          actor: %{id: "someone else"},
+          strategy: [:atomic],
+          return_records?: true,
+          return_errors?: true
+        )
+
+      assert result.records == []
+    end
+
+    test "is updated without the read policies when it is given as a record" do
+      record = struct(ReadGatedPost, id: 1, owner_id: "me", body: "before")
+
+      result =
+        Ash.update_many([{record, %{body: "after"}}], ReadGatedPost, :update,
+          actor: %{id: "someone else"},
+          strategy: [:atomic],
+          return_records?: true,
+          return_errors?: true
+        )
+
+      assert [%{body: "after"}] = result.records
+    end
+  end
+
+  describe "when `authorize?` is not given" do
+    test "a domain that authorizes by default applies the update policies" do
+      record = struct(Post, id: 1, owner_id: "me", body: "before")
+
+      result =
+        Ash.update_many([{record, %{body: "after"}}], Post, :update,
+          actor: %{id: "someone else"},
+          strategy: [:atomic],
+          return_records?: true,
+          return_errors?: true
+        )
+
+      assert result.records == []
+    end
+
+    test "a domain that always authorizes applies the update policies" do
+      record = struct(AlwaysPost, id: 1, owner_id: "me", body: "before")
+
+      result =
+        Ash.update_many([{record, %{body: "after"}}], AlwaysPost, :update,
+          actor: %{id: "someone else"},
+          strategy: [:atomic],
+          return_records?: true,
+          return_errors?: true
+        )
+
+      assert result.records == []
+    end
   end
 
   defp collect_update_many_filters(acc) do

@@ -339,6 +339,37 @@ defmodule Ash.DataLayer.EtsTemporalTest do
       assert ["first"] = names_at(~U[2020-06-01 00:00:00Z])
       assert ["second"] = names_at(~U[2021-06-01 00:00:00Z])
     end
+
+    for strategy <- [:atomic, :atomic_batches, :stream] do
+      test "update_many splits each record's version at the given as_of instant, #{strategy}" do
+        as_of = ~U[2023-06-01 00:00:00Z]
+
+        records =
+          for id <- 1..2,
+              do: Ash.Seed.seed!(%EtsVersioned{id: id, name: "first", valid_at: @open})
+
+        assert %Ash.BulkResult{status: :success, records: written} =
+                 Ash.update_many(
+                   Enum.map(records, &{&1, %{name: "second-#{&1.id}"}}),
+                   EtsVersioned,
+                   :update,
+                   as_of: as_of,
+                   strategy: unquote(strategy),
+                   return_records?: true,
+                   return_errors?: true
+                 )
+
+        assert [1, 2] = written |> Enum.map(& &1.id) |> Enum.sort()
+
+        for record <- written do
+          assert record.valid_at == %Ash.Range{lower: as_of, upper: nil, bounds: :"[)"}
+          assert record.__metadata__[:as_of] == as_of
+        end
+
+        assert ["first", "first"] = names_at(~U[2022-01-01 00:00:00Z])
+        assert ["second-1", "second-2"] = Enum.sort(names_at(as_of))
+      end
+    end
   end
 
   describe "every temporal write is made as of one instant Ash resolves" do
@@ -455,6 +486,24 @@ defmodule Ash.DataLayer.EtsTemporalTest do
         for id <- [1, 2] do
           assert %Ash.Range{upper: ^as_of} = version_ending_at(id, as_of)
         end
+      end
+    end
+
+    for strategy <- [:atomic, :atomic_batches, :stream] do
+      test "update_many takes one instant for every record, to the microsecond, #{strategy}" do
+        records =
+          for id <- 1..5, do: Ash.Seed.seed!(%Precise{id: id, name: "first", valid_at: @open})
+
+        %Ash.BulkResult{status: :success, records: written} =
+          Ash.update_many(Enum.map(records, &{&1, %{name: "second"}}), Precise, :update,
+            strategy: unquote(strategy),
+            return_records?: true
+          )
+
+        assert [%DateTime{microsecond: {_, 6}} = as_of] =
+                 written |> Enum.map(& &1.__metadata__[:as_of]) |> Enum.uniq()
+
+        assert [^as_of] = written |> Enum.map(& &1.valid_at.lower) |> Enum.uniq()
       end
     end
   end
@@ -1164,6 +1213,45 @@ defmodule Ash.DataLayer.EtsTemporalTest do
 
         assert %Ash.Range{lower: ~U[2020-09-01 00:00:00Z], upper: ~U[2021-01-01 00:00:00Z]} =
                  written.valid_at
+
+        assert [
+                 {"first", ~U[2020-01-01 00:00:00Z], ~U[2020-09-01 00:00:00Z]},
+                 {"third", ~U[2020-09-01 00:00:00Z], ~U[2021-01-01 00:00:00Z]},
+                 {"third", ~U[2021-01-01 00:00:00Z], ~U[2021-06-01 00:00:00Z]},
+                 {"second", ~U[2021-06-01 00:00:00Z], nil}
+               ] =
+                 versions_at([
+                   ~U[2020-06-01 00:00:00Z],
+                   ~U[2020-10-01 00:00:00Z],
+                   ~U[2021-03-01 00:00:00Z],
+                   ~U[2021-09-01 00:00:00Z]
+                 ])
+      end
+
+      test "update_many whose portion spans two stored versions carves both, #{strategy}" do
+        Ash.Seed.seed!(%EtsVersioned{id: 1, name: "first", valid_at: @early})
+        Ash.Seed.seed!(%EtsVersioned{id: 1, name: "second", valid_at: @open})
+
+        record = EtsVersioned |> Ash.Query.as_of(~U[2020-01-01 00:00:00Z]) |> Ash.read_one!()
+
+        portion = %Ash.Range{
+          lower: ~U[2020-09-01 00:00:00Z],
+          upper: ~U[2021-06-01 00:00:00Z],
+          bounds: :"[)"
+        }
+
+        assert %Ash.BulkResult{status: :success, records: [written]} =
+                 Ash.update_many([{record, %{name: "third"}}], EtsVersioned, :update,
+                   as_of: portion,
+                   strategy: [unquote(strategy)],
+                   return_records?: true,
+                   return_errors?: true
+                 )
+
+        assert %Ash.Range{lower: ~U[2020-09-01 00:00:00Z], upper: ~U[2021-01-01 00:00:00Z]} =
+                 written.valid_at
+
+        assert written.__metadata__[:as_of] == ~U[2020-09-01 00:00:00Z]
 
         assert [
                  {"first", ~U[2020-01-01 00:00:00Z], ~U[2020-09-01 00:00:00Z]},

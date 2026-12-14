@@ -74,6 +74,11 @@ defmodule Ash.Type.Decimal do
   @impl true
   def constraints, do: @constraints
 
+  @constraints_schema Spark.Options.new!(@constraints)
+
+  @impl true
+  def constraints_schema, do: @constraints_schema
+
   @impl true
   def init(constraints) do
     {precision, constraints} = Keyword.pop(constraints, :precision)

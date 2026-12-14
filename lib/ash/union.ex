@@ -15,4 +15,12 @@ defmodule Ash.Union do
       Jason.Encode.value(value, opts)
     end
   end
+
+  if Code.ensure_loaded?(JSON.Encoder) do
+    defimpl JSON.Encoder do
+      def encode(%{value: value}, encoder) do
+        encoder.(value, encoder)
+      end
+    end
+  end
 end

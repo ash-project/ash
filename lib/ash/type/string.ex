@@ -207,6 +207,11 @@ defmodule Ash.Type.String do
   @impl true
   def constraints, do: @constraints
 
+  @constraints_schema Spark.Options.new!(@constraints)
+
+  @impl true
+  def constraints_schema, do: @constraints_schema
+
   @impl true
   def generator(constraints) do
     base_generator = length_generator(constraints)
