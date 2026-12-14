@@ -457,6 +457,24 @@ defmodule Ash.DataLayer.EtsTemporalTest do
         end
       end
     end
+
+    for strategy <- [:atomic, :atomic_batches, :stream] do
+      test "update_many takes one instant for every record, to the microsecond, #{strategy}" do
+        records =
+          for id <- 1..5, do: Ash.Seed.seed!(%Precise{id: id, name: "first", valid_at: @open})
+
+        %Ash.BulkResult{status: :success, records: written} =
+          Ash.update_many(Enum.map(records, &{&1, %{name: "second"}}), Precise, :update,
+            strategy: unquote(strategy),
+            return_records?: true
+          )
+
+        assert [%DateTime{microsecond: {_, 6}} = as_of] =
+                 written |> Enum.map(& &1.__metadata__[:as_of]) |> Enum.uniq()
+
+        assert [^as_of] = written |> Enum.map(& &1.valid_at.lower) |> Enum.uniq()
+      end
+    end
   end
 
   # A record carries the instant it was read or written at, so that a later load sees
