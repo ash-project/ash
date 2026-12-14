@@ -113,6 +113,23 @@ defmodule Ash.Type.NewType do
     end
   end
 
+  @doc false
+  def verify_subtype_constraints(module) do
+    case Ash.Type.validate_constraints(module.subtype_of(), module.subtype_constraints()) do
+      {:ok, _} ->
+        :ok
+
+      {:error, error} ->
+        message = if is_exception(error), do: Exception.message(error), else: error
+
+        IO.warn(
+          "Invalid constraints given to `use Ash.Type.NewType` in #{inspect(module)}: #{message}",
+          module: module,
+          file: List.to_string(module.module_info(:compile)[:source])
+        )
+    end
+  end
+
   defmacro __using__(opts) do
     case Keyword.keys(opts) -- [:subtype_of, :constraints, :lazy_init?] do
       [] ->
@@ -134,6 +151,7 @@ defmodule Ash.Type.NewType do
           generated: true do
       if !lazy_init? do
         Code.ensure_compiled!(subtype_of)
+        @after_verify {Ash.Type.NewType, :verify_subtype_constraints}
       end
 
       @compile {:inline, custom_constraint_keys: 0, custom_constraints: 1, subtype_constraints: 1}
