@@ -6,6 +6,7 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
   @moduledoc false
   # The update and destroy tests use Mnesia, which is global.
   use ExUnit.Case, async: false
+  use Mimic
 
   import ExUnit.CaptureLog
 
@@ -40,11 +41,11 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
 
     actions do
       default_accept(:*)
-      defaults([:read, create: :*])
+      defaults([:read, :destroy, create: :*, update: :*])
     end
 
     policies do
-      policy action_type(:create) do
+      policy action_type([:create, :update, :destroy]) do
         authorize_if(always())
       end
 
@@ -52,6 +53,10 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
         access_type(:runtime)
         authorize_if(AllowedOnlyCheck)
       end
+    end
+
+    code_interface do
+      define(:destroy_record, action: :destroy)
     end
   end
 
@@ -476,11 +481,201 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
     end
   end
 
+  # A post and its tags, joined by join records that carry the rule of `Record`: as a check
+  # decided against the join records (`RuntimePostTag`), or as a filter (`FilterPostTag`).
+  defmodule Tag do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Policy.RuntimeCheckRecordFilteringTest.Domain,
+      data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private?(true)
+    end
+
+    attributes do
+      uuid_primary_key(:id)
+      attribute(:name, :string, public?: true)
+    end
+
+    actions do
+      default_accept(:*)
+      defaults([:read, create: :*])
+    end
+  end
+
+  # A tag whose read check is decided against the records.
+  defmodule RuntimeTag do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Policy.RuntimeCheckRecordFilteringTest.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private?(true)
+    end
+
+    attributes do
+      uuid_primary_key(:id)
+      attribute(:name, :string, public?: true)
+      attribute(:allowed, :boolean, allow_nil?: false, public?: true)
+    end
+
+    actions do
+      default_accept(:*)
+      defaults([:read, create: :*])
+    end
+
+    policies do
+      policy action_type(:create) do
+        authorize_if(always())
+      end
+
+      policy action_type(:read) do
+        access_type(:runtime)
+        authorize_if(AllowedOnlyCheck)
+      end
+    end
+  end
+
+  defmodule RuntimePostTag do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Policy.RuntimeCheckRecordFilteringTest.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private?(true)
+    end
+
+    attributes do
+      attribute(:post_id, :uuid, primary_key?: true, allow_nil?: false, public?: true)
+      attribute(:tag_id, :uuid, primary_key?: true, allow_nil?: false, public?: true)
+      attribute(:allowed, :boolean, allow_nil?: false, public?: true)
+    end
+
+    relationships do
+      belongs_to(:tag, Tag, source_attribute: :tag_id, define_attribute?: false)
+    end
+
+    actions do
+      default_accept(:*)
+      defaults([:read, create: :*])
+    end
+
+    policies do
+      policy action_type(:create) do
+        authorize_if(always())
+      end
+
+      policy action_type(:read) do
+        access_type(:runtime)
+        authorize_if(AllowedOnlyCheck)
+      end
+    end
+  end
+
+  defmodule FilterPostTag do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Policy.RuntimeCheckRecordFilteringTest.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private?(true)
+    end
+
+    attributes do
+      attribute(:post_id, :uuid, primary_key?: true, allow_nil?: false, public?: true)
+      attribute(:tag_id, :uuid, primary_key?: true, allow_nil?: false, public?: true)
+      attribute(:allowed, :boolean, allow_nil?: false, public?: true)
+    end
+
+    relationships do
+      belongs_to(:tag, Tag, source_attribute: :tag_id, define_attribute?: false)
+
+      # With a sort, a has_one reads its destination per parent: the last step of a through
+      # path over it is a lateral join step on the destination.
+      has_one(:runtime_tag, RuntimeTag,
+        source_attribute: :tag_id,
+        destination_attribute: :id,
+        sort: [name: :asc]
+      )
+    end
+
+    actions do
+      default_accept(:*)
+      defaults([:read, create: :*])
+    end
+
+    policies do
+      policy action_type(:create) do
+        authorize_if(always())
+      end
+
+      policy action_type(:read) do
+        authorize_if(expr(allowed == true))
+      end
+    end
+  end
+
+  defmodule Post do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Policy.RuntimeCheckRecordFilteringTest.Domain,
+      data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private?(true)
+    end
+
+    attributes do
+      uuid_primary_key(:id)
+    end
+
+    actions do
+      default_accept(:*)
+      defaults([:read, create: :*])
+    end
+
+    relationships do
+      many_to_many(:runtime_tags, Tag,
+        through: RuntimePostTag,
+        source_attribute_on_join_resource: :post_id,
+        destination_attribute_on_join_resource: :tag_id
+      )
+
+      has_many(:runtime_post_tags, RuntimePostTag, destination_attribute: :post_id)
+      has_many(:runtime_tags_through, Tag, through: [:runtime_post_tags, :tag])
+
+      many_to_many(:filter_tags, Tag,
+        through: FilterPostTag,
+        source_attribute_on_join_resource: :post_id,
+        destination_attribute_on_join_resource: :tag_id
+      )
+
+      has_many(:filter_post_tags, FilterPostTag, destination_attribute: :post_id)
+      has_many(:filter_tags_through, Tag, through: [:filter_post_tags, :tag])
+
+      has_many(:runtime_destination_tags_through, RuntimeTag,
+        through: [:filter_post_tags, :runtime_tag]
+      )
+    end
+  end
+
   defmodule Domain do
     @moduledoc false
     use Ash.Domain
 
     resources do
+      resource(Tag)
+      resource(RuntimeTag)
+      resource(RuntimePostTag)
+      resource(FilterPostTag)
+      resource(Post)
       resource(NotSelectedByDefaultRecord)
       resource(TenantGrant)
       resource(TenantDoc)
@@ -679,6 +874,160 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
 
       assert [ctx.denied.id] ==
                MnesiaRecord |> Ash.read!(authorize?: false) |> Enum.map(& &1.id)
+    end
+  end
+
+  describe "an atomic bulk destroy" do
+    # It does not read the records it destroys, so a read check that is decided against them
+    # cannot run.
+    setup do
+      create_allowed_and_denied(Record)
+    end
+
+    test "is forbidden by a runtime read check, and destroys nothing" do
+      for opts <- [[], [strategy: [:atomic]], [strategy: [:atomic, :stream]]] do
+        assert %Ash.BulkResult{status: :error, errors: [%Ash.Error.Forbidden{}]} =
+                 Ash.bulk_destroy(
+                   Record,
+                   :destroy,
+                   %{},
+                   [authorize?: true, return_errors?: true] ++ opts
+                 )
+
+        assert [_, _] = Ash.read!(Record, authorize?: false)
+      end
+    end
+
+    test "a destroy through a code interface given a primary key is forbidden, and destroys nothing",
+         ctx do
+      # The code interface runs a bulk destroy with `[:atomic, :stream, :atomic_batches]`,
+      # and the atomic strategy is refused, as for an update through a code interface.
+      for record <- [ctx.allowed, ctx.denied] do
+        assert {:error, %Ash.Error.Forbidden{}} =
+                 Record.destroy_record(record.id, authorize?: true)
+      end
+
+      assert [_, _] = Ash.read!(Record, authorize?: false)
+    end
+
+    test "control: an atomic bulk update is forbidden by it too" do
+      assert %Ash.BulkResult{status: :error, errors: [%Ash.Error.Forbidden{}]} =
+               Ash.bulk_update(Record, :update, %{allowed: true},
+                 authorize?: true,
+                 strategy: [:atomic],
+                 return_errors?: true
+               )
+    end
+
+    test "control: a bulk destroy on :stream destroys only the records the check allows", ctx do
+      assert %Ash.BulkResult{status: :success} =
+               Ash.bulk_destroy(Record, :destroy, %{}, authorize?: true, strategy: [:stream])
+
+      assert [ctx.denied.id] == Record |> Ash.read!(authorize?: false) |> Enum.map(& &1.id)
+    end
+  end
+
+  describe "a read check on a join resource that is decided against the join records" do
+    # A lateral join reads the join records in the data layer, where the check cannot run.
+    setup do
+      post = Ash.create!(Post, %{}, authorize?: false)
+
+      for {name, allowed?} <- [{"allowed", true}, {"denied", false}],
+          tag = Ash.create!(Tag, %{name: name}, authorize?: false),
+          join <- [RuntimePostTag, FilterPostTag] do
+        Ash.create!(join, %{post_id: post.id, tag_id: tag.id, allowed: allowed?},
+          authorize?: false
+        )
+      end
+
+      %{post: post}
+    end
+
+    defp load_tags(post, relationship, limit \\ nil) do
+      query = if limit, do: Ash.Query.limit(Tag, limit), else: Ash.Query.new(Tag)
+
+      case Ash.load(post, [{relationship, query}], authorize?: true) do
+        {:ok, post} -> post |> Map.fetch!(relationship) |> Enum.map(& &1.name) |> Enum.sort()
+        {:error, error} -> error
+      end
+    end
+
+    defp prefer_lateral_join_for_many_to_many do
+      stub(Ash.DataLayer, :prefer_lateral_join_for_many_to_many?, fn _ -> true end)
+    end
+
+    test "a many_to_many reads the join records with a read that runs the check", %{post: post} do
+      assert load_tags(post, :runtime_tags) == ["allowed"]
+    end
+
+    test "a many_to_many that would be a lateral join reads the join records instead", ctx do
+      prefer_lateral_join_for_many_to_many()
+      reject(Ash.DataLayer, :run_query_with_lateral_join, 4)
+
+      assert load_tags(ctx.post, :runtime_tags) == ["allowed"]
+    end
+
+    test "control: a many_to_many whose join resource has a filter policy is a lateral join",
+         ctx do
+      prefer_lateral_join_for_many_to_many()
+      test_pid = self()
+
+      stub(Ash.DataLayer, :run_query_with_lateral_join, fn query, data, resource, path ->
+        send(test_pid, :lateral_join)
+        call_original(Ash.DataLayer, :run_query_with_lateral_join, [query, data, resource, path])
+      end)
+
+      assert load_tags(ctx.post, :filter_tags) == ["allowed"]
+      assert_received :lateral_join
+    end
+
+    test "a many_to_many read without a lateral join keeps each post's join records apart", ctx do
+      prefer_lateral_join_for_many_to_many()
+      other_post = Ash.create!(Post, %{}, authorize?: false)
+      [allowed_tag] = Ash.read!(Tag, authorize?: false) |> Enum.filter(&(&1.name == "allowed"))
+
+      # The tag the first post may show through an allowed join record is joined to the
+      # second post by a denied one.
+      Ash.create!(
+        RuntimePostTag,
+        %{post_id: other_post.id, tag_id: allowed_tag.id, allowed: false},
+        authorize?: false
+      )
+
+      assert {:ok, [first, second]} =
+               Ash.load([ctx.post, other_post], [:runtime_tags], authorize?: true)
+
+      assert Enum.map(first.runtime_tags, & &1.name) == ["allowed"]
+      assert second.runtime_tags == []
+    end
+
+    # The last step of the path is a has_one with a sort, so it reads its destination per
+    # parent, in a lateral-join step on the destination, where the destination's check can't run.
+    test "a through relationship that reads its destination per parent is forbidden", ctx do
+      for {name, allowed?} <- [{"allowed", true}, {"denied", false}] do
+        tag = Ash.create!(RuntimeTag, %{name: name, allowed: allowed?}, authorize?: false)
+
+        Ash.create!(FilterPostTag, %{post_id: ctx.post.id, tag_id: tag.id, allowed: true},
+          authorize?: false
+        )
+      end
+
+      assert {:error, %Ash.Error.Forbidden{}} =
+               Ash.load(ctx.post, [:runtime_destination_tags_through], authorize?: true)
+    end
+
+    test "a many_to_many that must be a lateral join is forbidden", %{post: post} do
+      assert %Ash.Error.Forbidden{} = load_tags(post, :runtime_tags, 10)
+    end
+
+    test "a through relationship is forbidden", %{post: post} do
+      assert %Ash.Error.Forbidden{} = load_tags(post, :runtime_tags_through)
+      assert %Ash.Error.Forbidden{} = load_tags(post, :runtime_tags_through, 10)
+    end
+
+    test "control: a filter policy on the join resource is applied by a lateral join", ctx do
+      assert load_tags(ctx.post, :filter_tags, 10) == ["allowed"]
+      assert load_tags(ctx.post, :filter_tags_through) == ["allowed"]
     end
   end
 end
