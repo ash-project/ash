@@ -2152,22 +2152,105 @@ defmodule Ash.Policy.Authorizer do
         authorizer.data,
         missing,
         [
+          reuse_values?: true,
+          authorize?: false,
           domain: authorizer.domain,
           tenant: subject_tenant(authorizer.subject),
-          authorize?: false,
-          reuse_values?: true
+          # Made by the authorizer, so a domain that requires authorization allows it. An action
+          # that bypasses multitenancy has records of every tenant, so they are loaded that way.
+          context: %{private: %{internal?: true, multitenancy: subject_multitenancy(authorizer)}}
         ] ++ subject_as_of(authorizer.subject)
       )
     end
   end
 
   @doc false
+  # The records of `records` that `filter` is true for, decided in the data layer as the action
+  # decides it: for its actor, in its tenant and with its multitenancy, and at its point in time.
+  # The calculations in the filter are given the action's context, as the action's own
+  # calculations are, so they read the same `^actor(...)` and `^context(...)`. The action's
+  # context is not the context of this query, which is only what it needs to be read.
+  #
+  # The records are not read through a read action, so its filter and preparations are not part
+  # of the check: the filter is decided on exactly the records it is given.
+  #
+  # `source` holds the action's `:resource`, `:domain`, `:actor`, `:subject` and `:action`, as
+  # the authorizer's state does.
+  def records_matching(records, filter, source, tracer \\ nil) do
+    %{resource: resource, domain: domain, actor: actor, subject: subject} = source
+    tenant = subject_tenant(subject)
+    action_context = Map.get(subject, :context) || %{}
+
+    resource
+    |> Ash.Query.new(domain: domain)
+    |> Ash.Query.set_tenant(tenant)
+    |> Ash.Query.as_of(subject_as_of(subject)[:as_of])
+    |> Ash.Query.set_context(%{
+      private: %{actor: actor, internal?: true, multitenancy: subject_multitenancy(source)}
+    })
+    |> Ash.Query.do_filter(Ash.pkey_filter(records, Ash.Resource.Info.primary_key(resource)))
+    |> Ash.Query.do_filter(filter)
+    |> Ash.Actions.Read.handle_multitenancy()
+    |> case do
+      {:ok, query} ->
+        query
+        |> Ash.Actions.Read.add_calc_context_to_query(
+          actor,
+          true,
+          tenant,
+          tracer,
+          domain,
+          expand?: true,
+          parent_stack: Ash.Actions.Read.parent_stack_from_context(action_context),
+          source_context: action_context
+        )
+        |> Ash.Query.data_layer_query()
+        |> case do
+          {:ok, data_layer_query} ->
+            case Ash.DataLayer.run_query(data_layer_query, resource) do
+              {:ok, results} -> {:ok, results}
+              {:error, :no_rollback, error} -> {:error, error}
+              {:error, error} -> {:error, error}
+            end
+
+          {:error, error} ->
+            {:error, error}
+        end
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  # An action that bypasses multitenancy reads the records of every tenant, so the records are
+  # read again in the same way. The context of the subject decides before its action, as it
+  # does for the action itself.
+  defp subject_multitenancy(%{subject: %{context: %{private: %{multitenancy: multitenancy}}}})
+       when not is_nil(multitenancy),
+       do: multitenancy
+
+  defp subject_multitenancy(%{subject: %{context: %{multitenancy: multitenancy}}})
+       when not is_nil(multitenancy),
+       do: multitenancy
+
+  defp subject_multitenancy(%{action: action}), do: Map.get(action, :multitenancy)
+
+  @doc false
   def subject_tenant(%{tenant: tenant}), do: tenant
   def subject_tenant(_), do: nil
 
   @doc false
-  # A read "as of" a point in time is given that version's attributes.
+  # A read "as of" a point in time is given that version's attributes. A write "as of" one
+  # changes the version of that point in time, or of the start of the range it is given.
   def subject_as_of(%Ash.Query{as_of: as_of}) when not is_nil(as_of), do: [as_of: as_of]
+
+  def subject_as_of(%Ash.Changeset{as_of: as_of}) when not is_nil(as_of) do
+    case Ash.Temporal.resolve_write_as_of(as_of) do
+      nil -> []
+      as_of -> [as_of: as_of]
+    end
+  end
+
   def subject_as_of(_), do: []
 
   defp find_fact_to_check(scenarios, authorizer) do
