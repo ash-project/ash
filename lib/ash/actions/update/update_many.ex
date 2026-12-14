@@ -626,6 +626,7 @@ defmodule Ash.Actions.Update.UpdateMany do
     [domain: domain, reference_changes_via_conflict?: true]
     |> maybe_put(:actor, opts[:actor])
     |> maybe_put(:tenant, opts[:tenant])
+    |> maybe_put(:as_of, opts[:as_of])
     |> maybe_put(:authorize?, opts[:authorize?])
     |> maybe_put(:context, opts[:context])
     |> maybe_put(:timeout, opts[:timeout])
@@ -646,6 +647,7 @@ defmodule Ash.Actions.Update.UpdateMany do
     ]
     |> maybe_put(:actor, opts[:actor])
     |> maybe_put(:tenant, opts[:tenant])
+    |> maybe_put(:as_of, opts[:as_of])
     |> maybe_put(:authorize?, opts[:authorize?])
     |> maybe_put(:context, opts[:context])
     |> maybe_put(:timeout, opts[:timeout])
