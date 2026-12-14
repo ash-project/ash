@@ -25,6 +25,7 @@ The following builtin validations support both changesets and queries:
 - `negate` - negates other validations
 - `one_of` - validates values are in allowed options
 - `present` - validates required values are present
+- `required` - validates each of the given values is present, with an error on each missing one
 - `byte_size` - validates string byte size
 - `string_length` - validates string length
 

@@ -42,7 +42,7 @@ Validations ensure that data meets your business requirements before it gets pro
 
 Validations work on both changesets and queries. Built-in validations that support queries include:
 - `action_is`, `argument_does_not_equal`, `argument_equals`, `argument_in`
-- `byte_size`, `compare`, `confirm`, `match`, `negate`, `one_of`, `present`, `string_length`
+- `byte_size`, `compare`, `confirm`, `match`, `negate`, `one_of`, `present`, `required`, `string_length`
 - Custom validations that implement the `supports/1` callback
 
 Common validation patterns:

@@ -332,6 +332,7 @@ The following built-in validations support queries:
 - `negate` - negates other validations
 - `one_of` - validates arguments are in allowed values
 - `present` - validates required arguments are present
+- `required` - validates each of the given arguments is present, with an error on each missing one
 - `byte_size` - validates string argument byte size
 - `string_length` - validates string argument length
 
