@@ -309,6 +309,28 @@ defmodule Ash.Resource.Validation.Builtins do
   end
 
   @doc """
+  Validates that each of the given attributes or arguments is not `nil`.
+
+  Unlike `present/2`, it returns a separate "is required" error for each one that
+  is missing, on that field only, like `allow_nil?: false` does.
+
+  Keep in mind that some types cast certain values to `nil`, and validations are
+  applied after all inputs have been cast. For example, a `:string` type attribute
+  with the default constraints will cast `""` as `nil`, meaning an input of
+  `""` would fail the `required` validation.
+
+  ## Examples
+
+      validate required(:name)
+
+      validate required([:first_name, :last_name, :email])
+  """
+  @spec required(attributes_or_arguments :: atom | list(atom)) :: Validation.ref()
+  def required(attributes) do
+    {Validation.Required, attributes: List.wrap(attributes)}
+  end
+
+  @doc """
   Validates that the given attribute or argument or list of attributes or arguments are `nil`.
 
   This is the inverse of `present/2`.
