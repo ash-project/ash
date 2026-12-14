@@ -3564,7 +3564,7 @@ defmodule Ash.Changeset do
          is_nil(changeset.tenant) do
       add_error(
         changeset,
-        "#{inspect(changeset.resource)} changesets require a tenant to be specified"
+        Ash.Error.Invalid.TenantRequired.exception(resource: changeset.resource)
       )
     else
       changeset
