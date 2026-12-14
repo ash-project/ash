@@ -1054,20 +1054,17 @@ defmodule Ash.Test.Policy.RuntimeCheckRecordFilteringTest do
     end
   end
 
-  describe "a filter check whose records cannot be read again" do
-    # A check that cannot be decided raises inside the read, and `Ash.read/2` re-raises what is
-    # raised in a read as an Ash error, so the caller gets an exception, not an error tuple.
-    test "fails the read with the reason" do
-      Ash.create!(ArgumentNote, %{owner_id: "alice"})
+  describe "a filter check decided against the records" do
+    test "is not decided through the primary read action, which needs an argument" do
+      alices = Ash.create!(ArgumentNote, %{owner_id: "alice"})
+      Ash.create!(ArgumentNote, %{owner_id: "bob"})
 
-      error =
-        assert_raise Ash.Error.Invalid, fn ->
-          ArgumentNote
-          |> Ash.Query.for_read(:own_runtime, %{}, actor: %{id: "alice"})
-          |> Ash.read()
-        end
+      assert [%{id: id}] =
+               ArgumentNote
+               |> Ash.Query.for_read(:own_runtime, %{}, actor: %{id: "alice"})
+               |> Ash.read!()
 
-      assert Exception.message(error) =~ "required_thing"
+      assert id == alices.id
     end
   end
 

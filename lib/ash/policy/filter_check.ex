@@ -382,13 +382,11 @@ defmodule Ash.Policy.FilterCheck do
       def check(actor, data, authorizer, opts) do
         pkey = Ash.Resource.Info.primary_key(authorizer.resource)
 
-        filter = Ash.pkey_filter(data, pkey)
-
-        authorizer.resource
-        |> Ash.Query.filter(^filter)
-        |> Ash.Query.filter(^auto_filter(actor, authorizer, opts))
-        |> Ash.Query.set_context(%{private: %{internal?: true}})
-        |> Ash.Policy.FilterCheck.read_as_subject(authorizer)
+        data
+        |> Ash.Policy.Authorizer.records_matching(
+          auto_filter(actor, authorizer, opts),
+          %{authorizer | actor: actor}
+        )
         |> case do
           {:ok, authorized_data} ->
             authorized_pkeys = Enum.map(authorized_data, &Map.take(&1, pkey))
@@ -434,17 +432,6 @@ defmodule Ash.Policy.FilterCheck do
                      expand_description: 3,
                      prefer_expanded_description?: 0
     end
-  end
-
-  @doc false
-  # Reads the records a filter check is decided against as the action reads them. See
-  # `Ash.Policy.Authorizer.check_read_opts/1`.
-  def read_as_subject(query, authorizer) do
-    Ash.Actions.Read.unpaginated_read(
-      query,
-      nil,
-      Ash.Policy.Authorizer.check_read_opts(authorizer)
-    )
   end
 
   def is_filter_check?(module) do

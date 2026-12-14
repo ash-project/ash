@@ -1722,43 +1722,21 @@ defmodule Ash.Can do
   defp filter_matches?(_changeset, _record, nil, _actor, _opts), do: {:ok, true}
   defp filter_matches?(_changeset, _record, true, _actor, _opts), do: {:ok, true}
 
-  # The filter is decided on the inserted record as the create action would decide it: for its
-  # actor, in its tenant and with its context, which the calculations the filter refers to read
-  # with `^actor(...)`, `^context(...)` and the like.
+  # The filter is decided on the inserted record as the create action would decide it. See
+  # `Ash.Policy.Authorizer.records_matching/4`.
   defp filter_matches?(changeset, record, filter, actor, opts) do
-    resource = changeset.resource
-    pkey = Ash.Resource.Info.primary_key(resource)
-    pkey_filter = record |> Map.take(pkey) |> Map.to_list()
+    source = %{
+      resource: changeset.resource,
+      domain: changeset.domain,
+      actor: actor,
+      subject: changeset,
+      action: changeset.action
+    }
 
-    resource
-    |> Ash.Query.new(domain: changeset.domain)
-    |> Ash.Query.set_tenant(changeset.tenant)
-    |> Ash.Query.set_context(changeset.context)
-    |> Ash.Query.set_context(%{private: %{actor: actor, internal?: true}})
-    |> Ash.Query.do_filter(pkey_filter)
-    |> Ash.Query.filter(^filter)
-    |> Ash.Actions.Read.add_calc_context_to_query(
-      actor,
-      true,
-      changeset.tenant,
-      opts[:tracer],
-      changeset.domain,
-      expand?: true,
-      parent_stack: Ash.Actions.Read.parent_stack_from_context(changeset.context),
-      source_context: changeset.context
-    )
-    |> Ash.Query.data_layer_query()
-    |> case do
-      {:ok, data_layer_query} ->
-        case Ash.DataLayer.run_query(data_layer_query, resource) do
-          {:ok, [_ | _]} -> {:ok, true}
-          {:ok, []} -> {:ok, false}
-          {:error, :no_rollback, error} -> {:error, error}
-          {:error, error} -> {:error, error}
-        end
-
-      {:error, error} ->
-        {:error, error}
+    case Ash.Policy.Authorizer.records_matching([record], filter, source, opts[:tracer]) do
+      {:ok, [_ | _]} -> {:ok, true}
+      {:ok, []} -> {:ok, false}
+      {:error, error} -> {:error, error}
     end
   end
 

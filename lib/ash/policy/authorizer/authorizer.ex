@@ -2151,64 +2151,75 @@ defmodule Ash.Policy.Authorizer do
       Ash.load!(
         authorizer.data,
         missing,
-        [reuse_values?: true] ++ check_read_opts(authorizer)
+        [
+          reuse_values?: true,
+          authorize?: false,
+          domain: authorizer.domain,
+          tenant: subject_tenant(authorizer.subject),
+          # Made by the authorizer, so a domain that requires authorization allows it. An action
+          # that bypasses multitenancy has records of every tenant, so they are loaded that way.
+          context: %{private: %{internal?: true, multitenancy: subject_multitenancy(authorizer)}}
+        ] ++ subject_as_of(authorizer.subject)
       )
     end
   end
 
   @doc false
-  # The options of a read that the authorizer makes itself, to decide a check against the
-  # records of an action. The records are read for the action's actor, in its tenant and with
-  # its multitenancy, at its point in time, and with its context, which expressions and
-  # calculations read with `^actor(...)`, `^context(...)` and the like. Otherwise a check that
-  # depends on any of them is decided on other values than the action's. The context of the
-  # action's data layer is not passed on: it belongs to the action's own query (a lateral join
-  # it is part of, for example). The read is not authorized itself.
-  def check_read_opts(%{subject: subject} = authorizer) do
-    [
-      authorize?: false,
-      actor: authorizer.actor,
-      domain: authorizer.domain,
-      tenant: subject_tenant(subject),
-      context: check_read_context(authorizer)
-    ] ++ subject_as_of(subject)
-  end
+  # The records of `records` that `filter` is true for, decided in the data layer as the action
+  # decides it: for its actor, in its tenant and with its multitenancy, and at its point in time.
+  # The calculations in the filter are given the action's context, as the action's own
+  # calculations are, so they read the same `^actor(...)` and `^context(...)`. The action's
+  # context is not the context of this query, which is only what it needs to be read.
+  #
+  # The records are not read through a read action, so its filter and preparations are not part
+  # of the check: the filter is decided on exactly the records it is given.
+  #
+  # `source` holds the action's `:resource`, `:domain`, `:actor`, `:subject` and `:action`, as
+  # the authorizer's state does.
+  def records_matching(records, filter, source, tracer \\ nil) do
+    %{resource: resource, domain: domain, actor: actor, subject: subject} = source
+    tenant = subject_tenant(subject)
+    action_context = Map.get(subject, :context) || %{}
 
-  # Keys of a query's context that Ash sets to steer how that query itself is read (how it is
-  # paginated and counted, the relationship or calculations it is loaded for, options that
-  # override the read's own). They describe the action's read, not the context a check is
-  # decided in, so the read of the records does not take them over.
-  @read_control_context_keys [
-    :private,
-    :data_layer,
-    :override_domain_params,
-    :calculation_dependencies,
-    :parent_stack,
-    :accessing_from,
-    :loading_relationships?,
-    :query_for,
-    :full_count,
-    :pagination_more?,
-    :pagination_more_by_source
-  ]
+    resource
+    |> Ash.Query.new(domain: domain)
+    |> Ash.Query.set_tenant(tenant)
+    |> Ash.Query.as_of(subject_as_of(subject)[:as_of])
+    |> Ash.Query.set_context(%{
+      private: %{actor: actor, internal?: true, multitenancy: subject_multitenancy(source)}
+    })
+    |> Ash.Query.do_filter(Ash.pkey_filter(records, Ash.Resource.Info.primary_key(resource)))
+    |> Ash.Query.do_filter(filter)
+    |> Ash.Actions.Read.handle_multitenancy()
+    |> case do
+      {:ok, query} ->
+        query
+        |> Ash.Actions.Read.add_calc_context_to_query(
+          actor,
+          true,
+          tenant,
+          tracer,
+          domain,
+          expand?: true,
+          parent_stack: Ash.Actions.Read.parent_stack_from_context(action_context),
+          source_context: action_context
+        )
+        |> Ash.Query.data_layer_query()
+        |> case do
+          {:ok, data_layer_query} ->
+            case Ash.DataLayer.run_query(data_layer_query, resource) do
+              {:ok, results} -> {:ok, results}
+              {:error, :no_rollback, error} -> {:error, error}
+              {:error, error} -> {:error, error}
+            end
 
-  # The context of the action, but not the private context, that the read is given by its
-  # options, nor the context of its data layer, which is the action's own, such as a lateral
-  # join it is part of, nor what steers the action's own read. The read is internal: it is made
-  # by the authorizer, so a domain that requires authorization allows it.
-  defp check_read_context(%{subject: subject} = authorizer) do
-    context = Map.get(subject, :context) || %{}
+          {:error, error} ->
+            {:error, error}
+        end
 
-    context
-    |> Map.drop(@read_control_context_keys)
-    |> then(fn
-      %{shared: shared} = context when is_map(shared) ->
-        %{context | shared: Map.drop(shared, [:private, :data_layer])}
-
-      context ->
-        context
-    end)
-    |> Map.put(:private, %{internal?: true, multitenancy: subject_multitenancy(authorizer)})
+      {:error, error} ->
+        {:error, error}
+    end
   end
 
   # An action that bypasses multitenancy reads the records of every tenant, so the records are
