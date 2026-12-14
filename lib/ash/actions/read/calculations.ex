@@ -1778,7 +1778,7 @@ defmodule Ash.Actions.Read.Calculations do
 
         # We can't know how a relationship that is already loaded was authorized
         reusable? =
-          !(authorize_relationships? && authorizers_in_load?(relationship.destination, further)) &&
+          !authorize_relationships? &&
             loaded_and_reusable?(initial_data, relationship_path, relationship, reuse_values?)
 
         if reusable? do
@@ -1909,10 +1909,12 @@ defmodule Ash.Actions.Read.Calculations do
          further,
          authorize_relationships?
        ) do
-    # Authorized and unauthorized loads of the same relationship can't share results,
-    # unless nothing they load is authorized in the first place.
-    authorize? =
-      authorize_relationships? && authorizers_in_load?(relationship.destination, further)
+    # Authorized and unauthorized loads of the same relationship can't share results. Whether
+    # authorizing a load changes it can't be told from the query: a relationship's own filter
+    # and sort, the read action it uses, the types of the attributes it selects and what is
+    # loaded on it can all reach a resource with read or field policies. So a calculation with
+    # `authorize? true` always loads its relationships with authorization.
+    authorize? = authorize_relationships?
 
     {type, constraints} =
       case relationship.cardinality do
@@ -1985,16 +1987,6 @@ defmodule Ash.Actions.Read.Calculations do
         |> rename_and_replace_calculation(key, new_calculation)
         |> add_calculation_dependency(dep_source, new_calculation.name)
     end
-  end
-
-  defp authorizers_in_load?(resource, query) do
-    Ash.Resource.Info.authorizers(resource) != [] ||
-      Enum.any?(query.load, fn {name, further} ->
-        case Ash.Resource.Info.relationship(resource, name) do
-          nil -> false
-          relationship -> authorizers_in_load?(relationship.destination, further)
-        end
-      end)
   end
 
   defp rename_and_replace_calculation(query, current_key, new_calc) do

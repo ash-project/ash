@@ -79,7 +79,7 @@ defmodule Ash.Resource.Calculation do
       By default, calculations are trusted, just like `Ash.Query.filter/2`: relationship references in their expressions, and relationships they load, are not subject to the related resource's read policies. When `true`, the calculation only sees related records the actor can read:
 
       - In an expression, a reference through a relationship resolves to `nil` when the related record is not readable, and `exists` only considers readable related records.
-      - Relationships that the calculation loads are loaded with authorization.
+      - Relationships that the calculation loads are loaded with authorization, as are the aggregates and calculations loaded on them, even when the related resource has no authorizer. Each of those still follows its own options, such as an aggregate's `authorize?`.
 
       Aggregates are authorized regardless of this option, according to their own `authorize?` option.
       """
