@@ -152,6 +152,38 @@ defmodule Ash.Test.Type.NewTypeTest do
     end
   end
 
+  test "warns about invalid constraints for the subtype" do
+    output =
+      ExUnit.CaptureIO.capture_io(:stderr, fn ->
+        defmodule InvalidFieldConstraints do
+          use Ash.Type.NewType,
+            subtype_of: :map,
+            constraints: [fields: [bars: [type: :struct, instance_of: __MODULE__]]]
+        end
+      end)
+
+    assert output =~ "InvalidFieldConstraints"
+    assert output =~ "unknown options [:instance_of]"
+  end
+
+  test "does not warn about valid constraints for the subtype" do
+    output =
+      ExUnit.CaptureIO.capture_io(:stderr, fn ->
+        defmodule ValidFieldConstraints do
+          use Ash.Type.NewType,
+            subtype_of: :map,
+            constraints: [
+              fields: [
+                bars: [type: :struct, constraints: [instance_of: __MODULE__]],
+                code: [type: :string, constraints: [match: ~r/^[a-z]+$/]]
+              ]
+            ]
+        end
+      end)
+
+    refute output =~ "ValidFieldConstraints"
+  end
+
   defmodule BoundedDuration do
     @moduledoc """
     A duration type with min/max constraints. Ash.Type.Duration defines no
