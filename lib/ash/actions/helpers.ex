@@ -1313,14 +1313,15 @@ defmodule Ash.Actions.Helpers do
   Validates that a changeset has a tenant when required by the resource.
 
   Returns `:ok` if tenant is present or not required, otherwise returns
-  an error tuple with a descriptive message.
+  `{:error, %Ash.Error.Invalid.TenantRequired{}}`.
   """
-  @spec validate_changeset_multitenancy(Ash.Changeset.t()) :: :ok | {:error, String.t()}
+  @spec validate_changeset_multitenancy(Ash.Changeset.t()) ::
+          :ok | {:error, Exception.t()}
   def validate_changeset_multitenancy(changeset) do
     if Ash.Resource.Info.multitenancy_strategy(changeset.resource) &&
          not Ash.Resource.Info.multitenancy_global?(changeset.resource) &&
          is_nil(changeset.tenant) do
-      {:error, "#{inspect(changeset.resource)} changesets require a tenant to be specified"}
+      {:error, Ash.Error.Invalid.TenantRequired.exception(resource: changeset.resource)}
     else
       :ok
     end
