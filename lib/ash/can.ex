@@ -543,6 +543,7 @@ defmodule Ash.Can do
         action_input
         |> Ash.ActionInput.set_tenant(opts[:tenant] || action_input.tenant)
         |> Ash.ActionInput.set_as_of(opts[:as_of] || action_input.as_of)
+        |> Ash.ActionInput.set_context(opts[:context])
         |> Ash.ActionInput.set_context(%{
           private: %{actor: actor, pre_flight_authorization?: pre_flight?}
         })
@@ -551,6 +552,7 @@ defmodule Ash.Can do
         query
         |> Ash.Query.set_tenant(opts[:tenant] || query.tenant)
         |> Ash.Query.as_of(opts[:as_of] || query.as_of)
+        |> Ash.Query.set_context(opts[:context])
         |> Ash.Query.set_context(%{
           private: %{actor: actor, pre_flight_authorization?: pre_flight?}
         })
@@ -559,6 +561,7 @@ defmodule Ash.Can do
         changeset
         |> Ash.Changeset.set_tenant(opts[:tenant] || changeset.tenant)
         |> Ash.Changeset.as_of(opts[:as_of] || changeset.as_of)
+        |> Ash.Changeset.set_context(opts[:context])
         |> Ash.Changeset.set_context(%{
           private: %{actor: actor, pre_flight_authorization?: pre_flight?}
         })
