@@ -202,7 +202,8 @@ defmodule Ash.Actions.Aggregate do
           Ash.Query.for_read(target_resource, read_action, %{},
             actor: opts[:actor],
             tenant: opts[:tenant],
-            authorize?: true
+            authorize?: true,
+            context: Map.delete(query.context || %{}, :private)
           )
 
         case Ash.Can.evaluate_field_policies(subject, query.domain, opts[:actor], [field_name],
