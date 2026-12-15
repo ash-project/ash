@@ -8,6 +8,45 @@ SPDX-License-Identifier: MIT
 
 <!-- changelog -->
 
+## [v3.42.1](https://github.com/ash-project/ash/compare/v3.42.0...v3.42.1) (2026-12-15)
+
+
+
+
+### Improvements:
+
+* refuse to turn a query with result checks that are not run into a data layer query by Paul Schoenfelder
+
+* run a bulk update or destroy of a query that is built with `authorize?: false` without authorization by Paul Schoenfelder
+
+  This applies to a bulk action that is given neither an actor nor `authorize?`.
+
+### Bug Fixes:
+
+* [security] treat `authorize?: nil` as not given ([CVE-2026-141257](https://cna.erlef.org/cves/CVE-2026-141257.html), [GHSA-rgqh-jxx7-cpm4](https://github.com/ash-project/ash/security/advisories/GHSA-rgqh-jxx7-cpm4)) by Paul Schoenfelder
+
+  An action that is called with `authorize?: nil` is now authorized as its domain decides, as if the option was not given. It used to run without authorization. A query, changeset or action input that is built with `authorize?: false` and then called with `nil` stays unauthorized.
+
+* [security] resolve `authorize?` in a bulk update or destroy of a query that is built for a read action ([CVE-2026-137151](https://cna.erlef.org/cves/CVE-2026-137151.html), [GHSA-qmj4-g995-rwcp](https://github.com/ash-project/ash/security/advisories/GHSA-qmj4-g995-rwcp)) by Paul Schoenfelder
+
+  A bulk update or destroy that is given a query built with `Ash.Query.for_read/4`, and no actor or `authorize?` of its own, now uses the ones the query was built with, and acts as the actor of the query.
+
+* warn when `use Ash.Type.NewType` is given invalid constraints by [@zachdaniel](https://github.com/zachdaniel) [(#3226)](https://github.com/ash-project/ash/pull/3226)
+
+* warn when `use Ash.Type.NewType` is given invalid constraints by agustin2606 [(#3226)](https://github.com/ash-project/ash/pull/3226)
+
+* return TenantRequired error from changesets without a tenant by [@zachdaniel](https://github.com/zachdaniel) [(#3225)](https://github.com/ash-project/ash/pull/3225)
+
+* return TenantRequired error from changesets without a tenant by [@Torkan](https://github.com/Torkan) [(#3225)](https://github.com/ash-project/ash/pull/3225)
+
+* forward :as_of option in update_many by [@zachdaniel](https://github.com/zachdaniel) [(#3223)](https://github.com/ash-project/ash/pull/3223)
+
+* pin a single temporal instant in update_many by [@zachdaniel](https://github.com/zachdaniel) [(#3221)](https://github.com/ash-project/ash/pull/3221)
+
+* forward `:as_of` option in `Ash.update_many/4` by Zachary Hanham [(#3223)](https://github.com/ash-project/ash/pull/3223)
+
+* `Ash.update_many/4` writes every record of a temporal resource at one instant by Zachary Hanham [(#3221)](https://github.com/ash-project/ash/pull/3221)
+
 ## [v3.42.0](https://github.com/ash-project/ash/compare/v3.41.0...v3.42.0) (2026-12-14)
 
 
