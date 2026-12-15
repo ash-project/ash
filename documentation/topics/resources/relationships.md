@@ -556,7 +556,7 @@ defmodule Helpdesk.Support.Ticket.Relationships.TicketsAboveThreshold do
      |> Enum.group_by(& &1.representative_id)
 
     # Return the tickets to relate to each representative in `records`
-    Enum.map(records, &Map.get(tickets_by_rep, &1.id))
+    {:ok, Enum.map(records, &Map.get(tickets_by_rep, &1.id, []))}
   end
 end
 ```
@@ -628,7 +628,7 @@ defmodule Helpdesk.Support.Ticket.Relationships.TicketsAboveThreshold do
      |> Helpdesk.Support.read!(actor: actor, authorize?: authorize?)
      |> Enum.group_by(& &1.representative_id)
     
-    Enum.map(records, &Map.get(tickets_by_rep, &1.id))
+    {:ok, Enum.map(records, &Map.get(tickets_by_rep, &1.id, []))}
   end
 end
 ```

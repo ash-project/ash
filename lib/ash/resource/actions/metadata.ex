@@ -14,8 +14,15 @@ defmodule Ash.Resource.Actions.Metadata do
     __spark_metadata__: nil
   ]
 
+  @typedoc """
+  The declaration of a typed metadata field associated with an action's
+  result.
+
+  See [Actions](/documentation/topics/actions/actions.md).
+  """
   @type t :: %__MODULE__{__spark_metadata__: Spark.Dsl.Entity.spark_meta()}
 
+  @doc false
   def schema do
     [
       name: [
