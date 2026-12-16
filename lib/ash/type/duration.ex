@@ -170,6 +170,10 @@ defmodule Ash.Type.Duration do
   def may_support_atomic_update?(constraints), do: is_nil(constraints[:units])
 
   @impl true
+  def cast_from_untrusted_embedded(value, constraints),
+    do: cast_from_embedded(value, constraints)
+
+  @impl true
   def cast_stored(nil, _), do: {:ok, nil}
 
   # A stored value gets the same treatment as one being written: a duration the

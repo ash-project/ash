@@ -113,6 +113,10 @@ defmodule Ash.Type.UUIDv7 do
   def cast_atomic(new_value, _constraints), do: {:atomic, new_value}
 
   @impl true
+  def cast_from_untrusted_embedded(value, constraints),
+    do: cast_from_embedded(value, constraints)
+
+  @impl true
   def cast_stored(nil, _), do: {:ok, nil}
   def cast_stored(<<_::128>> = value, _), do: {:ok, Ash.UUIDv7.encode(value)}
   def cast_stored(value, constraints), do: cast_input(value, constraints)

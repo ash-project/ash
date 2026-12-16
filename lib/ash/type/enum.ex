@@ -242,6 +242,9 @@ defmodule Ash.Type.Enum do
       def matches_type?(_, _), do: false
 
       @impl Ash.Type
+      def cast_from_untrusted_embedded(value, constraints), do: coerce(value, constraints)
+
+      @impl Ash.Type
       def cast_stored(nil, _), do: {:ok, nil}
 
       def cast_stored(value, _) do
@@ -364,6 +367,7 @@ defmodule Ash.Type.Enum do
       defoverridable match: 1,
                      storage_type: 0,
                      acts_as: 1,
+                     cast_from_untrusted_embedded: 2,
                      cast_stored: 2,
                      dump_to_native: 2,
                      label: 1,

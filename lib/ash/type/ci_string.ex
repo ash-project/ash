@@ -268,6 +268,10 @@ defmodule Ash.Type.CiString do
   end
 
   @impl true
+  def cast_from_untrusted_embedded(value, constraints),
+    do: cast_stored(value, constraints)
+
+  @impl true
   def cast_stored(nil, _), do: {:ok, nil}
 
   def cast_stored(%Ash.CiString{} = value, _), do: {:ok, value}
