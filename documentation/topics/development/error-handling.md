@@ -8,14 +8,17 @@ SPDX-License-Identifier: MIT
 
 As of 3.0, Ash uses `Splode` to as our basis for errors. The documentation below still applies, but it is powered by `Splode` under the hood.
 
-There is a difficult balance to cut between informative errors and enabling simple reactions to those errors. Since many extensions may need to work with and/or adapt their behavior based on errors coming from Ash, we need rich error messages. However, when you have a hundred different exceptions to represent the various kinds of errors a system can produce, it becomes difficult to say something like "try this code, and if it is invalid, do x, if it is forbidden, do y. To this effect, exceptions in Ash have one of four classes mapping to the top level exceptions.
+There is a difficult balance to cut between informative errors and enabling simple reactions to those errors. Since many extensions may need to work with and/or adapt their behavior based on errors coming from Ash, we need rich error messages. However, when you have a hundred different exceptions to represent the various kinds of errors a system can produce, it becomes difficult to say something like "try this code, and if it is invalid, do x, if it is forbidden, do y. To this effect, exceptions in Ash have one of five classes mapping to the top level exceptions.
 
 ## Error Classes
 
 - forbidden - `Ash.Error.Forbidden`
 - invalid - `Ash.Error.Invalid`
+- application - `Ash.Error.Application`
 - framework - `Ash.Error.Framework`
 - unknown - `Ash.Error.Unknown`
+
+The **application** class is for expected application and integration failures, such as an external API that is unavailable or rate limiting, where retrying later may succeed. Use **invalid** for validation and request-shape problems, **framework** for incorrect Ash usage, and **unknown** for unclassified failures.
 
 Since many actions can be happening at once, we want to support the presence of multiple errors as a result of a request to Ash. We do this by grouping up the errors into one before returning or raising.
 We choose an exception based on the order of the exceptions listed above. If there is a single forbidden, we choose `Ash.Error.Forbidden`, if there is a single invalid, we choose `Ash.Error.Invalid` and so on. The actual errors will be included in the `errors` key on the exception. The exception's message will contain a bulleted list of all the underlying exceptions that occurred. This makes it easy to react to specific kinds of errors, as well as to react to _any/all_ of the errors present.
@@ -183,6 +186,55 @@ def change(changeset, _, _) do
   else
     changeset
   end
+end
+```
+
+### Application and integration failures
+
+When an external dependency fails in an expected way (not bad input and not an Ash framework mistake), prefer the **application** class. Ash provides builtin leaves under `Ash.Error.Application.*`, such as `Ash.Error.Application.ServiceUnavailable` and `Ash.Error.Application.RateLimited`. Optional fields such as `service`, `reason`, `retryable?`, and `retry_after` support retry logic in your API or workers.
+
+```elixir
+def change(changeset, _, _) do
+  case MyApp.BillingClient.charge(changeset) do
+    {:ok, _} ->
+      changeset
+
+    {:error, :service_unavailable} ->
+      Ash.Changeset.add_error(
+        changeset,
+        Ash.Error.Application.ServiceUnavailable.exception(
+          service: "BillingAPI",
+          reason: "returned 503",
+          retryable?: true,
+          retry_after: 30
+        )
+      )
+  end
+end
+```
+
+You can define your own integration errors the same way, using `class: :application`:
+
+```elixir
+defmodule MyApp.Errors.PaymentGatewayTimeout do
+  use Splode.Error, fields: [:gateway, :retry_after], class: :application
+
+  def message(%{gateway: gateway, retry_after: seconds}) do
+    "#{gateway} timed out. Retry after #{seconds}s."
+  end
+end
+```
+
+Actions that return errors will surface a `%Ash.Error.Application{}` wrapper when application errors are present:
+
+```elixir
+case MyApp.Accounts.create_invoice(changeset) do
+  {:error, %Ash.Error.Application{errors: errors}} ->
+    # retry, surface 503, etc.
+    errors
+
+  {:error, other} ->
+    other
 end
 ```
 
