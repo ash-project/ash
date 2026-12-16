@@ -37,6 +37,10 @@ defmodule Ash.Type.Date do
   end
 
   @impl true
+  def cast_from_untrusted_embedded(value, constraints),
+    do: cast_from_embedded(value, constraints)
+
+  @impl true
   def cast_stored(nil, _), do: {:ok, nil}
 
   def cast_stored(value, constraints) when is_binary(value) do

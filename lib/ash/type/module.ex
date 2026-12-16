@@ -123,6 +123,10 @@ defmodule Ash.Type.Module do
   def cast_input(_, _), do: :error
 
   @impl true
+  def cast_from_untrusted_embedded(value, constraints),
+    do: coerce(value, constraints)
+
+  @impl true
   def cast_stored(nil, _), do: {:ok, nil}
 
   def cast_stored(value, _) when is_atom(value) do

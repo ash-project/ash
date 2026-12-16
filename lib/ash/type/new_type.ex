@@ -319,6 +319,16 @@ defmodule Ash.Type.NewType do
         Ash.Type.cast_from_embedded(unquote(subtype_of), value, constraints)
       end
 
+      if !lazy_init? and Ash.Type.casts_from_untrusted_embedded?(subtype_of) do
+        @impl Ash.Type
+        def cast_from_untrusted_embedded(value, constraints) do
+          constraints = subtype_constraints(constraints)
+          Ash.Type.cast_from_untrusted_embedded(unquote(subtype_of), value, constraints)
+        end
+
+        defoverridable cast_from_untrusted_embedded: 2
+      end
+
       @impl Ash.Type
       def composite?(constraints) do
         constraints = subtype_constraints(constraints)

@@ -491,6 +491,23 @@ defmodule Ash.Type do
   """
   @callback cast_from_embedded_array(list(term), constraints) :: {:ok, term} | error()
 
+  @doc """
+  Cast a value from the format of `c:dump_to_embedded/2`, when the value can come from an
+  untrusted source.
+
+  The value can be any data that JSON decodes to: `nil`, booleans, numbers, strings, lists
+  and maps with string keys. It does not have to be a value that `c:dump_to_embedded/2`
+  returned. Return `{:ok, value}` only if the input is the embedded format of a valid value
+  of the type. Return an error for all other input.
+
+  Only build values of the type from the input. For example, do not create atoms or decode
+  Erlang terms. Do not implement this callback if the type can't do this for all input.
+
+  `Ash.Type.NewType` calls this callback of the subtype, if the subtype implements it. New
+  types with `lazy_init?: true` must implement it themselves.
+  """
+  @callback cast_from_untrusted_embedded(term, constraints) :: {:ok, term} | error()
+
   @doc "React to a changing value. This could be used, for example, to have a type like `:strictly_increasing_integer`."
   @callback handle_change(old_term :: term, new_term :: term, constraints) ::
               {:ok, term} | error()
@@ -789,6 +806,7 @@ defmodule Ash.Type do
     dump_to_embedded_array: 2,
     cast_from_embedded: 2,
     cast_from_embedded_array: 2,
+    cast_from_untrusted_embedded: 2,
     include_source: 2,
     load: 4,
     splice_nil_values: 2,
@@ -1734,6 +1752,42 @@ defmodule Ash.Type do
     type = get_type(type)
 
     type.cast_from_embedded(term, constraints)
+  end
+
+  @doc """
+  Casts a value from the format of `dump_to_embedded/3`, when the value can come from an
+  untrusted source.
+
+  Returns `:error` if the type doesn't implement `c:cast_from_untrusted_embedded/2`.
+  See `c:cast_from_untrusted_embedded/2`.
+  """
+  @spec cast_from_untrusted_embedded(t(), term, constraints) ::
+          {:ok, term} | {:error, keyword()} | :error
+  def cast_from_untrusted_embedded(_type, nil, _constraints), do: {:ok, nil}
+
+  def cast_from_untrusted_embedded({:array, type}, term, constraints) when is_list(term) do
+    map_while_ok(term, &cast_from_untrusted_embedded(type, &1, item_constraints(constraints)))
+  end
+
+  def cast_from_untrusted_embedded({:array, _type}, _term, _constraints), do: :error
+
+  def cast_from_untrusted_embedded(type, term, constraints) do
+    if casts_from_untrusted_embedded?(type) do
+      get_type(type).cast_from_untrusted_embedded(term, constraints)
+    else
+      :error
+    end
+  end
+
+  @doc """
+  Returns `true` if the type implements `c:cast_from_untrusted_embedded/2`.
+  """
+  @spec casts_from_untrusted_embedded?(t()) :: boolean()
+  def casts_from_untrusted_embedded?({:array, type}), do: casts_from_untrusted_embedded?(type)
+
+  def casts_from_untrusted_embedded?(type) do
+    type = get_type(type)
+    Code.ensure_loaded?(type) and function_exported?(type, :cast_from_untrusted_embedded, 2)
   end
 
   @doc """
