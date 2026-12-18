@@ -7,6 +7,39 @@ defmodule Ash.Type.RangeTest do
 
   alias Ash.Range
 
+  defmodule Booking do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      validate_domain_inclusion?: false
+
+    attributes do
+      uuid_primary_key :id
+
+      attribute :required, Ash.Type.Range,
+        constraints: [inner_type: :integer, lower: [required?: true]],
+        public?: true
+
+      attribute :inclusive, Ash.Type.Range,
+        constraints: [inner_type: :naive_datetime, upper: [inclusive?: true]],
+        public?: true
+
+      attribute :gridded, Ash.Type.Range,
+        constraints: [inner_type: :integer, resolution: 5],
+        public?: true
+
+      attribute :limited, Ash.Type.Range,
+        constraints: [inner_type: :integer, lower: [limit: 10]],
+        public?: true
+    end
+
+    actions do
+      default_accept :*
+      defaults [:create]
+    end
+  end
+
   {:ok, constraints} =
     Ash.Type.init(Ash.Type.Range,
       inner_type: :datetime,
@@ -184,6 +217,26 @@ defmodule Ash.Type.RangeTest do
 
     defp apply!(range, constraints),
       do: Ash.Type.apply_constraints(Ash.Type.Range, range, constraints)
+
+    test "a changeset error fills in the message's vars" do
+      cases = [
+        {:required, %{lower: nil, upper: 5}, "range must have a :lower bound", [bound: :lower]},
+        {:inclusive, %{lower: ~N[2026-01-01 00:00:00], upper: ~N[2026-01-02 00:00:00]},
+         ~s(range :upper bound must be "inclusive"), [bound: :upper, required: "inclusive"]},
+        {:gridded, %{lower: 3, upper: 10}, "range :lower bound must be on the grid",
+         [bound: :lower, resolution: 5]},
+        {:limited, %{lower: 5, upper: 20}, "range :lower bound must be within its limit 10",
+         [bound: :lower, limit: 10]}
+      ]
+
+      for {attribute, input, message, vars} <- cases do
+        changeset =
+          Ash.Changeset.for_create(Booking, :create, %{attribute => input})
+
+        assert [%{field: ^attribute, vars: ^vars} = error] = changeset.errors
+        assert Exception.message(error) =~ message
+      end
+    end
 
     test "a required bound must be there" do
       constraints = init!(inner_type: :integer, lower: [required?: true])
@@ -737,7 +790,7 @@ defmodule Ash.Type.RangeTest do
                )
 
       assert error[:message] =~ "must be on the grid of its resolution"
-      assert error[:vars][:bound] == :lower
+      assert error[:bound] == :lower
 
       assert {:error, _} =
                apply!(

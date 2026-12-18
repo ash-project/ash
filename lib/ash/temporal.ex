@@ -111,7 +111,14 @@ defmodule Ash.Temporal do
   defp refuse_unless_ok(_resource, _as_of, {:ok, value}), do: {:ok, value}
 
   defp refuse_unless_ok(resource, as_of, {:error, [{key, _} | _] = error}) when is_atom(key),
-    do: {:error, invalid_as_of(resource, as_of, error[:message] || "invalid", error[:vars] || [])}
+    do:
+      {:error,
+       invalid_as_of(
+         resource,
+         as_of,
+         error[:message] || "invalid",
+         Keyword.delete(error, :message)
+       )}
 
   defp refuse_unless_ok(resource, as_of, {:error, [first | _]}),
     do: refuse_unless_ok(resource, as_of, {:error, first})

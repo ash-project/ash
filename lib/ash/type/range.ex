@@ -613,7 +613,7 @@ defmodule Ash.Type.Range do
 
     cond do
       is_nil(value) and (Keyword.get(bound_constraints, :required?, false) or not is_nil(limit)) ->
-        {:error, message: "range must have a %{bound} bound", vars: [bound: end_name]}
+        {:error, message: "range must have a %{bound} bound", bound: end_name}
 
       is_nil(value) ->
         :ok
@@ -621,17 +621,20 @@ defmodule Ash.Type.Range do
       not matches_inclusivity?(inclusive?, bound_constraints[:inclusive?]) ->
         {:error,
          message: "range %{bound} bound must be %{required}",
-         vars: [bound: end_name, required: inclusivity_name(bound_constraints[:inclusive?])]}
+         bound: end_name,
+         required: inclusivity_name(bound_constraints[:inclusive?])}
 
       not on_grid?(value, constraints) ->
         {:error,
          message: "range %{bound} bound must be on the grid of its resolution, %{resolution}",
-         vars: [bound: end_name, resolution: constraints[:resolution]]}
+         bound: end_name,
+         resolution: constraints[:resolution]}
 
       not within_limit?(end_name, value, inclusive?, limit) ->
         {:error,
          message: "range %{bound} bound must be within its limit %{limit}",
-         vars: [bound: end_name, limit: limit]}
+         bound: end_name,
+         limit: limit}
 
       true ->
         :ok
