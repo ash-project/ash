@@ -36,4 +36,16 @@ defmodule Ash.Query.Function.FromNowTest do
       assert datetime.year == today.year + 1
     end
   end
+
+  describe "type resolution" do
+    test "a factor and an interval resolve to UtcDatetime" do
+      assert {[{Ash.Type.Integer, []}, {Ash.Type.DurationName, []}], {Ash.Type.UtcDatetime, []}} =
+               Ash.Expr.determine_types(FromNow, [1, :day])
+    end
+
+    test "a duration resolves to UtcDatetime" do
+      assert {[{Ash.Type.Duration, []}], {Ash.Type.UtcDatetime, []}} =
+               Ash.Expr.determine_types(FromNow, [Duration.new!(day: 1)])
+    end
+  end
 end
