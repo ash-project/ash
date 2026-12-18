@@ -22,7 +22,7 @@ defmodule Ash.Query.Function.DateAdd do
 
   def args, do: [[:date, :integer, :duration_name], [:date, :duration]]
 
-  def returns, do: [:date]
+  def returns, do: [:date, :date]
 
   def evaluate(%{arguments: [date, factor, interval]}) do
     with {:ok, datetime} <- DateTime.new(date, @beginning_of_day),
