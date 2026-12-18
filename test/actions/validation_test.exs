@@ -546,6 +546,161 @@ defmodule Ash.Test.Actions.ValidationTest do
     end
   end
 
+  describe "required" do
+    defmodule Signup do
+      @moduledoc false
+      use Ash.Resource,
+        domain: Domain,
+        data_layer: Ash.DataLayer.Ets
+
+      ets do
+        private? true
+      end
+
+      actions do
+        default_accept :*
+        defaults [:read, :destroy]
+
+        create :create do
+          validate required([:email, :phone])
+        end
+
+        create :create_custom_message do
+          validate required([:email, :phone]), message: "please fill this in"
+        end
+
+        update :update do
+          require_atomic? true
+          validate required([:email, :phone])
+        end
+
+        update :update_custom_message do
+          require_atomic? true
+          validate required([:email, :phone]), message: "please fill this in"
+        end
+
+        action :invite, :boolean do
+          argument :email, :string
+          argument :name, :string
+
+          validate required([:email, :name])
+
+          run fn _input, _ -> {:ok, true} end
+        end
+      end
+
+      attributes do
+        uuid_primary_key :id
+        attribute :email, :string, public?: true
+        attribute :phone, :string, public?: true
+        attribute :age, :integer, public?: true
+      end
+    end
+
+    test "returns an error only for the fields that are missing" do
+      assert {:error, %Ash.Error.Invalid{errors: [error]}} =
+               Signup
+               |> Ash.Changeset.for_create(:create, %{email: "a@b.c"})
+               |> Ash.create()
+
+      assert %Ash.Error.Changes.InvalidAttribute{field: :phone, message: "is required"} = error
+    end
+
+    test "returns one error per missing field" do
+      assert {:error, %Ash.Error.Invalid{errors: errors}} =
+               Signup
+               |> Ash.Changeset.for_create(:create, %{age: 20})
+               |> Ash.create()
+
+      assert errors |> Enum.map(& &1.field) |> Enum.sort() == [:email, :phone]
+      assert Enum.all?(errors, &(&1.message == "is required"))
+    end
+
+    test "passes when every field is present" do
+      assert %{email: "a@b.c", phone: "555"} =
+               Signup
+               |> Ash.Changeset.for_create(:create, %{email: "a@b.c", phone: "555"})
+               |> Ash.create!()
+    end
+
+    test "does not add a required error to a field that failed to cast" do
+      assert {:error, %Ash.Error.Invalid{errors: errors}} =
+               Signup
+               |> Ash.Changeset.for_create(:create, %{email: "a@b.c", phone: %{not: "a string"}})
+               |> Ash.create()
+
+      refute Enum.any?(errors, &(Map.get(&1, :message) == "is required"))
+    end
+
+    test "returns an error on the missing field in an atomic update" do
+      record =
+        Signup
+        |> Ash.Changeset.for_create(:create, %{email: "a@b.c", phone: "555"})
+        |> Ash.create!()
+
+      assert {:error, %Ash.Error.Invalid{errors: [error]}} =
+               record
+               |> Ash.Changeset.for_update(:update, %{phone: nil})
+               |> Ash.update()
+
+      assert %Ash.Error.Changes.InvalidAttribute{field: :phone, message: "is required"} = error
+    end
+
+    test "returns an error in an atomic bulk update" do
+      record =
+        Signup
+        |> Ash.Changeset.for_create(:create, %{email: "a@b.c", phone: "555"})
+        |> Ash.create!()
+
+      assert %Ash.BulkResult{status: :error, errors: [%Ash.Error.Invalid{errors: [error]}]} =
+               Signup
+               |> Ash.Query.filter(id == ^record.id)
+               |> Ash.bulk_update(:update, %{phone: nil},
+                 strategy: :atomic,
+                 return_errors?: true
+               )
+
+      assert %Ash.Error.Changes.InvalidAttribute{field: :phone, message: "is required"} = error
+    end
+
+    test "a custom message is used for each missing field" do
+      assert {:error, %Ash.Error.Invalid{errors: errors}} =
+               Signup
+               |> Ash.Changeset.for_create(:create_custom_message, %{age: 20})
+               |> Ash.create()
+
+      assert errors |> Enum.map(& &1.field) |> Enum.sort() == [:email, :phone]
+      assert Enum.all?(errors, &(&1.message == "please fill this in"))
+    end
+
+    test "a custom message is used in an atomic update" do
+      record =
+        Signup
+        |> Ash.Changeset.for_create(:create, %{email: "a@b.c", phone: "555"})
+        |> Ash.create!()
+
+      assert %Ash.BulkResult{status: :error, errors: [%Ash.Error.Invalid{errors: [error]}]} =
+               Signup
+               |> Ash.Query.filter(id == ^record.id)
+               |> Ash.bulk_update(:update_custom_message, %{phone: nil},
+                 strategy: :atomic,
+                 return_errors?: true
+               )
+
+      assert %Ash.Error.Changes.InvalidAttribute{field: :phone, message: "please fill this in"} =
+               error
+    end
+
+    test "returns an error for a missing argument of a generic action" do
+      assert {:error, %Ash.Error.Invalid{errors: [error]}} =
+               Signup
+               |> Ash.ActionInput.for_action(:invite, %{email: "a@b.c"})
+               |> Ash.run_action()
+
+      assert %Ash.Error.Changes.InvalidAttribute{field: :name, message: "is required"} = error
+    end
+  end
+
   describe "sensitive value redaction in validation errors" do
     defmodule SensitiveResource do
       @moduledoc false
