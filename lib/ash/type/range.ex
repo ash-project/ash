@@ -6,6 +6,9 @@ defmodule Ash.Type.Range do
   @inner_types [:date, :integer, :naive_datetime, :datetime]
   @inner_type_modules [Ash.Type.Date, Ash.Type.Integer, Ash.Type.NaiveDatetime, Ash.Type.DateTime]
   @day 86_400_000_000
+  @embedded_bounds %{"[)" => :"[)", "[]" => :"[]", "()" => :"()", "(]" => :"(]"}
+
+  defguardp is_embedded_bounds(bounds) when is_map_key(@embedded_bounds, bounds)
 
   @constraints [
     inner_type: [
@@ -119,6 +122,13 @@ defmodule Ash.Type.Range do
 
   `ash_postgres` stores a range as a native range: `:integer` as `int8range`, `:date` as
   `daterange`, `:naive_datetime` as `tsrange` and `:datetime` as `tstzrange`.
+
+  ### Embedded
+
+  In an embedded resource or another JSON column, a range is a map with string keys:
+  `%{"lower" => lower, "upper" => upper, "bounds" => "[)"}`. Each bound is in the embedded
+  format of the inner type, or `nil` when the range is unbounded at that end. An empty range
+  is `%{"empty" => true}`.
   """
 
   use Ash.Type
@@ -187,7 +197,7 @@ defmodule Ash.Type.Range do
   """
   @spec period(term(), Keyword.t()) :: {:ok, Range.t()} | {:error, String.t()}
   def period(value, constraints) do
-    case cast_bound(value, :cast_input, constraints) do
+    case convert_bound(value, :cast_input, constraints) do
       {:ok, value} when not is_nil(value) ->
         start = if constraints[:resolution], do: floor_to_grid(value, constraints), else: value
         {:ok, %Range{lower: start, upper: successor(start, constraints), bounds: :"[)"}}
@@ -315,7 +325,7 @@ defmodule Ash.Type.Range do
   end
 
   defp cast_anchor(anchor, resolution, constraints) do
-    case cast_bound(anchor, :cast_input, constraints) do
+    case convert_bound(anchor, :cast_input, constraints) do
       {:ok, cast} when not is_nil(cast) ->
         kept = if zoned?(anchor, cast), do: anchor, else: cast
 
@@ -464,8 +474,8 @@ defmodule Ash.Type.Range do
     with {:ok, lower, upper, bounds, empty?} <- extract(value),
          {:ok, lower} <- resolve_limit(:lower, lower, constraints),
          {:ok, upper} <- resolve_limit(:upper, upper, constraints),
-         {:ok, lower} <- cast_bound(lower, :cast_input, constraints),
-         {:ok, upper} <- cast_bound(upper, :cast_input, constraints) do
+         {:ok, lower} <- convert_bound(lower, :cast_input, constraints),
+         {:ok, upper} <- convert_bound(upper, :cast_input, constraints) do
       {:ok,
        canonicalize(
          %Range{lower: lower, upper: upper, bounds: bounds, empty?: empty?},
@@ -479,8 +489,8 @@ defmodule Ash.Type.Range do
 
   def cast_stored(value, constraints) do
     with {:ok, lower, upper, bounds, empty?} <- extract(value),
-         {:ok, lower} <- cast_bound(lower, :cast_stored, constraints),
-         {:ok, upper} <- cast_bound(upper, :cast_stored, constraints) do
+         {:ok, lower} <- convert_bound(lower, :cast_stored, constraints),
+         {:ok, upper} <- convert_bound(upper, :cast_stored, constraints) do
       {:ok,
        canonicalize(
          %Range{lower: lower, upper: upper, bounds: bounds, empty?: empty?},
@@ -495,8 +505,8 @@ defmodule Ash.Type.Range do
 
   def dump_to_native(%Range{lower: lower, upper: upper, bounds: bounds}, constraints) do
     if Range.valid_bounds?(bounds) do
-      with {:ok, lower} <- dump_bound(lower, constraints),
-           {:ok, upper} <- dump_bound(upper, constraints) do
+      with {:ok, lower} <- convert_bound(lower, :dump_to_native, constraints),
+           {:ok, upper} <- convert_bound(upper, :dump_to_native, constraints) do
         {:ok, %Range{lower: lower, upper: upper, bounds: bounds}}
       end
     else
@@ -505,6 +515,58 @@ defmodule Ash.Type.Range do
   end
 
   def dump_to_native(_, _constraints), do: :error
+
+  @impl true
+  def dump_to_embedded(nil, _constraints), do: {:ok, nil}
+  def dump_to_embedded(%Range{empty?: true}, _constraints), do: {:ok, %{"empty" => true}}
+
+  def dump_to_embedded(%Range{lower: lower, upper: upper, bounds: bounds}, constraints) do
+    if Range.valid_bounds?(bounds) do
+      with {:ok, lower} <- convert_bound(lower, :dump_to_embedded, constraints),
+           {:ok, upper} <- convert_bound(upper, :dump_to_embedded, constraints) do
+        {:ok, %{"lower" => lower, "upper" => upper, "bounds" => Atom.to_string(bounds)}}
+      end
+    else
+      :error
+    end
+  end
+
+  def dump_to_embedded(_, _constraints), do: :error
+
+  @impl true
+  def cast_from_embedded(nil, _constraints), do: {:ok, nil}
+
+  def cast_from_embedded(value, constraints) do
+    with {:ok, range} <- cast_embedded(value, :cast_from_embedded, constraints) do
+      {:ok, canonicalize(range, constraints)}
+    end
+  end
+
+  @impl true
+  def cast_from_untrusted_embedded(nil, _constraints), do: {:ok, nil}
+
+  def cast_from_untrusted_embedded(value, constraints) do
+    with {:ok, range} <- cast_embedded(value, :cast_from_untrusted_embedded, constraints) do
+      apply_constraints(range, constraints)
+    end
+  end
+
+  defp cast_embedded(%{"empty" => true} = value, _fun, _constraints) when map_size(value) == 1,
+    do: {:ok, Range.empty()}
+
+  defp cast_embedded(
+         %{"lower" => lower, "upper" => upper, "bounds" => bounds},
+         fun,
+         constraints
+       )
+       when is_embedded_bounds(bounds) do
+    with {:ok, lower} <- convert_bound(lower, fun, constraints),
+         {:ok, upper} <- convert_bound(upper, fun, constraints) do
+      {:ok, %Range{lower: lower, upper: upper, bounds: Map.fetch!(@embedded_bounds, bounds)}}
+    end
+  end
+
+  defp cast_embedded(_value, _fun, _constraints), do: {:error, "is not a valid range"}
 
   @impl true
   def apply_constraints(nil, _constraints), do: {:ok, nil}
@@ -819,7 +881,7 @@ defmodule Ash.Type.Range do
 
   # Cast back by the inner type, so a computed value takes its precision.
   defp normalise(value, constraints) do
-    case cast_bound(value, :cast_input, constraints) do
+    case convert_bound(value, :cast_input, constraints) do
       {:ok, cast} -> cast
       _ -> value
     end
@@ -898,19 +960,9 @@ defmodule Ash.Type.Range do
 
   defp resolve_limit(_end_name, value, _constraints), do: {:ok, value}
 
-  defp cast_bound(nil, _fun, _constraints), do: {:ok, nil}
+  defp convert_bound(nil, _fun, _constraints), do: {:ok, nil}
 
-  defp cast_bound(value, fun, constraints) do
+  defp convert_bound(value, fun, constraints) do
     apply(Ash.Type, fun, [constraints[:inner_type], value, constraints[:inner_constraints] || []])
-  end
-
-  defp dump_bound(nil, _constraints), do: {:ok, nil}
-
-  defp dump_bound(value, constraints) do
-    Ash.Type.dump_to_native(
-      constraints[:inner_type],
-      value,
-      constraints[:inner_constraints] || []
-    )
   end
 end
