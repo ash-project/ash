@@ -84,4 +84,17 @@ defmodule Ash.Query.Function.AgoTest do
                Ago.datetime_add(now, Duration.new!(second: -300))
     end
   end
+
+  describe "type resolution" do
+    test "a factor and an interval resolve to UtcDatetimeUsec" do
+      assert {[{Ash.Type.Integer, []}, {Ash.Type.DurationName, []}],
+              {Ash.Type.UtcDatetimeUsec, []}} =
+               Ash.Expr.determine_types(Ago, [1, :day])
+    end
+
+    test "a duration resolves to UtcDatetimeUsec" do
+      assert {[{Ash.Type.Duration, []}], {Ash.Type.UtcDatetimeUsec, []}} =
+               Ash.Expr.determine_types(Ago, [Duration.new!(day: 1)])
+    end
+  end
 end
