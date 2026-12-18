@@ -17,7 +17,7 @@ defmodule Ash.Query.Function.FromNow do
 
   def args, do: [[:integer, :duration_name], [:duration]]
 
-  def returns, do: [:utc_datetime]
+  def returns, do: [:utc_datetime, :utc_datetime]
 
   def evaluate(%{arguments: [factor, interval]}) do
     now = DateTime.utc_now()

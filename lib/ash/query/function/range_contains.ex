@@ -18,7 +18,7 @@ defmodule Ash.Query.Function.RangeContains do
   # A range holds another range of the same inner type, or a point of it.
   def args, do: [[{:range, :any}, {:range, :same}], [{:range, :any}, :same]]
 
-  def returns, do: [:boolean]
+  def returns, do: [:boolean, :boolean]
 
   def evaluate(%{arguments: [nil, _]}), do: {:known, nil}
   def evaluate(%{arguments: [_, nil]}), do: {:known, nil}
