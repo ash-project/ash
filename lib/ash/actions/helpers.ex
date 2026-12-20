@@ -1336,6 +1336,39 @@ defmodule Ash.Actions.Helpers do
   def get_multitenancy_from_context(_), do: nil
 
   @doc false
+  # Resolves the conflict-target keys for an upsert from an optional identity name.
+  # Includes the attribute multitenancy column for non-`all_tenants?` identities.
+  @spec upsert_keys(Ash.Resource.t(), atom() | nil, boolean()) :: [atom()]
+  def upsert_keys(resource, identity_name, raise_if_missing? \\ true)
+
+  def upsert_keys(resource, nil, _raise_if_missing?) do
+    Ash.Resource.Info.primary_key(resource)
+  end
+
+  def upsert_keys(resource, identity_name, raise_if_missing?) do
+    case Enum.find(Ash.Resource.Info.identities(resource), &(&1.name == identity_name)) do
+      nil ->
+        if raise_if_missing? do
+          raise Ash.Error.Invalid.NoIdentityFound,
+            resource: resource,
+            identity: identity_name
+        else
+          []
+        end
+
+      identity ->
+        keys = identity.keys
+
+        if !identity.all_tenants? &&
+             Ash.Resource.Info.multitenancy_strategy(resource) == :attribute do
+          Enum.uniq([Ash.Resource.Info.multitenancy_attribute(resource) | keys])
+        else
+          keys
+        end
+    end
+  end
+
+  @doc false
   # An upsert's keys don't always include the multitenancy attribute (the primary key, or an
   # `all_tenants?` identity), so the record it conflicts with may be in another tenant. This is
   # the filter that record must match to be updated or returned, or `nil` if it needn't.

@@ -2970,4 +2970,15 @@ defmodule Ash.Test.Actions.BulkCreateTest do
                )
     end
   end
+
+  test "expand_upsert_fields excludes both identity keys and attribute multitenancy key for :replace_all" do
+    keys = Ash.Actions.Helpers.upsert_keys(Post, :unique_title)
+    assert :title in keys
+    assert :org_id in keys
+
+    expanded = Ash.Changeset.expand_upsert_fields(:replace_all, Post, keys)
+    refute :title in expanded
+    refute :org_id in expanded
+    assert :title2 in expanded
+  end
 end

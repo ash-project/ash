@@ -2335,21 +2335,42 @@ defmodule Ash.Changeset do
         :ok
     end
 
+    upsert? = opts[:upsert?] || action.upsert? || false
+    upsert_identity = opts[:upsert_identity] || action.upsert_identity
+    raw_upsert_fields = opts[:upsert_fields] || action.upsert_fields
+
+    initial_upsert_keys =
+      if upsert? do
+        Ash.Actions.Helpers.upsert_keys(changeset.resource, upsert_identity, false)
+      else
+        []
+      end
+
+    expanded_upsert_fields =
+      expand_upsert_fields(raw_upsert_fields, changeset.resource, initial_upsert_keys)
+
+    private_context = %{
+      upsert?: upsert?,
+      return_skipped_upsert?:
+        opts[:return_skipped_upsert?] || action.return_skipped_upsert? || false,
+      upsert_identity: upsert_identity,
+      upsert_fields: expanded_upsert_fields,
+      upsert_condition: upsert_condition
+    }
+
+    private_context =
+      if match?(:replace_all, raw_upsert_fields) or
+           match?({:replace_all_except, _}, raw_upsert_fields) do
+        Map.merge(private_context, %{
+          upsert_fields_spec: raw_upsert_fields,
+          upsert_fields_initial: expanded_upsert_fields
+        })
+      else
+        private_context
+      end
+
     changeset
-    |> set_context(%{
-      private: %{
-        upsert?: opts[:upsert?] || action.upsert? || false,
-        return_skipped_upsert?:
-          opts[:return_skipped_upsert?] || action.return_skipped_upsert? || false,
-        upsert_identity: opts[:upsert_identity] || action.upsert_identity,
-        upsert_fields:
-          expand_upsert_fields(
-            opts[:upsert_fields] || action.upsert_fields,
-            changeset.resource
-          ),
-        upsert_condition: upsert_condition
-      }
-    })
+    |> set_context(%{private: private_context})
     |> do_for_action(action, params, opts)
   end
 
@@ -3133,27 +3154,39 @@ defmodule Ash.Changeset do
   end
 
   @doc """
-  Turns the special case {:replace, fields}, :replace_all and {:replace_all_except, fields} upsert_fields
-  options into a list of fields
+  Turns the special case `{:replace, fields}`, `:replace_all`, and `{:replace_all_except, fields}`
+  `upsert_fields` options into a list of fields.
+
+  When `upsert_keys` are supplied, `:replace_all` and `{:replace_all_except, fields}` exclude those
+  conflict-target columns (matching Ecto's `on_conflict: :replace_all` / `{:replace_all_except, ...}`
+  behavior so indexed conflict keys are not redundantly reassigned on conflict). Explicit
+  `{:replace, fields}` and field lists are returned unchanged.
   """
-  def expand_upsert_fields({:replace, fields}, _) do
+  def expand_upsert_fields(upsert_fields, resource, upsert_keys \\ [])
+
+  def expand_upsert_fields({:replace, fields}, _resource, _upsert_keys) do
     fields
   end
 
-  def expand_upsert_fields(:replace_all, resource) do
+  def expand_upsert_fields(:replace_all, resource, upsert_keys) do
+    keys = List.wrap(upsert_keys)
+
     resource
     |> Ash.Resource.Info.attributes()
     |> Enum.map(fn %{name: name} -> name end)
+    |> Enum.reject(fn name -> name in keys end)
   end
 
-  def expand_upsert_fields({:replace_all_except, except_fields}, resource) do
+  def expand_upsert_fields({:replace_all_except, except_fields}, resource, upsert_keys) do
+    excluded = List.wrap(except_fields) ++ List.wrap(upsert_keys)
+
     resource
     |> Ash.Resource.Info.attributes()
     |> Enum.map(fn %{name: name} -> name end)
-    |> Enum.reject(fn name -> name in except_fields end)
+    |> Enum.reject(fn name -> name in excluded end)
   end
 
-  def expand_upsert_fields(fields, _), do: fields
+  def expand_upsert_fields(fields, _resource, _upsert_keys), do: fields
 
   @spec set_on_upsert(t(), list(atom)) :: Keyword.t()
 

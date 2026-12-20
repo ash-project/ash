@@ -279,6 +279,77 @@ defmodule Ash.Test.Resource.UpsertTest do
     end
   end
 
+  defmodule Contact do
+    @moduledoc false
+    use Ash.Resource,
+      data_layer: Ash.DataLayer.Ets,
+      domain: Domain
+
+    ets do
+      private?(true)
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, :destroy, create: :*, update: :*]
+    end
+
+    attributes do
+      attribute(:email, :ci_string, primary_key?: true, allow_nil?: false, public?: true)
+      attribute(:name, :string, public?: true)
+      attribute(:note, :string, public?: true)
+    end
+  end
+
+  defmodule Member do
+    @moduledoc false
+    use Ash.Resource,
+      data_layer: Ash.DataLayer.Ets,
+      domain: Domain
+
+    ets do
+      private?(true)
+    end
+
+    identities do
+      identity :unique_email, [:email] do
+        pre_check_with Domain
+      end
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, :destroy, create: :*, update: :*]
+    end
+
+    attributes do
+      uuid_primary_key(:id)
+      attribute(:email, :ci_string, allow_nil?: false, public?: true)
+      attribute(:name, :string, public?: true)
+      attribute(:note, :string, public?: true)
+    end
+  end
+
+  defmodule KeyOnlyTag do
+    @moduledoc false
+    use Ash.Resource,
+      data_layer: Ash.DataLayer.Ets,
+      domain: Domain
+
+    ets do
+      private?(true)
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, :destroy, create: :*, update: :*]
+    end
+
+    attributes do
+      attribute(:name, :string, primary_key?: true, allow_nil?: false, public?: true)
+    end
+  end
+
   describe "upsert with false condition" do
     test "upsert with expr(false) condition fails on conflict" do
       # Create initial product
@@ -293,6 +364,164 @@ defmodule Ash.Test.Resource.UpsertTest do
                  upsert_condition: expr(false)
                )
                |> Ash.create()
+    end
+  end
+
+  describe "expand_upsert_fields wildcard vs explicit conflict key handling" do
+    test "expand_upsert_fields/3 excludes upsert_keys for :replace_all and :replace_all_except only" do
+      refute :email in Ash.Changeset.expand_upsert_fields(:replace_all, Member, [:email])
+      assert :name in Ash.Changeset.expand_upsert_fields(:replace_all, Member, [:email])
+
+      assert :email in Ash.Changeset.expand_upsert_fields(:replace_all, Member)
+
+      except =
+        Ash.Changeset.expand_upsert_fields({:replace_all_except, [:note]}, Member, [:email])
+
+      refute :email in except
+      refute :note in except
+      assert :name in except
+
+      assert Ash.Changeset.expand_upsert_fields({:replace, [:email, :name]}, Member, [:email]) ==
+               [:email, :name]
+
+      assert Ash.Changeset.expand_upsert_fields([:email, :name], Member, [:email]) ==
+               [:email, :name]
+    end
+
+    test ":replace_all and :replace_all_except preserve ci_string primary key while explicit fields overwrite it" do
+      Contact
+      |> Ash.Changeset.for_create(:create, %{
+        email: "Alice@Example.com",
+        name: "Initial",
+        note: "keep"
+      })
+      |> Ash.create!()
+
+      updated_all =
+        Contact
+        |> Ash.Changeset.for_create(
+          :create,
+          %{email: "alice@example.com", name: "Updated", note: "changed"},
+          upsert_fields: :replace_all
+        )
+        |> Ash.create!(upsert?: true)
+
+      assert updated_all.email == Ash.CiString.new("Alice@Example.com")
+      assert updated_all.name == "Updated"
+      assert updated_all.note == "changed"
+
+      updated_except =
+        Contact
+        |> Ash.Changeset.for_create(:create, %{
+          email: "ALICE@example.com",
+          name: "Updated2",
+          note: "ignored"
+        })
+        |> Ash.create!(upsert?: true, upsert_fields: {:replace_all_except, [:note]})
+
+      assert updated_except.email == Ash.CiString.new("Alice@Example.com")
+      assert updated_except.name == "Updated2"
+      assert updated_except.note == "changed"
+
+      updated_explicit =
+        Contact
+        |> Ash.Changeset.for_create(:create, %{email: "alice@example.com", name: "Explicit"})
+        |> Ash.create!(upsert?: true, upsert_fields: [:email, :name])
+
+      assert updated_explicit.email == Ash.CiString.new("alice@example.com")
+      assert updated_explicit.name == "Explicit"
+    end
+
+    test "deferred upsert_identity in Ash.create! re-expands wildcard upsert_fields from for_create" do
+      created =
+        Member
+        |> Ash.Changeset.for_create(:create, %{
+          email: "Carol@Example.com",
+          name: "Initial",
+          note: "keep"
+        })
+        |> Ash.create!()
+
+      updated_except =
+        Member
+        |> Ash.Changeset.for_create(
+          :create,
+          %{email: "carol@example.com", name: "Updated", note: "ignored"},
+          upsert_fields: {:replace_all_except, [:id, :note]}
+        )
+        |> Ash.create!(upsert?: true, upsert_identity: :unique_email)
+
+      assert updated_except.id == created.id
+      assert updated_except.email == Ash.CiString.new("Carol@Example.com")
+      assert updated_except.name == "Updated"
+      assert updated_except.note == "keep"
+
+      # Explicit {:replace, fields} overwrites the ci_string identity key
+      updated_replace =
+        Member
+        |> Ash.Changeset.for_create(:create, %{email: "carol@example.com", name: "Replaced"})
+        |> Ash.create!(
+          upsert?: true,
+          upsert_identity: :unique_email,
+          upsert_fields: {:replace, [:email, :name]}
+        )
+
+      assert updated_replace.id == created.id
+      assert updated_replace.email == Ash.CiString.new("carol@example.com")
+      assert updated_replace.name == "Replaced"
+    end
+
+    test "bulk_create :replace_all preserves ci_string conflict key while explicit upsert_fields overwrites it" do
+      Contact
+      |> Ash.Changeset.for_create(:create, %{email: "Bob@Example.com", name: "Initial"})
+      |> Ash.create!()
+
+      assert %Ash.BulkResult{records: [preserved]} =
+               Ash.bulk_create!(
+                 [%{email: "bob@example.com", name: "BulkAll"}],
+                 Contact,
+                 :create,
+                 upsert?: true,
+                 upsert_fields: :replace_all,
+                 return_records?: true
+               )
+
+      assert preserved.email == Ash.CiString.new("Bob@Example.com")
+      assert preserved.name == "BulkAll"
+
+      assert %Ash.BulkResult{records: [overwritten]} =
+               Ash.bulk_create!(
+                 [%{email: "bob@example.com", name: "BulkExplicit"}],
+                 Contact,
+                 :create,
+                 upsert?: true,
+                 upsert_fields: [:email, :name],
+                 return_records?: true
+               )
+
+      assert overwritten.email == Ash.CiString.new("bob@example.com")
+      assert overwritten.name == "BulkExplicit"
+    end
+
+    test ":replace_all works on a key-only resource when stripping upsert_keys leaves no fields" do
+      KeyOnlyTag
+      |> Ash.Changeset.for_create(:create, %{name: "elixir"})
+      |> Ash.create!()
+
+      assert %{name: "elixir"} =
+               KeyOnlyTag
+               |> Ash.Changeset.for_create(:create, %{name: "elixir"})
+               |> Ash.create!(upsert?: true, upsert_fields: :replace_all)
+
+      assert %Ash.BulkResult{records: [%{name: "elixir"}]} =
+               Ash.bulk_create!(
+                 [%{name: "elixir"}],
+                 KeyOnlyTag,
+                 :create,
+                 upsert?: true,
+                 upsert_fields: :replace_all,
+                 return_records?: true
+               )
     end
   end
 end

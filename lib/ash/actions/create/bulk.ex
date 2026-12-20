@@ -478,17 +478,28 @@ defmodule Ash.Actions.Create.Bulk do
         other -> other
       end
 
+    upsert? = opts[:upsert?] || action.upsert? || false
+    upsert_identity = opts[:upsert_identity] || action.upsert_identity
+
+    upsert_keys =
+      if upsert? do
+        Ash.Actions.Helpers.upsert_keys(resource, upsert_identity, false)
+      else
+        []
+      end
+
     resource
     |> Ash.Changeset.new()
     |> Map.put(:domain, domain)
     |> Map.put(:context, %{
       private: %{
-        upsert?: opts[:upsert?] || action.upsert? || false,
-        upsert_identity: opts[:upsert_identity] || action.upsert_identity,
+        upsert?: upsert?,
+        upsert_identity: upsert_identity,
         upsert_fields:
           Ash.Changeset.expand_upsert_fields(
             opts[:upsert_fields] || action.upsert_fields,
-            resource
+            resource,
+            upsert_keys
           ),
         upsert_condition: upsert_condition,
         return_skipped_upsert?:
@@ -1246,30 +1257,11 @@ defmodule Ash.Actions.Create.Bulk do
       {batch, invalid_changeset_errors} ->
         upsert_keys =
           if opts[:upsert?] || action.upsert? do
-            case opts[:upsert_identity] || action.upsert_identity do
-              nil ->
-                Ash.Resource.Info.primary_key(resource)
-
-              identity ->
-                identity_record =
-                  resource
-                  |> Ash.Resource.Info.identities()
-                  |> Enum.find(&(&1.name == identity))
-                  |> Kernel.||(
-                    raise Ash.Error.Invalid.NoIdentityFound,
-                      resource: resource,
-                      identity: identity
-                  )
-
-                keys = identity_record.keys
-
-                if !identity_record.all_tenants? &&
-                     Ash.Resource.Info.multitenancy_strategy(resource) == :attribute do
-                  Enum.uniq([Ash.Resource.Info.multitenancy_attribute(resource) | keys])
-                else
-                  keys
-                end
-            end
+            Ash.Actions.Helpers.upsert_keys(
+              resource,
+              opts[:upsert_identity] || action.upsert_identity,
+              true
+            )
           end
 
         {changesets_by_ref, changesets_by_index} = index_changesets(batch)
@@ -1313,7 +1305,8 @@ defmodule Ash.Actions.Create.Bulk do
                       upsert_fields:
                         Ash.Changeset.expand_upsert_fields(
                           opts[:upsert_fields] || action.upsert_fields,
-                          resource
+                          resource,
+                          upsert_keys
                         ),
                       return_records?:
                         opts[:return_records?] || must_return_records? ||
@@ -1342,7 +1335,8 @@ defmodule Ash.Actions.Create.Bulk do
                     upsert_fields:
                       Ash.Changeset.expand_upsert_fields(
                         opts[:upsert_fields] || action.upsert_fields,
-                        resource
+                        resource,
+                        upsert_keys
                       ),
                     return_notifications?: opts[:return_notifications?] || false,
                     tenant: opts[:tenant]
@@ -1398,7 +1392,8 @@ defmodule Ash.Actions.Create.Bulk do
                       upsert_fields:
                         Ash.Changeset.expand_upsert_fields(
                           opts[:upsert_fields] || action.upsert_fields,
-                          resource
+                          resource,
+                          upsert_keys
                         ),
                       upsert_condition:
                         case opts[:upsert_condition] do
