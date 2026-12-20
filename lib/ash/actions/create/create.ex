@@ -150,11 +150,32 @@ defmodule Ash.Actions.Create do
         opts[:upsert_identity] || get_in(changeset.context, [:private, :upsert_identity])
       end
 
+    upsert_keys_for_expansion =
+      if opts[:upsert?] do
+        Helpers.upsert_keys(changeset.resource, upsert_identity, false)
+      else
+        []
+      end
+
+    raw_upsert_fields =
+      cond do
+        opts[:upsert_fields] ->
+          opts[:upsert_fields]
+
+        get_in(changeset.context, [:private, :upsert_fields_spec]) &&
+            get_in(changeset.context, [:private, :upsert_fields]) ==
+              get_in(changeset.context, [:private, :upsert_fields_initial]) ->
+          get_in(changeset.context, [:private, :upsert_fields_spec])
+
+        true ->
+          get_in(changeset.context, [:private, :upsert_fields]) || action.upsert_fields
+      end
+
     upsert_fields =
       Ash.Changeset.expand_upsert_fields(
-        opts[:upsert_fields] || get_in(changeset.context, [:private, :upsert_fields]) ||
-          action.upsert_fields,
-        changeset.resource
+        raw_upsert_fields,
+        changeset.resource,
+        upsert_keys_for_expansion
       )
 
     opts =
@@ -302,34 +323,7 @@ defmodule Ash.Actions.Create do
   end
 
   defp commit(changeset, domain, opts) do
-    upsert_keys =
-      case opts[:upsert_identity] do
-        nil ->
-          Ash.Resource.Info.primary_key(changeset.resource)
-
-        identity ->
-          identity =
-            changeset.resource
-            |> Ash.Resource.Info.identities()
-            |> Enum.find(&(&1.name == identity))
-            |> Kernel.||(
-              raise Ash.Error.Invalid.NoIdentityFound,
-                resource: changeset.resource,
-                identity: identity
-            )
-
-          keys = identity |> Map.get(:keys)
-
-          if identity.all_tenants? do
-            keys
-          else
-            if Ash.Resource.Info.multitenancy_strategy(changeset.resource) == :attribute do
-              Enum.uniq([Ash.Resource.Info.multitenancy_attribute(changeset.resource) | keys])
-            else
-              keys
-            end
-          end
-      end
+    upsert_keys = Helpers.upsert_keys(changeset.resource, opts[:upsert_identity], true)
 
     changeset = set_tenant(changeset)
 
