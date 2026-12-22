@@ -694,11 +694,22 @@ defmodule Ash.Helpers do
 
   def do_deep_merge_maps(_left, right), do: right
 
+  @show_sensitive? Application.compile_env(:ash, :show_sensitive?, false)
+
   @doc false
-  if Application.compile_env(:ash, :show_sensitive?, false) do
+  if @show_sensitive? do
     def redact(value), do: value
   else
     def redact(_value), do: "**redacted**"
+  end
+
+  @doc false
+  def reject_sensitive(fields, show_sensitive? \\ @show_sensitive?) do
+    if show_sensitive? do
+      fields
+    else
+      Enum.reject(fields, &Map.get(&1, :sensitive?))
+    end
   end
 
   @spec verify_stream_options(options :: Keyword.t()) :: :ok

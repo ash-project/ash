@@ -22,14 +22,15 @@ This is because arguments to an action being used in a public interface would na
 
 ## Sensitive Attributes
 
-Using `sensitive? true` will cause an attribute, calculation or argument to show as `"** Redacted **"` when inspecting records.  
-In filter statements, any value used in the same expression as a sensitive field will also be redacted. For example, you might see: `email == "** Redacted **"` in a filter statement if `email` is marked as sensitive.
+Using `sensitive? true` will cause an attribute, calculation or aggregate to be left out when inspecting records.  
+Sensitive arguments show as `"**redacted**"` when inspecting changesets and queries.  
+In filter statements, any value used in the same expression as a sensitive field will also be redacted. For example, you might see: `email == "**redacted**"` in a filter statement if `email` is marked as sensitive.
 
 ### Show Sensitive Attributes
 
 **IMPORTANT WARNING:** The following configuration should only ever be used in development mode!
 
-To display sensitive attributes in their original form during development, use the following config.
+To display sensitive attributes, calculations, aggregates and arguments in their original form during development, use the following config.
 
 ```elixir
 config :ash, show_sensitive?: true

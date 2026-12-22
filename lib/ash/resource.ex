@@ -213,7 +213,7 @@ defmodule Ash.Resource do
                            fields
                          end
                        end)
-                       |> Enum.reject(&Map.get(&1, :sensitive?))
+                       |> Ash.Helpers.reject_sensitive()
                        |> then(fn fields ->
                          if inspect_private_fields? do
                            fields

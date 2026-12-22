@@ -28,4 +28,18 @@ defmodule Ash.Test.HelpersTest do
       end
     end
   end
+
+  describe "reject_sensitive/2" do
+    setup do
+      %{fields: [%{name: :name, sensitive?: false}, %{name: :email, sensitive?: true}]}
+    end
+
+    test "it drops sensitive fields by default", %{fields: fields} do
+      assert [%{name: :name}] = Ash.Helpers.reject_sensitive(fields)
+    end
+
+    test "it keeps sensitive fields when they should be shown", %{fields: fields} do
+      assert Ash.Helpers.reject_sensitive(fields, true) == fields
+    end
+  end
 end

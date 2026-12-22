@@ -40,6 +40,12 @@ defmodule Ash.Test.QueryTest do
 
         filter expr(contains(name, ^arg(:name_substring)))
       end
+
+      read :by_email do
+        argument :email, :string, sensitive?: true
+
+        filter expr(email == ^arg(:email))
+      end
     end
 
     attributes do
@@ -111,6 +117,19 @@ defmodule Ash.Test.QueryTest do
       concat = Ash.Query.filter(User, email <> "-fred" == "a@b.com-fred") |> inspect()
       refute concat =~ "fred"
       assert concat =~ "**redacted**"
+    end
+
+    test "it hides the value of sensitive arguments" do
+      query = User |> Ash.Query.for_read(:by_email, %{email: "fred"}) |> inspect()
+      refute query =~ "fred"
+      assert query =~ ~s(arguments: %{email: "**redacted**"})
+    end
+
+    test "it leaves the attribute out when inspecting a record" do
+      record = inspect(%User{name: "george", email: "fred"})
+      assert record =~ ~s(name: "george")
+      refute record =~ "email"
+      refute record =~ "fred"
     end
   end
 

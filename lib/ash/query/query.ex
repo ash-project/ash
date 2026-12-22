@@ -381,7 +381,7 @@ defmodule Ash.Query do
               case Ash.Query.fetch_argument(query, argument.name) do
                 {:ok, value} ->
                   if argument.sensitive? do
-                    Map.put(acc, argument.name, "**redacted**")
+                    Map.put(acc, argument.name, Ash.Helpers.redact(value))
                   else
                     Map.put(acc, argument.name, value)
                   end
