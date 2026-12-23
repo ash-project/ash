@@ -184,7 +184,7 @@ defmodule Ash.Page.Keyset do
   @doc """
   Creates filters on the query using the query for the Keyset.
   """
-  @spec filter(Ash.Query.t(), [term()], term(), :after | :before) ::
+  @spec filter(Ash.Query.t(), binary(), term(), :after | :before) ::
           {:ok, Keyword.t()} | {:error, term()}
   def filter(%{resource: resource} = query, values, sort, after_or_before)
       when after_or_before in [:after, :before] do
