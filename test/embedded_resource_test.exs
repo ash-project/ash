@@ -350,6 +350,13 @@ defmodule Ash.Test.Changeset.EmbeddedResourceTest do
                  end
   end
 
+  test "embedded resource changesets expose validation errors before a struct is used" do
+    assert %{
+             valid?: false,
+             errors: [%Ash.Error.Changes.InvalidAttribute{field: :last_name}]
+           } = Changeset.for_create(Profile, :create, %{first_name: "ash"})
+  end
+
   test "embedded resources run validations on update" do
     assert author =
              Changeset.for_create(
