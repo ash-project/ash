@@ -4818,6 +4818,7 @@ defmodule Ash.Filter do
       true ->
         with :ok <- validate_datalayer_supports_nested_expressions(args, context.resource),
              {:ok, args} <- hydrate_refs(args, context),
+             :ok <- check_public_get_path(name, args, context),
              refs <- list_refs(args),
              :ok <- validate_refs(refs, context.root_resource, call),
              {:func, function_module} when not is_nil(function_module) <-
@@ -5478,7 +5479,9 @@ defmodule Ash.Filter do
   def do_hydrate_refs(%{__predicate__?: _, arguments: arguments} = expr, context) do
     case do_hydrate_refs(arguments, context) do
       {:ok, args} ->
-        {:ok, %{expr | arguments: args}}
+        with :ok <- check_public_get_path(expr, args, context) do
+          {:ok, %{expr | arguments: args}}
+        end
 
       other ->
         other
@@ -5889,9 +5892,119 @@ defmodule Ash.Filter do
           {values, nil}
         end
 
+      parse_predicates_at_path(values, attr, at_path, context)
+    else
+      parse_predicates_at_path(values, attr, nil, context)
+    end
+  end
+
+  # Input may only reach public attributes, so every key of a `get_path` that
+  # goes into an embedded resource must be a public attribute of it. This covers
+  # `at_path` in filter input as well as `get_path` and `attr[:key]` in expressions
+  # given as input. Map keys aren't attributes, so maps and their fields take any path.
+  defp check_public_get_path(
+         :get_path,
+         [%Ref{attribute: %Ash.Resource.Attribute{} = attribute}, path],
+         %{public?: true}
+       ) do
+    if is_list(path) and Enum.all?(path, &(is_atom(&1) or is_binary(&1) or is_integer(&1))) do
+      case private_path_key(attribute.type, attribute.constraints || [], path) do
+        nil ->
+          :ok
+
+        {key, resource} ->
+          {:error, NoSuchField.exception(field: key, resource: resource)}
+      end
+    else
+      {:error,
+       InvalidFilterValue.exception(
+         value: path,
+         message: "the path of `get_path` in filter input must be a list of keys"
+       )}
+    end
+  end
+
+  defp check_public_get_path(%Ash.Query.Function.GetPath{}, args, context),
+    do: check_public_get_path(:get_path, args, context)
+
+  defp check_public_get_path(_name, _args, _context), do: :ok
+
+  defp private_path_key(_type, _constraints, []), do: nil
+
+  defp private_path_key({:array, type}, constraints, [index | rest]) when is_integer(index),
+    do: private_path_key(type, constraints[:items] || [], rest)
+
+  defp private_path_key({:array, type}, constraints, path),
+    do: private_path_key(type, constraints[:items] || [], path)
+
+  defp private_path_key(type, constraints, [key | rest] = path) do
+    type = Ash.Type.get_type(type)
+
+    cond do
+      not is_atom(type) ->
+        nil
+
+      Ash.Type.NewType.new_type?(type) ->
+        private_path_key(
+          Ash.Type.NewType.subtype_of(type),
+          Ash.Type.NewType.constraints(type, constraints),
+          path
+        )
+
+      Ash.Type.embedded_type?(type) ->
+        case Ash.Resource.Info.public_attribute(type, key_name(key)) do
+          %{type: type, constraints: constraints} -> private_path_key(type, constraints, rest)
+          nil -> {key, type}
+        end
+
+      type == Ash.Type.Union ->
+        Enum.find_value(constraints[:types] || [], fn {_name, config} ->
+          private_path_key(config[:type], config[:constraints] || [], path)
+        end)
+
+      Keyword.has_key?(constraints, :fields) ->
+        case Enum.find(constraints[:fields], fn {name, _} -> to_string(name) == to_string(key) end) do
+          {_name, config} -> private_path_key(config[:type], config[:constraints] || [], rest)
+          nil -> nil
+        end
+
+      true ->
+        nil
+    end
+  end
+
+  # The predicates under `not` apply at the same path, and a path of their own
+  # continues from it.
+  defp nested_at_path(value, nil), do: value
+
+  defp nested_at_path(value, at_path) when is_map(value) and not is_struct(value) do
+    inner = Map.get(value, :at_path) || Map.get(value, "at_path")
+
+    value
+    |> Map.drop([:at_path, "at_path"])
+    |> Map.put(:at_path, at_path ++ List.wrap(inner))
+  end
+
+  defp nested_at_path(value, at_path) when is_list(value) and value != [] do
+    if Keyword.keyword?(value) do
+      inner = Keyword.get(value, :at_path)
+      Keyword.put(value, :at_path, at_path ++ List.wrap(inner))
+    else
+      [eq: value, at_path: at_path]
+    end
+  end
+
+  defp nested_at_path(value, at_path), do: [eq: value, at_path: at_path]
+
+  defp key_name(key) when is_atom(key), do: key
+  defp key_name(key) when is_binary(key), do: key
+  defp key_name(key), do: to_string(key)
+
+  defp parse_predicates_at_path(values, attr, at_path, context) do
+    if is_map(values) || Keyword.keyword?(values) do
       Enum.reduce_while(values, {:ok, true}, fn
         {key, value}, {:ok, expression} when key in [:not, "not"] ->
-          case parse_predicates(List.wrap(value), attr, context) do
+          case parse_predicates(nested_at_path(value, at_path), attr, context) do
             {:ok, not_expression} ->
               {:cont,
                {:ok,

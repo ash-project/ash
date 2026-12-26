@@ -13,6 +13,7 @@ defmodule Ash.Test.Filter.FilterTest do
   alias Ash.Test.Domain, as: Domain
 
   require Ash.Query
+  require Ash.Expr
 
   defmodule Image do
     use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
@@ -1776,4 +1777,291 @@ defmodule Ash.Test.Filter.FilterTest do
 
   defp error_message(error) when is_binary(error), do: error
   defp error_message(error), do: Exception.message(error)
+
+  defmodule AtPathAddress do
+    @moduledoc false
+    use Ash.Resource, data_layer: :embedded
+
+    attributes do
+      attribute(:city, :string, public?: true)
+      attribute(:door_code, :string, public?: false)
+    end
+
+    actions do
+      defaults([:read, create: [:city, :door_code]])
+    end
+  end
+
+  defmodule AtPathProfile do
+    @moduledoc false
+    use Ash.Resource, data_layer: :embedded
+
+    attributes do
+      attribute(:bio, :string, public?: true)
+      attribute(:ssn, :string, public?: false)
+      attribute(:address, AtPathAddress, public?: true)
+      attribute(:secret_address, AtPathAddress, public?: false)
+    end
+
+    actions do
+      defaults([:read, create: [:bio, :ssn, :address, :secret_address]])
+    end
+  end
+
+  defmodule AtPathPerson do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Domain,
+      data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private?(true)
+    end
+
+    attributes do
+      uuid_primary_key(:id)
+      attribute(:name, :string, public?: true)
+      attribute(:profile, AtPathProfile, public?: true)
+      attribute(:profiles, {:array, AtPathProfile}, public?: true)
+
+      attribute(:anything, :union,
+        public?: true,
+        constraints: [
+          types: [
+            profile: [type: AtPathProfile, tag: :type, tag_value: "profile"],
+            text: [type: :string]
+          ]
+        ]
+      )
+
+      attribute(:settings, :map,
+        public?: true,
+        constraints: [fields: [theme: [type: :string], token: [type: :string]]]
+      )
+
+      attribute(:extra, :map, public?: true)
+    end
+
+    actions do
+      defaults([:read, create: :*])
+    end
+  end
+
+  defp read_at_path_input(filter) do
+    AtPathPerson
+    |> Ash.Query.filter_input(filter)
+    |> Ash.read()
+  end
+
+  defp at_path_names({:ok, people}), do: {:ok, people |> Enum.map(& &1.name) |> Enum.sort()}
+  defp at_path_names(other), do: other
+
+  defp seed_at_path_people(_context) do
+    for {name, ssn, city, door_code} <- [
+          {"alice", "123-45-6789", "Springfield", "1111"},
+          {"bob", "987-65-4321", "Shelbyville", "2222"}
+        ] do
+      profile = %{
+        bio: "#{name} bio",
+        ssn: ssn,
+        address: %{city: city, door_code: door_code},
+        secret_address: %{city: "Hidden", door_code: door_code}
+      }
+
+      Ash.Seed.seed!(AtPathPerson, %{
+        name: name,
+        profile: profile,
+        profiles: [profile],
+        settings: %{theme: "dark", token: name},
+        extra: %{"anything" => name}
+      })
+    end
+
+    :ok
+  end
+
+  describe "at_path input: private keys are rejected" do
+    setup :seed_at_path_people
+
+    test "a private attribute of an embedded resource" do
+      assert {:error, %Ash.Error.Invalid{}} =
+               read_at_path_input(%{"profile" => %{"at_path" => ["ssn"], "eq" => "123-45-6789"}})
+
+      assert {:error, %Ash.Error.Invalid{}} =
+               read_at_path_input(%{
+                 "profile" => %{"at_path" => [:ssn], "string_starts_with" => "987"}
+               })
+
+      assert {:error, %Ash.Error.Invalid{}} =
+               read_at_path_input(profile: [at_path: [:ssn], greater_than: "500"])
+    end
+
+    test "a private attribute of a nested embedded resource" do
+      assert {:error, %Ash.Error.Invalid{}} =
+               read_at_path_input(%{
+                 "profile" => %{"at_path" => ["address", "door_code"], "eq" => "1111"}
+               })
+    end
+
+    test "a public attribute below a private one" do
+      assert {:error, %Ash.Error.Invalid{}} =
+               read_at_path_input(%{
+                 "profile" => %{"at_path" => ["secret_address", "city"], "eq" => "Hidden"}
+               })
+    end
+
+    test "a key that is not an attribute of the embedded resource" do
+      assert {:error, %Ash.Error.Invalid{}} =
+               read_at_path_input(%{"profile" => %{"at_path" => ["__meta__"], "is_nil" => false}})
+    end
+
+    test "a private attribute inside an array of embedded resources" do
+      assert {:error, %Ash.Error.Invalid{}} =
+               read_at_path_input(%{
+                 "profiles" => %{"at_path" => [0, "ssn"], "eq" => "123-45-6789"}
+               })
+    end
+
+    test "a private attribute of an embedded resource in a union" do
+      assert {:error, %Ash.Error.Invalid{}} =
+               read_at_path_input(%{"anything" => %{"at_path" => ["ssn"], "eq" => "123-45-6789"}})
+    end
+
+    test "naming the private attribute directly is rejected too" do
+      assert {:error, %Ash.Error.Invalid{}} =
+               read_at_path_input(%{"profile" => %{"ssn" => "123-45-6789"}})
+    end
+
+    test "get_path and access syntax in an expression given as input" do
+      assert {:error, %Ash.Error.Invalid{}} =
+               read_at_path_input(Ash.Expr.expr(get_path(profile, [:ssn]) == "123-45-6789"))
+
+      assert {:error, %Ash.Error.Invalid{}} =
+               read_at_path_input(Ash.Expr.expr(profile[:ssn] == "123-45-6789"))
+
+      assert {:error, %Ash.Error.Invalid{}} =
+               read_at_path_input(Ash.Expr.expr(profile[:address][:door_code] == "1111"))
+    end
+  end
+
+  describe "at_path input: public keys still work" do
+    setup :seed_at_path_people
+
+    test "a public attribute of an embedded resource" do
+      assert {:ok, ["alice"]} =
+               at_path_names(
+                 read_at_path_input(%{"profile" => %{"at_path" => ["bio"], "eq" => "alice bio"}})
+               )
+    end
+
+    test "a public attribute of a nested embedded resource" do
+      assert {:ok, ["alice"]} =
+               at_path_names(
+                 read_at_path_input(%{
+                   "profile" => %{"at_path" => ["address", "city"], "eq" => "Springfield"}
+                 })
+               )
+    end
+
+    test "fields of a map with field constraints" do
+      assert {:ok, ["bob"]} =
+               at_path_names(
+                 read_at_path_input(%{"settings" => %{"at_path" => ["token"], "eq" => "bob"}})
+               )
+    end
+
+    test "keys of a map without field constraints" do
+      assert {:ok, ["alice"]} =
+               at_path_names(
+                 read_at_path_input(%{"extra" => %{"at_path" => ["anything"], "eq" => "alice"}})
+               )
+    end
+
+    test "get_path and access syntax in an expression given as input" do
+      assert {:ok, ["alice"]} =
+               at_path_names(
+                 read_at_path_input(Ash.Expr.expr(get_path(profile, [:bio]) == "alice bio"))
+               )
+
+      assert {:ok, ["bob"]} =
+               at_path_names(
+                 read_at_path_input(Ash.Expr.expr(profile[:address][:city] == "Shelbyville"))
+               )
+    end
+  end
+
+  describe "at_path input: not" do
+    setup :seed_at_path_people
+
+    test "applies the outer at_path to the negated predicates" do
+      assert {:ok, ["bob"]} =
+               at_path_names(
+                 read_at_path_input(%{
+                   "profile" => %{"at_path" => ["bio"], "not" => %{"eq" => "alice bio"}}
+                 })
+               )
+
+      assert {:ok, ["bob"]} =
+               at_path_names(
+                 read_at_path_input(profile: [at_path: [:bio], not: [eq: "alice bio"]])
+               )
+
+      assert {:ok, ["bob"]} =
+               at_path_names(
+                 read_at_path_input(%{"profile" => %{"at_path" => ["bio"], "not" => "alice bio"}})
+               )
+    end
+
+    test "an at_path inside not is relative to the outer one" do
+      assert {:ok, ["bob"]} =
+               at_path_names(
+                 read_at_path_input(%{
+                   "profile" => %{
+                     "at_path" => ["address"],
+                     "not" => %{"at_path" => ["city"], "eq" => "Springfield"}
+                   }
+                 })
+               )
+    end
+
+    test "rejects private keys" do
+      assert {:error, %Ash.Error.Invalid{}} =
+               read_at_path_input(%{
+                 "profile" => %{"at_path" => ["ssn"], "not" => %{"eq" => "123-45-6789"}}
+               })
+
+      assert {:error, %Ash.Error.Invalid{}} =
+               read_at_path_input(%{
+                 "profile" => %{"not" => %{"at_path" => ["ssn"], "eq" => "123-45-6789"}}
+               })
+
+      assert {:error, %Ash.Error.Invalid{}} =
+               read_at_path_input(%{
+                 "profile" => %{
+                   "at_path" => ["address"],
+                   "not" => %{"at_path" => ["door_code"], "eq" => "1111"}
+                 }
+               })
+    end
+
+    test "without at_path is unchanged" do
+      assert {:ok, ["bob"]} =
+               at_path_names(read_at_path_input(%{"name" => %{"not" => %{"eq" => "alice"}}}))
+
+      assert {:ok, ["bob"]} = at_path_names(read_at_path_input(%{"name" => %{"not" => "alice"}}))
+      assert {:ok, ["bob"]} = at_path_names(read_at_path_input(name: [not: [eq: "alice"]]))
+    end
+  end
+
+  describe "at_path in trusted filters" do
+    setup :seed_at_path_people
+
+    test "can use private keys" do
+      assert ["alice"] =
+               AtPathPerson
+               |> Ash.Query.filter(get_path(profile, [:ssn]) == "123-45-6789")
+               |> Ash.read!()
+               |> Enum.map(& &1.name)
+    end
+  end
 end
