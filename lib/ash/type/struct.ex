@@ -341,9 +341,10 @@ defmodule Ash.Type.Struct do
     if is_struct(sample, resource) do
       load_names = load_top_level_names(load)
 
+      # Private fields are kept, because `apply_field_level_auth` decides whether
+      # they are covered by field policies, based on the resource's `private_fields`.
       resource
       |> Ash.Resource.Info.fields([:attributes, :calculations, :aggregates])
-      |> Enum.filter(& &1.public?)
       |> Enum.map(& &1.name)
       |> Enum.filter(&(Ash.Resource.loaded?(sample, &1) and &1 not in load_names))
     else

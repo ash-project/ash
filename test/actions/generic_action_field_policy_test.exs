@@ -342,6 +342,94 @@ defmodule Ash.Test.Actions.GenericActionFieldPolicyTest do
     end
   end
 
+  defmodule HiddenPrivateReport do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private?(true)
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :title, :string, public?: true
+      attribute :internal_code, :string, public?: false
+    end
+
+    policies do
+      policy always() do
+        authorize_if always()
+      end
+    end
+
+    field_policies do
+      private_fields :hide
+
+      field_policy :title do
+        authorize_if always()
+      end
+    end
+
+    actions do
+      defaults [:read, create: [:title, :internal_code]]
+
+      action :latest, :struct do
+        constraints instance_of: __MODULE__
+
+        run fn _input, _ctx ->
+          with {:ok, [record]} <- Ash.read(__MODULE__, authorize?: false) do
+            {:ok, record}
+          end
+        end
+      end
+
+      action :all, {:array, :struct} do
+        constraints items: [instance_of: __MODULE__]
+
+        run fn _input, _ctx ->
+          Ash.read(__MODULE__, authorize?: false)
+        end
+      end
+    end
+  end
+
+  describe "private fields with `private_fields :hide`" do
+    setup do
+      HiddenPrivateReport
+      |> Ash.Changeset.for_create(:create, %{title: "Q1", internal_code: "X-42"})
+      |> Ash.create!(authorize?: false)
+
+      :ok
+    end
+
+    test "a read hides the private field" do
+      assert [%{internal_code: %Ash.ForbiddenField{}}] =
+               Ash.read!(HiddenPrivateReport, actor: %{admin: false})
+    end
+
+    test "a generic action returning a record hides the private field" do
+      {:ok, report} =
+        HiddenPrivateReport
+        |> Ash.ActionInput.for_action(:latest, %{}, actor: %{admin: false})
+        |> Ash.run_action()
+
+      assert report.title == "Q1"
+      assert %Ash.ForbiddenField{field: :internal_code} = report.internal_code
+    end
+
+    test "a generic action returning a list hides the private field" do
+      {:ok, [report]} =
+        HiddenPrivateReport
+        |> Ash.ActionInput.for_action(:all, %{}, actor: %{admin: false})
+        |> Ash.run_action()
+
+      assert %Ash.ForbiddenField{field: :internal_code} = report.internal_code
+    end
+  end
+
   describe "load passed via Ash.run_action/2 opts" do
     test "non-admin sees admin_note scrubbed when load: is passed to run_action" do
       {:ok, report} =
