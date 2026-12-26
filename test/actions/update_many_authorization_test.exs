@@ -180,6 +180,48 @@ defmodule Ash.Test.Actions.UpdateManyAuthorizationTest do
     end
   end
 
+  # Anyone may read or update a post, but only admins see `secret` and only the owner sees
+  # `owner_notes`.
+  defmodule FieldPolicyPost do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Domain,
+      data_layer: RecordingDataLayer,
+      authorizers: [Ash.Policy.Authorizer]
+
+    actions do
+      defaults [:read, update: [:body]]
+    end
+
+    attributes do
+      attribute :id, :integer, primary_key?: true, allow_nil?: false, public?: true
+      attribute :owner_id, :string, allow_nil?: false, public?: true
+      attribute :body, :string, public?: true
+      attribute :secret, :string, public?: true
+      attribute :owner_notes, :string, public?: true
+    end
+
+    policies do
+      policy always() do
+        authorize_if always()
+      end
+    end
+
+    field_policies do
+      field_policy :secret do
+        authorize_if actor_attribute_equals(:admin, true)
+      end
+
+      field_policy :owner_notes do
+        authorize_if expr(owner_id == ^actor(:id))
+      end
+
+      field_policy :* do
+        authorize_if always()
+      end
+    end
+  end
+
   test "an atomic update_many merges the policy filter into each changeset's filter" do
     record = struct(Post, id: 1, owner_id: "me", body: "before")
 
@@ -315,6 +357,65 @@ defmodule Ash.Test.Actions.UpdateManyAuthorizationTest do
         )
 
       assert result.records == []
+    end
+  end
+
+  describe "field policies on returned records" do
+    setup do
+      %{
+        record:
+          struct(FieldPolicyPost,
+            id: 1,
+            owner_id: "owner",
+            body: "before",
+            secret: "s3cret",
+            owner_notes: "notes"
+          )
+      }
+    end
+
+    for strategy <- [[:atomic], [:atomic_batches]] do
+      test "hide forbidden fields from the actor with strategy #{inspect(strategy)}", %{
+        record: record
+      } do
+        result =
+          Ash.update_many([{record, %{body: "after"}}], FieldPolicyPost, :update,
+            actor: %{id: "someone else", admin: false},
+            authorize?: true,
+            strategy: unquote(strategy),
+            return_records?: true,
+            return_errors?: true
+          )
+
+        assert [updated] = result.records
+        assert updated.body == "after"
+        assert %Ash.ForbiddenField{field: :secret} = updated.secret
+        assert %Ash.ForbiddenField{field: :owner_notes} = updated.owner_notes
+      end
+    end
+
+    test "show fields the actor may see", %{record: record} do
+      result =
+        Ash.update_many([{record, %{body: "after"}}], FieldPolicyPost, :update,
+          actor: %{id: "owner", admin: true},
+          authorize?: true,
+          return_records?: true,
+          return_errors?: true
+        )
+
+      assert [%{body: "after", secret: "s3cret", owner_notes: "notes"}] = result.records
+    end
+
+    test "are not applied without authorization", %{record: record} do
+      result =
+        Ash.update_many([{record, %{body: "after"}}], FieldPolicyPost, :update,
+          actor: %{id: "someone else", admin: false},
+          authorize?: false,
+          return_records?: true,
+          return_errors?: true
+        )
+
+      assert [%{body: "after", secret: "s3cret", owner_notes: "notes"}] = result.records
     end
   end
 

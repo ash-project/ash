@@ -148,10 +148,54 @@ defmodule Ash.Actions.Update.UpdateMany do
   defp run_atomic(resource, action, pkey, atomic, opts) do
     case authorize_atomic(resource, atomic, opts) do
       {:ok, atomic} ->
-        do_run_atomic(resource, action, pkey, atomic, opts)
+        {records, errors, notifications} = do_run_atomic(resource, action, pkey, atomic, opts)
+
+        case load_returned_records(records, resource, action, opts) do
+          {:ok, records} ->
+            {records, errors, notifications}
+
+          {:error, error} ->
+            Ash.DataLayer.rollback(resource, Ash.Error.to_ash_error(error))
+        end
 
       {:error, error} ->
         {[], [Ash.Error.to_ash_error(error)], []}
+    end
+  end
+
+  # The data layer returns every attribute of the rows it wrote. They are loaded the way
+  # `Ash.bulk_update` loads the records it returns, so that field policies hide the fields the
+  # actor may not see, and then only the selected attributes are kept.
+  defp load_returned_records([], _resource, _action, _opts), do: {:ok, []}
+
+  defp load_returned_records(records, resource, action, opts) do
+    if opts[:return_records?] do
+      load =
+        List.wrap(
+          opts[:select] ||
+            resource |> Ash.Resource.Info.public_attributes() |> Enum.map(& &1.name)
+        )
+
+      select =
+        List.wrap(
+          opts[:select] ||
+            MapSet.to_list(Ash.Resource.Info.selected_by_default_attribute_names(resource))
+        )
+
+      records
+      |> Ash.load(load,
+        domain: opts[:domain],
+        actor: opts[:actor],
+        tenant: opts[:tenant],
+        authorize?: opts[:authorize?],
+        tracer: opts[:tracer],
+        context: opts[:context] || %{},
+        reuse_values?: true,
+        action: Ash.Resource.Info.primary_action(resource, :read) || action
+      )
+      |> Ash.Actions.Helpers.select(%{resource: resource, select: select})
+    else
+      {:ok, records}
     end
   end
 
