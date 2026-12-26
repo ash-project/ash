@@ -1227,8 +1227,44 @@ defmodule Ash.Actions.Helpers do
         _, record ->
           record
       end)
+      |> refer_forbidden_keyset(record, query_or_changeset)
     end
   end
+
+  # The keyset of a record is built before its fields are restricted, so it can hold a
+  # value that has just been hidden from the actor. Only a record that had a field
+  # hidden can hold one.
+  defp refer_forbidden_keyset(
+         %{__metadata__: %{keyset: keyset}} = restricted,
+         original,
+         %Ash.Query{} = query
+       )
+       when not is_nil(keyset) do
+    if any_field_hidden?(original) do
+      [restricted] =
+        Ash.Page.Keyset.refer_forbidden(
+          [restricted],
+          query.resource,
+          query.sort,
+          query.sort_input_indices
+        )
+
+      restricted
+    else
+      restricted
+    end
+  end
+
+  defp refer_forbidden_keyset(restricted, _original, _query_or_changeset), do: restricted
+
+  defp any_field_hidden?(%{calculations: calculations}) when is_map(calculations) do
+    Enum.any?(calculations, fn
+      {{:__ash_fields_are_visible__, _fields}, visible?} -> !visible?
+      _ -> false
+    end)
+  end
+
+  defp any_field_hidden?(_record), do: false
 
   defp replace_dynamic_loads(record, _, :aggregate, _), do: record
 

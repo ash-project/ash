@@ -730,7 +730,7 @@ defmodule Ash.Actions.PaginationTest do
       end)
     end
 
-    test "keysets are signed with the secret" do
+    test "keysets are encrypted with the secret" do
       put_keyset_signing_secret("secret")
 
       %{results: [record]} =
@@ -739,9 +739,10 @@ defmodule Ash.Actions.PaginationTest do
         |> Ash.read!(action: :keyset, page: [limit: 1])
 
       message = :erlang.term_to_binary([record.name, record.id])
+      bytes = Base.decode64!(record.__metadata__.keyset)
 
-      assert Base.decode64!(record.__metadata__.keyset) ==
-               :crypto.mac(:hmac, :sha256, "secret", message) <> message
+      refute bytes =~ message
+      refute bytes == :crypto.mac(:hmac, :sha256, "secret", message) <> message
     end
 
     test "signed keysets are not limited by max_keyset_byte_size" do
@@ -1437,5 +1438,216 @@ defmodule Ash.Actions.PaginationTest do
         Application.delete_env(:ash, :max_keyset_byte_size)
       end
     end)
+  end
+
+  # Keysets are built before field policies run, so they must not reveal a value of a field
+  # hidden by a field policy, or one of a field that isn't public.
+  defmodule Employee do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :name, :string, public?: true, allow_nil?: false
+      attribute :salary, :integer, public?: true, allow_nil?: false
+      attribute :rank, :integer, allow_nil?: false
+    end
+
+    calculations do
+      calculate :salary_for_actor, :integer, expr(salary + ^actor(:bonus)) do
+        public? true
+      end
+    end
+
+    actions do
+      defaults [:destroy, create: [:name, :salary, :rank]]
+
+      read :read do
+        primary? true
+        pagination keyset?: true, required?: false
+      end
+    end
+
+    policies do
+      policy always() do
+        authorize_if always()
+      end
+    end
+
+    field_policies do
+      # an actor only sees their own salary
+      field_policy [:salary, :salary_for_actor] do
+        authorize_if expr(name == ^actor(:name))
+      end
+
+      field_policy :* do
+        authorize_if always()
+      end
+    end
+  end
+
+  defp create_employees(_context) do
+    for {name, salary, rank} <- [{"a", 50_000, 3}, {"b", 123_456, 1}, {"c", 99_999, 2}] do
+      Ash.create!(Employee, %{name: name, salary: salary, rank: rank}, authorize?: false)
+    end
+
+    :ok
+  end
+
+  @actor %{name: "a", bonus: 0}
+
+  defp page(query, page_opts, actor \\ @actor) do
+    Ash.read!(query, actor: actor, page: page_opts)
+  end
+
+  # every page of one record, following `after` keysets
+  defp names_by_page(query, actor \\ @actor) do
+    Stream.unfold(page(query, [limit: 1], actor), fn
+      nil ->
+        nil
+
+      %{results: []} ->
+        nil
+
+      %{results: [record], more?: more?} ->
+        next =
+          if more?, do: page(query, [limit: 1, after: record.__metadata__.keyset], actor)
+
+        {record, next}
+    end)
+    |> Enum.map(& &1.name)
+  end
+
+  defp decode_json(keyset), do: keyset |> Base.decode64!() |> Jason.decode!()
+
+  describe "keyset secrecy without a signing secret" do
+    setup :create_employees
+
+    test "a keyset sorted by a public field holds its values" do
+      %{results: [record]} = page(Ash.Query.sort(Employee, name: :asc), limit: 1)
+      assert decode_json(record.__metadata__.keyset) == ["a", record.id]
+    end
+
+    test "a keyset never holds a value hidden by a field policy" do
+      %{results: records} = page(Ash.Query.sort(Employee, salary: :desc), limit: 3)
+
+      for record <- records do
+        decoded = decode_json(record.__metadata__.keyset)
+
+        if record.name == "a" do
+          assert decoded == [50_000, record.id]
+        else
+          assert %Ash.ForbiddenField{} = record.salary
+          assert decoded == %{"ref" => [record.id]}
+        end
+      end
+    end
+
+    test "pages sorted by a field hidden by a field policy follow each other" do
+      assert names_by_page(Ash.Query.sort(Employee, salary: :desc)) == ["b", "c", "a"]
+      assert names_by_page(Ash.Query.sort(Employee, salary: :asc)) == ["a", "c", "b"]
+    end
+
+    test "a keyset never holds the value of a field that isn't public" do
+      %{results: records} = page(Ash.Query.sort(Employee, rank: :asc), limit: 3)
+
+      for record <- records do
+        assert decode_json(record.__metadata__.keyset) == %{"ref" => [record.id]}
+      end
+    end
+
+    test "pages sorted by a field that isn't public follow each other" do
+      assert names_by_page(Ash.Query.sort(Employee, rank: :asc)) == ["b", "c", "a"]
+    end
+
+    test "a keyset sorted by an expression over a field that isn't public refers to its record" do
+      query = Ash.Query.sort(Employee, [{Ash.Sort.expr_sort(rank * -1, :integer), :asc}])
+      %{results: [record | _]} = page(query, limit: 3)
+
+      assert decode_json(record.__metadata__.keyset) == %{"ref" => [record.id]}
+      assert names_by_page(query) == ["a", "c", "b"]
+    end
+
+    test "pages sorted by a calculation are computed with the inputs of the read" do
+      query = Ash.Query.sort(Employee, salary_for_actor: :desc)
+      actor = %{name: "a", bonus: 7}
+
+      %{results: records} = page(query, [limit: 3], actor)
+      assert Enum.any?(records, &match?(%{__metadata__: %{keyset: _}}, &1))
+      assert names_by_page(query, actor) == ["b", "c", "a"]
+    end
+
+    test "a keyset that refers to a deleted record is rejected" do
+      %{results: [record]} = page(Ash.Query.sort(Employee, rank: :asc), limit: 1)
+      Ash.destroy!(record, authorize?: false)
+
+      assert_raise Ash.Error.Invalid, ~r/Invalid value provided as a keyset/, fn ->
+        page(Ash.Query.sort(Employee, rank: :asc),
+          limit: 1,
+          after: record.__metadata__.keyset
+        )
+      end
+    end
+
+    test "a keyset that refers to a record that doesn't exist is rejected" do
+      keyset = Base.encode64(Jason.encode!(%{"ref" => [Ash.UUID.generate()]}))
+
+      assert_raise Ash.Error.Invalid, ~r/Invalid value provided as a keyset/, fn ->
+        page(Ash.Query.sort(Employee, rank: :asc), limit: 1, after: keyset)
+      end
+    end
+  end
+
+  describe "keyset secrecy with a signing secret" do
+    setup :create_employees
+
+    setup do
+      put_keyset_signing_secret("secret")
+    end
+
+    test "keysets are encrypted" do
+      %{results: records} = page(Ash.Query.sort(Employee, salary: :desc), limit: 3)
+
+      for record <- records do
+        bytes = Base.decode64!(record.__metadata__.keyset)
+        refute bytes =~ :erlang.term_to_binary(record.id)
+        refute bytes =~ :erlang.term_to_binary(123_456)
+        refute bytes =~ :erlang.term_to_binary(99_999)
+      end
+    end
+
+    test "pages sorted by fields the actor may not see follow each other" do
+      assert names_by_page(Ash.Query.sort(Employee, salary: :desc)) == ["b", "c", "a"]
+      assert names_by_page(Ash.Query.sort(Employee, rank: :asc)) == ["b", "c", "a"]
+    end
+
+    test "a keyset that is only signed is still accepted" do
+      %{results: [first, second | _]} = page(Ash.Query.sort(Employee, name: :asc), limit: 3)
+
+      message = :erlang.term_to_binary([first.name, first.id])
+      signed = Base.encode64(:crypto.mac(:hmac, :sha256, "secret", message) <> message)
+
+      assert %{results: [%{id: id}]} =
+               page(Ash.Query.sort(Employee, name: :asc), limit: 1, after: signed)
+
+      assert id == second.id
+    end
+
+    test "a tampered keyset is rejected" do
+      %{results: [record]} = page(Ash.Query.sort(Employee, name: :asc), limit: 1)
+      <<head::binary-size(20), byte, rest::binary>> = Base.decode64!(record.__metadata__.keyset)
+      tampered = Base.encode64(<<head::binary, Bitwise.bxor(byte, 1), rest::binary>>)
+
+      assert_raise Ash.Error.Invalid, ~r/Invalid value provided as a keyset/, fn ->
+        page(Ash.Query.sort(Employee, name: :asc), limit: 1, after: tampered)
+      end
+    end
   end
 end
