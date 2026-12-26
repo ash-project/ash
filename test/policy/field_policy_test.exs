@@ -469,6 +469,148 @@ defmodule Ash.Test.Policy.FieldPolicyTest do
     end
   end
 
+  describe "private fields in records returned by bulk and atomic actions" do
+    defmodule LazySecret do
+      @moduledoc false
+      use Ash.Resource,
+        domain: Ash.Test.Domain,
+        data_layer: Ash.DataLayer.Ets,
+        authorizers: [Ash.Policy.Authorizer]
+
+      ets do
+        private? true
+      end
+
+      actions do
+        defaults [:read, :destroy, create: [:name, :secret, :lazy_secret], update: [:name]]
+
+        update :atomic_update do
+          change atomic_update(:name, expr(name <> "!"))
+        end
+      end
+
+      attributes do
+        uuid_primary_key :id
+        attribute :name, :string, public?: true
+        attribute :secret, :string, public?: false
+        # the data layer can return it although it isn't selected by default
+        attribute :lazy_secret, :string, public?: false, select_by_default?: false
+      end
+
+      policies do
+        policy always() do
+          authorize_if always()
+        end
+      end
+
+      field_policies do
+        private_fields :include
+
+        field_policy [:secret, :lazy_secret] do
+          authorize_if actor_attribute_equals(:role, :admin)
+        end
+
+        field_policy :name do
+          authorize_if always()
+        end
+      end
+    end
+
+    @input %{name: "name", secret: "secret", lazy_secret: "lazy secret"}
+
+    defp seed_lazy_secret, do: Ash.create!(LazySecret, @input, authorize?: false)
+
+    defp assert_hidden(record, label) do
+      for field <- [:secret, :lazy_secret] do
+        assert match?(%Ash.ForbiddenField{field: ^field}, Map.get(record, field)) or
+                 match?(%Ash.NotLoaded{}, Map.get(record, field)),
+               "#{label} returned #{field}: #{inspect(Map.get(record, field))}"
+      end
+    end
+
+    test "bulk update hides private fields that field policies hide" do
+      for strategy <- [:atomic, :atomic_batches, :stream] do
+        record = seed_lazy_secret()
+
+        assert %Ash.BulkResult{records: [result]} =
+                 LazySecret
+                 |> Ash.Query.filter(id == ^record.id)
+                 |> Ash.bulk_update!(:update, %{name: "updated"},
+                   actor: %{role: :user},
+                   authorize?: true,
+                   return_records?: true,
+                   strategy: strategy
+                 )
+
+        assert_hidden(result, "bulk update (#{strategy})")
+      end
+    end
+
+    test "atomic update of a record hides private fields that field policies hide" do
+      result =
+        seed_lazy_secret()
+        |> Ash.Changeset.for_update(:atomic_update, %{}, actor: %{role: :user}, authorize?: true)
+        |> Ash.update!()
+
+      assert_hidden(result, "atomic update")
+    end
+
+    test "bulk destroy hides private fields that field policies hide" do
+      for strategy <- [:atomic, :atomic_batches, :stream] do
+        record = seed_lazy_secret()
+
+        assert %Ash.BulkResult{records: [result]} =
+                 LazySecret
+                 |> Ash.Query.filter(id == ^record.id)
+                 |> Ash.bulk_destroy!(:destroy, %{},
+                   actor: %{role: :user},
+                   authorize?: true,
+                   return_records?: true,
+                   strategy: strategy
+                 )
+
+        assert_hidden(result, "bulk destroy (#{strategy})")
+      end
+    end
+
+    test "bulk create hides private fields that field policies hide" do
+      assert %Ash.BulkResult{records: [result]} =
+               Ash.bulk_create!([@input], LazySecret, :create,
+                 actor: %{role: :user},
+                 authorize?: true,
+                 return_records?: true
+               )
+
+      assert_hidden(result, "bulk create")
+
+      assert %Ash.BulkResult{records: [result]} =
+               Ash.bulk_create!([@input], LazySecret, :create,
+                 actor: %{role: :user},
+                 authorize?: true,
+                 return_records?: true,
+                 select: [:name]
+               )
+
+      assert_hidden(result, "bulk create with a select")
+    end
+
+    test "an actor that field policies allow still sees the private fields" do
+      record = seed_lazy_secret()
+
+      assert %Ash.BulkResult{records: [result]} =
+               LazySecret
+               |> Ash.Query.filter(id == ^record.id)
+               |> Ash.bulk_update!(:update, %{name: "updated"},
+                 actor: %{role: :admin},
+                 authorize?: true,
+                 return_records?: true
+               )
+
+      assert result.secret == "secret"
+      refute match?(%Ash.ForbiddenField{}, result.lazy_secret)
+    end
+  end
+
   describe "filters" do
     test "filters are replaced with the appropriate field policies", %{
       representative: representative,

@@ -1103,6 +1103,34 @@ defmodule Ash.Actions.Helpers do
     end)
   end
 
+  @doc false
+  # The attributes to load onto the records a bulk action wrote. The data layer can
+  # return attributes beyond the select, e.g. one that isn't selected by default, so
+  # every attribute a record holds is loaded too. Field policies only apply to the
+  # attributes the load selects, and any other attribute would be returned unchecked.
+  def written_records_select(resource, records, select) do
+    select =
+      if select do
+        List.wrap(select)
+      else
+        resource |> Ash.Resource.Info.public_attributes() |> Enum.map(& &1.name)
+      end
+
+    held =
+      case records do
+        [record | _] ->
+          resource
+          |> Ash.Resource.Info.attributes()
+          |> Enum.map(& &1.name)
+          |> Enum.filter(&Ash.Resource.selected?(record, &1))
+
+        [] ->
+          []
+      end
+
+    Enum.uniq(select ++ held)
+  end
+
   defp select_selected(query, []), do: query
 
   defp select_selected(query, result) do

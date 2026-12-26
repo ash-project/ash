@@ -2696,12 +2696,7 @@ defmodule Ash.Actions.Destroy.Bulk do
   end
 
   defp load_data(records, domain, resource, changeset, opts) do
-    select =
-      if changeset.select do
-        List.wrap(changeset.select)
-      else
-        resource |> Ash.Resource.Info.public_attributes() |> Enum.map(& &1.name)
-      end
+    select = Ash.Actions.Helpers.written_records_select(resource, records, changeset.select)
 
     context = Ash.Actions.Helpers.reload_context(changeset.context)
 

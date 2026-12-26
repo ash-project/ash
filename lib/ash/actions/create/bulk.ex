@@ -1772,12 +1772,7 @@ defmodule Ash.Actions.Create.Bulk do
     # Load records if we need them for return_records? OR for notifications
     loaded_records =
       if opts[:return_records?] || need_notifications? do
-        select =
-          if opts[:select] do
-            List.wrap(opts[:select])
-          else
-            resource |> Ash.Resource.Info.public_attributes() |> Enum.map(& &1.name)
-          end
+        select = Ash.Actions.Helpers.written_records_select(resource, records, opts[:select])
 
         load_context =
           opts[:context]

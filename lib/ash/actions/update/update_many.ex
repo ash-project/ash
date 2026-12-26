@@ -164,17 +164,14 @@ defmodule Ash.Actions.Update.UpdateMany do
   end
 
   # The data layer returns every attribute of the rows it wrote. They are loaded the way
-  # `Ash.bulk_update` loads the records it returns, so that field policies hide the fields the
-  # actor may not see, and then only the selected attributes are kept.
+  # `Ash.bulk_update` loads the records it returns, including every attribute the records
+  # hold, so that field policies hide the fields the actor may not see, and then only the
+  # selected attributes are kept.
   defp load_returned_records([], _resource, _action, _opts), do: {:ok, []}
 
   defp load_returned_records(records, resource, action, opts) do
     if opts[:return_records?] do
-      load =
-        List.wrap(
-          opts[:select] ||
-            resource |> Ash.Resource.Info.public_attributes() |> Enum.map(& &1.name)
-        )
+      load = Ash.Actions.Helpers.written_records_select(resource, records, opts[:select])
 
       select =
         List.wrap(
