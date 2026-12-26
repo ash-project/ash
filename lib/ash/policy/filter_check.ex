@@ -64,16 +64,6 @@ defmodule Ash.Policy.FilterCheck do
         []
       end
 
-      def strict_check(nil, authorizer, opts) do
-        opts = Keyword.put_new(opts, :resource, authorizer.resource)
-
-        if Ash.Expr.template_references_actor?(filter(nil, authorizer, opts)) do
-          {:ok, false}
-        else
-          try_strict_check(nil, authorizer, opts)
-        end
-      end
-
       def strict_check(actor, authorizer, opts) do
         try_strict_check(actor, authorizer, opts)
       end

@@ -289,4 +289,123 @@ defmodule Ash.Test.Policy.FilterConditionTest do
              |> Ash.Query.for_read(:read, %{}, actor: nil, authorize?: true)
              |> Ash.read!()
   end
+
+  # A `nil` actor must not get more access than an actor whose fields are `nil`. A filter
+  # check that references the actor used to be decided as `false` up front for a `nil`
+  # actor, which refuses under `authorize_if` but authorizes under `forbid_if` and
+  # `authorize_unless`.
+  defmodule Doc do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Ash.Test.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :title, :string, public?: true
+      attribute :private, :boolean, public?: true, default: false
+      attribute :owner_id, :uuid, public?: true
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, :destroy, :create, :update]
+
+      update :update_unless do
+        accept [:title]
+      end
+    end
+
+    policies do
+      policy action_type(:create) do
+        authorize_if always()
+      end
+
+      policy action_type(:read) do
+        forbid_if expr(private == true and owner_id != ^actor(:id))
+        authorize_if always()
+      end
+
+      policy action(:update) do
+        forbid_if expr(owner_id != ^actor(:id))
+        authorize_if always()
+      end
+
+      policy action(:update_unless) do
+        authorize_unless expr(owner_id != ^actor(:id))
+      end
+
+      policy action_type(:destroy) do
+        forbid_if expr(owner_id != ^actor(:id))
+        authorize_if always()
+      end
+    end
+  end
+
+  defp create_docs(_context) do
+    owner_id = Ash.UUID.generate()
+
+    public = Ash.create!(Doc, %{title: "public", owner_id: owner_id}, authorize?: false)
+
+    private =
+      Ash.create!(Doc, %{title: "private", private: true, owner_id: owner_id}, authorize?: false)
+
+    %{public: public, private: private, owner_id: owner_id}
+  end
+
+  for {label, actor} <- [
+        {"a nil actor", quote(do: nil)},
+        {"an actor with a nil id", quote(do: %{id: nil})},
+        {"another actor", quote(do: %{id: Ash.UUID.generate()})}
+      ] do
+    describe "nil actor filter checks: #{label}" do
+      setup :create_docs
+
+      test "does not read a private record through forbid_if", %{public: public} do
+        assert [%{id: id}] = Ash.read!(Doc, actor: unquote(actor))
+        assert id == public.id
+      end
+
+      test "cannot update a record through forbid_if", %{private: private} do
+        assert {:error, %Ash.Error.Forbidden{}} =
+                 private
+                 |> Ash.Changeset.for_update(:update, %{title: "pwned"}, actor: unquote(actor))
+                 |> Ash.update()
+      end
+
+      test "cannot update a record through authorize_unless", %{private: private} do
+        assert {:error, %Ash.Error.Forbidden{}} =
+                 private
+                 |> Ash.Changeset.for_update(:update_unless, %{title: "pwned"},
+                   actor: unquote(actor)
+                 )
+                 |> Ash.update()
+      end
+
+      test "cannot destroy a record through forbid_if", %{private: private} do
+        assert {:error, %Ash.Error.Forbidden{}} = Ash.destroy(private, actor: unquote(actor))
+      end
+    end
+  end
+
+  describe "nil actor filter checks: the owner" do
+    setup :create_docs
+
+    test "can read, update and destroy", %{private: private, owner_id: owner_id} do
+      actor = %{id: owner_id}
+      assert length(Ash.read!(Doc, actor: actor)) == 2
+
+      assert {:ok, _} =
+               private
+               |> Ash.Changeset.for_update(:update_unless, %{title: "mine"}, actor: actor)
+               |> Ash.update()
+
+      assert :ok = Ash.destroy(private, actor: actor)
+    end
+  end
 end

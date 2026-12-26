@@ -56,6 +56,11 @@ defmodule Ash.Test.Support.PolicySimple.Car do
       authorize_if never()
     end
 
+    # decided statically without an actor, so the read is filtered with `false`
+    policy action(:with_pagination) do
+      authorize_if expr(^actor(:admin) == true)
+    end
+
     policy action_type([:update, :destroy]) do
       authorize_if expr(exists(users, id == ^actor(:id)))
     end
