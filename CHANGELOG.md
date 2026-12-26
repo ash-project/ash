@@ -8,6 +8,93 @@ SPDX-License-Identifier: MIT
 
 <!-- changelog -->
 
+## [v3.43.0](https://github.com/ash-project/ash/compare/v3.42.1...v3.43.0) (2026-12-26)
+
+
+
+
+### Features:
+
+* add `required` builtin validation by [@zachdaniel](https://github.com/zachdaniel) [(#3224)](https://github.com/ash-project/ash/pull/3224)
+
+* dump ranges to embedded and cast them back by [@maennchen](https://github.com/maennchen) [(#3231)](https://github.com/ash-project/ash/pull/3231)
+
+* reject relationships that join on attributes with unstable storage by [@maennchen](https://github.com/maennchen)
+
+* check parent and nested exists expressions for unstable storage by [@maennchen](https://github.com/maennchen)
+
+* treat aggregate results with unstable storage like unstable attributes by [@maennchen](https://github.com/maennchen)
+
+* derive the storage stability of containers from their values by [@maennchen](https://github.com/maennchen)
+
+* reject identities, primary keys and tenant attributes with unstable storage by [@maennchen](https://github.com/maennchen)
+
+* keep expressions on attributes with unstable storage out of atomic writes by [@maennchen](https://github.com/maennchen)
+
+* restrict aggregates over attributes with unstable storage by [@maennchen](https://github.com/maennchen)
+
+* run expression calculations on attributes with unstable storage at runtime by [@maennchen](https://github.com/maennchen)
+
+* allow attributes with unstable storage in filters only in is_nil checks by [@maennchen](https://github.com/maennchen)
+
+* add storage_stability type callback by [@maennchen](https://github.com/maennchen)
+
+* add cast_from_untrusted_embedded callback to Ash.Type by [@maennchen](https://github.com/maennchen) [(#3191)](https://github.com/ash-project/ash/pull/3191)
+
+* add `required` builtin validation by agustin2606 [(#3224)](https://github.com/ash-project/ash/pull/3224)
+
+### Bug Fixes:
+
+* [security] keep values hidden by field policies or private out of keysets. Set `config :ash, :keyset_signing_secret` to have keysets encrypted; without it, keysets sorted by such fields refer to their record, which the next page reads back ([CVE-2026-147603](https://cna.erlef.org/cves/CVE-2026-147603.html), [GHSA-5hwm-3jc5-p5wq](https://github.com/ash-project/ash/security/advisories/GHSA-5hwm-3jc5-p5wq)) by [@zachdaniel](https://github.com/zachdaniel)
+
+* [security] apply field policies to private fields of records returned as structs ([CVE-2026-154312](https://cna.erlef.org/cves/CVE-2026-154312.html), [GHSA-pcf2-cch2-ff94](https://github.com/ash-project/ash/security/advisories/GHSA-pcf2-cch2-ff94)) by [@zachdaniel](https://github.com/zachdaniel)
+
+* [security] apply field policies to every attribute of records returned by bulk actions ([CVE-2026-140865](https://cna.erlef.org/cves/CVE-2026-140865.html), [GHSA-35qg-5ggg-xq97](https://github.com/ash-project/ash/security/advisories/GHSA-35qg-5ggg-xq97)) by [@zachdaniel](https://github.com/zachdaniel)
+
+* [security] apply field policies to the records returned by atomic `Ash.update_many/4` ([CVE-2026-155842](https://cna.erlef.org/cves/CVE-2026-155842.html), [GHSA-pjjf-9wr5-2qg4](https://github.com/ash-project/ash/security/advisories/GHSA-pjjf-9wr5-2qg4)) by [@zachdaniel](https://github.com/zachdaniel)
+
+* [security] only allow public attributes in `at_path` and `get_path` filter input, and apply `at_path` under `not` ([CVE-2026-147785](https://cna.erlef.org/cves/CVE-2026-147785.html), [GHSA-6g69-v6gw-9j92](https://github.com/ash-project/ash/security/advisories/GHSA-6g69-v6gw-9j92)) by [@zachdaniel](https://github.com/zachdaniel)
+
+* [security] don't decide actor-referencing filter checks up front for a nil actor ([CVE-2026-133554](https://cna.erlef.org/cves/CVE-2026-133554.html), [GHSA-387c-69m2-f84c](https://github.com/ash-project/ash/security/advisories/GHSA-387c-69m2-f84c)) by [@zachdaniel](https://github.com/zachdaniel)
+
+* correct the keyset type in the Ash.Page.Keyset.filter/4 spec by Diogo Martins [(#3239)](https://github.com/ash-project/ash/pull/3239)
+
+* exclude upsert_keys when expanding :replace_all and :replace_all_except by [@MayCXC](https://github.com/MayCXC) [(#3237)](https://github.com/ash-project/ash/pull/3237)
+
+* respect `show_sensitive?` when inspecting records and query arguments by Rutgerdj [(#3238)](https://github.com/ash-project/ash/pull/3238)
+
+* pass actor and tenant to the related query built for field policies in input filters by [@zachdaniel](https://github.com/zachdaniel)
+
+* put range constraint error vars at the top level by [@maennchen](https://github.com/maennchen) [(#3233)](https://github.com/ash-project/ash/pull/3233)
+
+* declare a return type for each function signature by [@zachdaniel](https://github.com/zachdaniel) [(#3232)](https://github.com/ash-project/ash/pull/3232)
+
+* resolve the type of date_add with a duration by [@maennchen](https://github.com/maennchen) [(#3232)](https://github.com/ash-project/ash/pull/3232)
+
+* resolve the type of from_now with a duration by [@maennchen](https://github.com/maennchen) [(#3232)](https://github.com/ash-project/ash/pull/3232)
+
+* resolve the type of ago with a duration by [@maennchen](https://github.com/maennchen) [(#3232)](https://github.com/ash-project/ash/pull/3232)
+
+* resolve the range_contains point to the inner type by [@maennchen](https://github.com/maennchen) [(#3232)](https://github.com/ash-project/ash/pull/3232)
+
+* raise when comparing encrypted values that are not decrypted by [@maennchen](https://github.com/maennchen)
+
+* fail calculations with unstable storage that cannot run in Elixir by [@maennchen](https://github.com/maennchen)
+
+* find unstable storage even when an expression cannot be hydrated by [@maennchen](https://github.com/maennchen)
+
+* validate distinct sorts like sorts by [@maennchen](https://github.com/maennchen)
+
+* load unsigned keyset values with the decoder that matches their encoding by [@maennchen](https://github.com/maennchen) [(#3191)](https://github.com/ash-project/ash/pull/3191)
+
+* check the field policy of an aggregated field with the caller's context by [@zachdaniel](https://github.com/zachdaniel)
+
+* apply the `context` option of `Ash.can?` to a built query, changeset or action input by [@zachdaniel](https://github.com/zachdaniel)
+
+### Performance Improvements:
+
+* skip calculations that only use stable storage in the unstable storage check by [@maennchen](https://github.com/maennchen) [(#3163)](https://github.com/ash-project/ash/pull/3163)
+
 ## [v3.42.1](https://github.com/ash-project/ash/compare/v3.42.0...v3.42.1) (2026-12-15)
 
 
