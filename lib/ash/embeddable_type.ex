@@ -910,7 +910,11 @@ defmodule Ash.EmbeddableType do
         |> Ash.Query.load(left)
         |> case do
           %{valid?: true} = left ->
-            {:ok, Ash.Query.merge_query_load(left, right, context)}
+            # A merge that fails leaves its error on the merged query.
+            case Ash.Query.merge_query_load(left, right, context) do
+              %{valid?: true} = merged -> {:ok, merged}
+              merged -> {:error, Ash.Error.to_ash_error(merged.errors)}
+            end
 
           query ->
             {:error, Ash.Error.to_ash_error(query.errors)}
