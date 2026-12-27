@@ -8,6 +8,15 @@ SPDX-License-Identifier: MIT
 
 <!-- changelog -->
 
+## [v3.43.1](https://github.com/ash-project/ash/compare/v3.43.0...v3.43.1) (2026-12-27)
+
+
+
+
+### Bug Fixes:
+
+* pass shared context to field policies on records loaded through types by [@zachdaniel](https://github.com/zachdaniel)
+
 ## [v3.43.0](https://github.com/ash-project/ash/compare/v3.42.1...v3.43.0) (2026-12-26)
 
 
