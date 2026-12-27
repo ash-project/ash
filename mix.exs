@@ -73,7 +73,7 @@ defmodule Ash.MixProject do
         {".github/CONTRIBUTING.md", title: "Contributing to Ash"},
         "documentation/topics/about_ash/alternatives.md",
         "documentation/topics/development/project-structure.md",
-        "documentation/topics/development/working-with-llms.md",
+        "documentation/topics/development/working-with-ai.md",
         "documentation/topics/development/generators.md",
         "documentation/topics/development/error-handling.md",
         "documentation/topics/development/testing.md",
@@ -197,7 +197,10 @@ defmodule Ash.MixProject do
           """
         end
       end,
-      redirects: %{"contributing-to-ash" => "contributing"},
+      redirects: %{
+        "contributing-to-ash" => "contributing",
+        "working-with-llms" => "working-with-ai"
+      },
       groups_for_modules: [
         "Core API": [
           Ash,

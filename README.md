@@ -59,7 +59,7 @@ bar to find relevant reference information. Place the text `dsl` before your sea
 - [Project Structure](documentation/topics/development/project-structure.md)
 - [Generators](documentation/topics/development/generators.md)
 - [Testing](documentation/topics/development/testing.md)
-- [Working with LLM Assistance](documentation/topics/development/working-with-llms.md)
+- [Working with AI](documentation/topics/development/working-with-ai.md)
 - [Development Utilities](documentation/topics/development/development-utilities.md)
 - [Backwards Compatibility Config](documentation/topics/development/backwards-compatibility-config.md)
 - [Upgrading to 3.0](documentation/topics/development/upgrading-to-3.0.md)
