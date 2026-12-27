@@ -430,6 +430,185 @@ defmodule Ash.Test.Actions.GenericActionFieldPolicyTest do
     end
   end
 
+  defmodule SharedRoleCheck do
+    @moduledoc false
+    use Ash.Policy.FilterCheck
+
+    @impl true
+    def describe(opts), do: "role in the shared context is #{opts[:role]}"
+
+    @impl true
+    def filter(_actor, authorizer, opts) do
+      authorizer.subject.context[:shared][:role] == opts[:role]
+    end
+  end
+
+  defmodule SharedContextReport do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private?(true)
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :title, :string, public?: true
+      attribute :checked, :string, public?: true
+      attribute :templated, :string, public?: true
+      attribute :computed, :string, public?: true
+      attribute :internal, :string
+    end
+
+    calculations do
+      calculate :title_matches_context?,
+                :boolean,
+                expr(title == ^context([:shared, :title])),
+                public?: true
+
+      calculate :itself, :struct, fn records, _ -> records end do
+        public? true
+        constraints instance_of: __MODULE__
+      end
+
+      calculate :itself_in_list, {:array, :struct}, fn records, _ -> Enum.map(records, &[&1]) end do
+        public? true
+        constraints items: [instance_of: __MODULE__]
+      end
+    end
+
+    policies do
+      policy always() do
+        authorize_if always()
+      end
+    end
+
+    field_policies do
+      private_fields :include
+
+      field_policy [:checked, :internal] do
+        authorize_if {SharedRoleCheck, role: :admin}
+      end
+
+      field_policy :templated do
+        authorize_if expr(title == ^context([:shared, :title]))
+      end
+
+      # The calculation isn't loaded, so this can't be decided from the policy's own
+      # expression, and the shared context has to reach the load that evaluates it.
+      field_policy :computed do
+        authorize_if expr(title_matches_context?)
+      end
+
+      field_policy :* do
+        authorize_if always()
+      end
+    end
+
+    actions do
+      defaults [:read, create: [:title, :checked, :templated, :computed, :internal]]
+
+      action :latest, :struct do
+        constraints instance_of: __MODULE__
+
+        run fn _input, _ctx ->
+          with {:ok, [record]} <- Ash.read(__MODULE__, authorize?: false) do
+            {:ok, record}
+          end
+        end
+      end
+
+      action :all, {:array, :struct} do
+        constraints items: [instance_of: __MODULE__]
+
+        run fn _input, _ctx ->
+          Ash.read(__MODULE__, authorize?: false)
+        end
+      end
+    end
+  end
+
+  describe "field policies that use the shared context" do
+    @context_fields [:checked, :templated, :computed, :internal]
+    @allowed_context %{shared: %{role: :admin, title: "Q1"}}
+    @denied_context %{shared: %{role: :guest, title: "Q2"}}
+
+    setup do
+      SharedContextReport
+      |> Ash.Changeset.for_create(:create, %{
+        title: "Q1",
+        checked: "secret",
+        templated: "secret",
+        computed: "secret",
+        internal: "secret"
+      })
+      |> Ash.create!(authorize?: false)
+
+      :ok
+    end
+
+    defp run_with_context(action, context, opts \\ []) do
+      SharedContextReport
+      |> Ash.ActionInput.for_action(action, %{}, Keyword.put(opts, :context, context))
+      |> Ash.run_action!(authorize?: true)
+    end
+
+    defp visible_fields(record) do
+      Enum.filter(@context_fields, &(Map.get(record, &1) == "secret"))
+    end
+
+    test "a read sees the shared context" do
+      assert [record] = Ash.read!(SharedContextReport, context: @allowed_context)
+      assert visible_fields(record) == @context_fields
+
+      assert [record] = Ash.read!(SharedContextReport, context: @denied_context)
+      assert visible_fields(record) == []
+    end
+
+    test "a generic action returning a record sees the shared context" do
+      assert visible_fields(run_with_context(:latest, @allowed_context)) == @context_fields
+      assert visible_fields(run_with_context(:latest, @denied_context)) == []
+      assert visible_fields(run_with_context(:latest, %{})) == []
+    end
+
+    test "a generic action returning a list sees the shared context" do
+      assert [record] = run_with_context(:all, @allowed_context)
+      assert visible_fields(record) == @context_fields
+
+      assert [record] = run_with_context(:all, @denied_context)
+      assert visible_fields(record) == []
+    end
+
+    test "a generic action with a load sees the shared context" do
+      opts = [load: [:checked, :title_matches_context?]]
+
+      record = run_with_context(:latest, @allowed_context, opts)
+      assert visible_fields(record) == @context_fields
+      assert record.title_matches_context?
+
+      record = run_with_context(:latest, @denied_context, opts)
+      assert visible_fields(record) == []
+      refute record.title_matches_context?
+    end
+
+    test "records returned by calculations see the shared context" do
+      for {context, expected} <- [{@allowed_context, @context_fields}, {@denied_context, []}] do
+        assert [record] =
+                 Ash.read!(SharedContextReport,
+                   context: context,
+                   load: [:itself, :itself_in_list]
+                 )
+
+        assert visible_fields(record.itself) == expected
+        assert [in_list] = record.itself_in_list
+        assert visible_fields(in_list) == expected
+      end
+    end
+  end
+
   describe "load passed via Ash.run_action/2 opts" do
     test "non-admin sees admin_note scrubbed when load: is passed to run_action" do
       {:ok, report} =

@@ -1239,6 +1239,7 @@ defmodule Ash.Policy.Authorizer do
       actor = opts[:actor]
       tenant = opts[:tenant]
       domain = opts[:domain] || Ash.Resource.Info.domain(resource)
+      context = opts[:context] || %{}
       restrict_to = opts[:for_fields]
 
       only_public? =
@@ -1251,12 +1252,13 @@ defmodule Ash.Policy.Authorizer do
       action = Ash.Resource.Info.primary_action(resource, :read)
 
       # Synthetic query just for the strict_check_result calls below.
-      # It's never executed — we only need actor/tenant/domain context
+      # It's never executed — we only need actor/tenant/domain/shared context
       # to compute the policy expressions.
       query =
         resource
         |> Ash.Query.new()
         |> Ash.Query.set_tenant(tenant)
+        |> Ash.Query.set_context(context)
         |> Ash.Query.set_context(%{private: %{actor: actor}})
 
       authorizer =
@@ -1266,7 +1268,7 @@ defmodule Ash.Policy.Authorizer do
           changeset: nil,
           action_input: nil,
           subject: query,
-          context: %{},
+          context: query.context,
           domain: domain
         })
 
@@ -1326,7 +1328,8 @@ defmodule Ash.Policy.Authorizer do
                 :boolean,
                 async?: false,
                 actor: actor,
-                tenant: tenant
+                tenant: tenant,
+                source_context: query.context
               )
 
             {:cont, {records, [calc | calcs], authorizer}}
@@ -1356,6 +1359,7 @@ defmodule Ash.Policy.Authorizer do
             actor: actor,
             tenant: tenant,
             domain: domain,
+            context: context,
             authorize?: false,
             reuse_values?: true
           ]

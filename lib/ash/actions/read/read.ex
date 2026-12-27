@@ -2349,7 +2349,8 @@ defmodule Ash.Actions.Read do
                          actor: actor,
                          tenant: query.tenant,
                          tracer: tracer,
-                         authorize?: authorize?
+                         authorize?: authorize?,
+                         shared: query.context[:shared] || %{}
                        }
                      ) do
                   {:ok, new_values} ->
@@ -2394,7 +2395,8 @@ defmodule Ash.Actions.Read do
                        actor: actor,
                        tenant: query.tenant,
                        tracer: tracer,
-                       authorize?: authorize?
+                       authorize?: authorize?,
+                       shared: query.context[:shared] || %{}
                      }
                    ) do
                 {:ok, new_values} ->
@@ -2457,7 +2459,8 @@ defmodule Ash.Actions.Read do
                          actor: actor,
                          tenant: query.tenant,
                          tracer: tracer,
-                         authorize?: authorize?
+                         authorize?: authorize?,
+                         shared: query.context[:shared] || %{}
                        }
                      ) do
                   {:ok, new_values} ->
@@ -2490,7 +2493,8 @@ defmodule Ash.Actions.Read do
                        actor: actor,
                        tenant: query.tenant,
                        tracer: tracer,
-                       authorize?: authorize?
+                       authorize?: authorize?,
+                       shared: query.context[:shared] || %{}
                      }
                    ) do
                 {:ok, new_values} ->

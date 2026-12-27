@@ -281,13 +281,18 @@ defmodule Ash.Type do
                ]
              | Ash.Error.t()}
 
-  @typedoc "The context that is provided to the `c:load/4` callback."
+  @typedoc """
+  The context that is provided to the `c:load/4` callback.
+
+  `:shared` is the shared context of the action the values are loaded for.
+  """
   @type load_context :: %{
-          domain: Ash.Domain.t(),
-          actor: term() | nil,
-          tenant: term(),
-          tracer: list(Ash.Tracer.t()) | Ash.Tracer.t() | nil,
-          authorize?: boolean | nil
+          required(:domain) => Ash.Domain.t(),
+          required(:actor) => term() | nil,
+          required(:tenant) => term(),
+          required(:tracer) => list(Ash.Tracer.t()) | Ash.Tracer.t() | nil,
+          required(:authorize?) => boolean | nil,
+          optional(:shared) => map()
         }
 
   @typep rewrite_data ::
