@@ -328,6 +328,7 @@ defmodule Ash.Authorizer do
   - `:actor` - the actor whose visibility is being checked.
   - `:tenant` - the tenant the records belong to.
   - `:domain` - the domain context.
+  - `:context` - shared context made available to field policy checks.
   """
   @spec apply_field_level_auth(
           Ash.Resource.t(),

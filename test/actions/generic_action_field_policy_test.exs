@@ -440,4 +440,141 @@ defmodule Ash.Test.Actions.GenericActionFieldPolicyTest do
       assert %Ash.ForbiddenField{field: :admin_note} = report.admin_note
     end
   end
+
+  defmodule RoleIs do
+    @moduledoc false
+    use Ash.Policy.FilterCheck
+
+    @impl true
+    def describe(opts), do: "role in the shared context is #{opts[:role]}"
+
+    @impl true
+    def filter(_actor, authorizer, opts) do
+      authorizer.subject.context[:shared][:role] == opts[:role]
+    end
+  end
+
+  defmodule Document do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private?(true)
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :secret, :string, public?: false
+    end
+
+    policies do
+      policy always() do
+        authorize_if always()
+      end
+    end
+
+    field_policies do
+      private_fields :include
+
+      field_policy :secret do
+        authorize_if {RoleIs, role: :admin}
+      end
+
+      field_policy :* do
+        authorize_if always()
+      end
+    end
+
+    actions do
+      defaults [:read, create: [:secret]]
+
+      action :issue, :struct do
+        constraints instance_of: __MODULE__
+
+        run fn _input, _context ->
+          Ash.create(__MODULE__, %{secret: "s3cret"}, authorize?: false)
+        end
+      end
+
+      action :issue_all, {:array, :struct} do
+        constraints items: [instance_of: __MODULE__]
+
+        run fn _input, _context ->
+          with {:ok, record} <- Ash.create(__MODULE__, %{secret: "s3cret"}, authorize?: false) do
+            {:ok, [record]}
+          end
+        end
+      end
+    end
+  end
+
+  describe "field policies that read shared context" do
+    @admin_context %{shared: %{role: :admin}}
+    @user_context %{shared: %{role: :user}}
+
+    test "a read with matching shared context allows the field" do
+      document = Ash.create!(Document, %{secret: "s3cret"}, authorize?: false)
+
+      read = Ash.get!(Document, document.id, context: @admin_context, authorize?: true)
+
+      assert read.secret == "s3cret"
+    end
+
+    test "a generic action returning a struct allows the field when shared context matches" do
+      {:ok, issued} =
+        Document
+        |> Ash.ActionInput.for_action(:issue, %{}, context: @admin_context)
+        |> Ash.run_action(authorize?: true)
+
+      assert issued.secret == "s3cret"
+    end
+
+    test "a generic action returning a list of structs allows the field when shared context matches" do
+      {:ok, [issued]} =
+        Document
+        |> Ash.ActionInput.for_action(:issue_all, %{}, context: @admin_context)
+        |> Ash.run_action(authorize?: true)
+
+      assert issued.secret == "s3cret"
+    end
+
+    test "a generic action with load: allows the field when shared context matches" do
+      {:ok, issued} =
+        Document
+        |> Ash.ActionInput.for_action(:issue, %{}, context: @admin_context, load: [:secret])
+        |> Ash.run_action(authorize?: true)
+
+      assert issued.secret == "s3cret"
+    end
+
+    test "a generic action returning a struct forbids the field when shared context does not match" do
+      {:ok, issued} =
+        Document
+        |> Ash.ActionInput.for_action(:issue, %{}, context: @user_context)
+        |> Ash.run_action(authorize?: true)
+
+      assert %Ash.ForbiddenField{field: :secret} = issued.secret
+    end
+
+    test "a generic action returning a struct forbids the field when shared context is absent" do
+      {:ok, issued} =
+        Document
+        |> Ash.ActionInput.for_action(:issue, %{})
+        |> Ash.run_action(authorize?: true)
+
+      assert %Ash.ForbiddenField{field: :secret} = issued.secret
+    end
+
+    test "a generic action returning a list of structs forbids the field when shared context is absent" do
+      {:ok, [issued]} =
+        Document
+        |> Ash.ActionInput.for_action(:issue_all, %{})
+        |> Ash.run_action(authorize?: true)
+
+      assert %Ash.ForbiddenField{field: :secret} = issued.secret
+    end
+  end
 end

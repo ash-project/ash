@@ -163,7 +163,8 @@ defmodule Ash.Actions.Action do
         domain: domain,
         tenant: opts[:tenant],
         authorize?: opts[:authorize?],
-        tracer: opts[:tracer]
+        tracer: opts[:tracer],
+        shared: input.context[:shared]
       }
 
       case returns do

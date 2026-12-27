@@ -1257,6 +1257,7 @@ defmodule Ash.Policy.Authorizer do
         resource
         |> Ash.Query.new()
         |> Ash.Query.set_tenant(tenant)
+        |> Ash.Query.set_context(opts[:context] || %{})
         |> Ash.Query.set_context(%{private: %{actor: actor}})
 
       authorizer =
@@ -1266,7 +1267,7 @@ defmodule Ash.Policy.Authorizer do
           changeset: nil,
           action_input: nil,
           subject: query,
-          context: %{},
+          context: query.context,
           domain: domain
         })
 
@@ -1357,7 +1358,8 @@ defmodule Ash.Policy.Authorizer do
             tenant: tenant,
             domain: domain,
             authorize?: false,
-            reuse_values?: true
+            reuse_values?: true,
+            context: opts[:context] || %{}
           ]
 
           case Ash.load(records, calcs, load_opts) do
