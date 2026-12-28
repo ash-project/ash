@@ -545,7 +545,7 @@ defmodule Ash.Actions.Read do
               |> add_page(
                 query.action,
                 count,
-                query.sort,
+                new_query.sort,
                 query,
                 new_query,
                 opts
@@ -3445,6 +3445,14 @@ defmodule Ash.Actions.Read do
             not Enum.empty?(rest)
         end
       end
+
+    # A keyset stream continues from the keyset of the last record, whatever type of page
+    # it is given. Without one it would read its first batch again, forever.
+    if more? && original_query.context[:private][:streaming_by_keyset?] do
+      data
+      |> Enum.take(-1)
+      |> Ash.Page.Keyset.ensure_keysets!(original_query.resource, sort)
+    end
 
     if page_opts[:offset] do
       Ash.Page.Offset.new(data, count, original_query, more?, opts)

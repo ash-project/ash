@@ -48,7 +48,10 @@ defmodule Ash.Actions.Read.Stream do
 
     batch_size = validate_batch_size!(batch_size, query)
 
-    query = Ash.Query.set_context(query, %{private: %{bypass_max_page_size?: true}})
+    query =
+      Ash.Query.set_context(query, %{
+        private: %{bypass_max_page_size?: true, streaming_by_keyset?: true}
+      })
 
     Stream.resource(
       fn -> nil end,

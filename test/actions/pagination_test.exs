@@ -46,6 +46,35 @@ defmodule Ash.Actions.PaginationTest do
     end
   end
 
+  defmodule Code do
+    @moduledoc false
+    # doesn't implement `cast_from_untrusted_embedded/2`
+    use Ash.Type
+
+    def storage_type(_), do: :string
+    def cast_input(value, _), do: {:ok, value}
+    def cast_stored(value, _), do: {:ok, value}
+    def dump_to_native(value, _), do: {:ok, value}
+  end
+
+  defmodule Coded do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+    ets do
+      private?(true)
+    end
+
+    attributes do
+      attribute :code, Code, primary_key?: true, allow_nil?: false, public?: true
+      attribute :count, :integer, public?: true
+    end
+
+    actions do
+      defaults [:read, create: [:code], update: [:count]]
+    end
+  end
+
   defmodule User do
     @moduledoc false
     use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
@@ -793,6 +822,54 @@ defmodule Ash.Actions.PaginationTest do
       refute Map.has_key?(Enum.find(results, &(&1.name == "term")).__metadata__, :keyset)
     end
 
+    test "a keyset stream whose cursor has no JSON form raises instead of repeating its first batch" do
+      put_default_page_type(:offset)
+
+      for i <- 1..5 do
+        Ash.create!(Ash.Changeset.for_create(User, :create, %{name: "term", data: {:a, i}}))
+      end
+
+      query =
+        User
+        |> Ash.Query.for_read(:both_required)
+        |> Ash.Query.filter(name == "term")
+        |> Ash.Query.sort(data: :asc)
+
+      stream = fn opts ->
+        query
+        |> Ash.stream!([stream_with: :keyset] ++ opts)
+        |> Stream.take(12)
+        |> Enum.map(& &1.data)
+      end
+
+      assert_raise(Ash.Error.Unknown, ~r/sorted by :data.*keyset_signing_secret/s, fn ->
+        stream.(batch_size: 2)
+      end)
+
+      # no cursor is needed when everything fits in one batch
+      assert stream.(batch_size: 5) == for(i <- 1..5, do: {:a, i})
+
+      put_keyset_signing_secret("secret")
+      assert stream.(batch_size: 2) == for(i <- 1..5, do: {:a, i})
+    end
+
+    test "a bulk update that streams by a primary key with no JSON form raises instead of repeating its first batch" do
+      put_default_page_type(:offset)
+
+      for code <- ~w(a b c), do: Ash.create!(Coded, %{code: code})
+
+      update = fn ->
+        Ash.bulk_update!(Coded, :update, %{count: 1}, strategy: :stream, batch_size: 2)
+      end
+
+      assert_raise(Ash.Error.Unknown, ~r/sorted by :code.*keyset_signing_secret/s, update)
+      assert Enum.map(Ash.read!(Coded), & &1.count) == [nil, nil, nil]
+
+      put_keyset_signing_secret("secret")
+      update.()
+      assert Enum.map(Ash.read!(Coded), & &1.count) == [1, 1, 1]
+    end
+
     test "an untyped expression sort over values with no JSON form names the expression and its type" do
       Ash.create!(Ash.Changeset.for_create(User, :create, %{name: "term", data: {:a, 1}}))
 
@@ -1425,6 +1502,12 @@ defmodule Ash.Actions.PaginationTest do
     previous = Application.get_env(:ash, :keyset_signing_secret)
     Application.put_env(:ash, :keyset_signing_secret, secret)
     on_exit(fn -> Application.put_env(:ash, :keyset_signing_secret, previous) end)
+  end
+
+  defp put_default_page_type(type) do
+    previous = Application.get_env(:ash, :default_page_type)
+    Application.put_env(:ash, :default_page_type, type)
+    on_exit(fn -> Application.put_env(:ash, :default_page_type, previous) end)
   end
 
   defp put_max_keyset_byte_size(max_keyset_byte_size) do
