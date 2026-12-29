@@ -1525,9 +1525,8 @@ defmodule Ash.Actions.Read do
     end)
   end
 
-  defp clear_async_limiter(%{context: %{private: %{async_limiter: async_limiter}}} = query)
-       when is_pid(async_limiter) do
-    put_in(query.context.private.async_limiter, nil)
+  defp clear_async_limiter(%{context: %{private: private}} = query) do
+    put_in(query.context.private, Map.drop(private, [:async_limiter, :max_concurrency]))
   end
 
   defp clear_async_limiter(query), do: query
@@ -1542,16 +1541,27 @@ defmodule Ash.Actions.Read do
   end
 
   def add_async_limiter(query, calculations_at_runtime, opts) do
-    if Enum.count_until(calculations_at_runtime, 2) + Enum.count_until(query.load, 2) >= 2 &&
-         !Application.get_env(:ash, :disable_async?) do
-      {:ok, limiter} =
-        Ash.Actions.Read.AsyncLimiter.start_link(
-          opts[:max_concurrency] || System.schedulers_online() * 2
-        )
+    max_concurrency = opts[:max_concurrency] || query.context[:private][:max_concurrency]
 
-      {Ash.Query.set_context(query, %{private: %{async_limiter: limiter}}), true}
-    else
-      {query, false}
+    cond do
+      Application.get_env(:ash, :disable_async?) ->
+        {query, false}
+
+      Enum.count_until(calculations_at_runtime, 2) + Enum.count_until(query.load, 2) >= 2 ->
+        {:ok, limiter} =
+          Ash.Actions.Read.AsyncLimiter.start_link(
+            max_concurrency || System.schedulers_online() * 2
+          )
+
+        {Ash.Query.set_context(query, %{private: %{async_limiter: limiter}}), true}
+
+      max_concurrency ->
+        # Nothing to run concurrently here, but a nested read may start a limiter of its own,
+        # and it has to respect the limit this read was given.
+        {Ash.Query.set_context(query, %{private: %{max_concurrency: max_concurrency}}), false}
+
+      true ->
+        {query, false}
     end
   end
 

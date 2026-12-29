@@ -32,8 +32,8 @@ defmodule Ash.Actions.Read.AsyncLimiter do
       if Ash.DataLayer.data_layer_can?(resource, :async_engine) && !in_transaction?(query) do
         claimed? =
           Agent.get_and_update(async_limiter, fn
-            {limit, limit} ->
-              {false, {limit, limit}}
+            {count, limit} when count >= limit ->
+              {false, {count, limit}}
 
             {count, limit} ->
               {true, {count + 1, limit}}

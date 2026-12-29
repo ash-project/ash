@@ -265,7 +265,7 @@ defmodule Ash.Actions.Read.Relationships do
           )
           |> Ash.Query.set_tenant(query.tenant)
           |> Ash.Query.set_context(%{
-            private: %{async_limiter: query.context[:private][:async_limiter]},
+            private: async_context(query),
             shared: query.context[:shared] || %{}
           })
           |> Ash.Query.set_context(Map.take(query.context, [:shared]))
@@ -281,6 +281,15 @@ defmodule Ash.Actions.Read.Relationships do
         related_query(relationship_name, records, related_query, query)
       end
     end)
+  end
+
+  # A single limiter is shared by the whole tree of reads. When this read had no need of one,
+  # its `max_concurrency` is handed down instead, for the first nested read that does.
+  defp async_context(query) do
+    %{
+      async_limiter: query.context[:private][:async_limiter],
+      max_concurrency: query.context[:private][:max_concurrency]
+    }
   end
 
   @doc false
@@ -343,7 +352,7 @@ defmodule Ash.Actions.Read.Relationships do
     related_query =
       related_query
       |> Ash.Query.set_context(%{
-        private: %{async_limiter: query.context[:private][:async_limiter]}
+        private: async_context(query)
       })
       |> Ash.Query.set_tenant(query.tenant || related_query.tenant)
       |> Ash.Query.set_context(Map.take(query.context, [:shared]))

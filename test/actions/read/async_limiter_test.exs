@@ -99,6 +99,7 @@ defmodule Ash.Test.Actions.Read.AsyncLimiterTest do
     relationships do
       has_many :comments, Comment, destination_attribute: :post_id
       has_many :other_comments, Comment, destination_attribute: :post_id
+      has_many :same, __MODULE__, source_attribute: :id, destination_attribute: :id
     end
 
     calculations do
@@ -259,6 +260,54 @@ defmodule Ash.Test.Actions.Read.AsyncLimiterTest do
       assert Enum.sort([one, other]) == [:first, :second]
       assert {:ok, [%{first: :first, second: :second}]} = Task.await(task)
     end
+  end
+
+  describe "max_concurrency" do
+    setup do
+      %{post: Ash.create!(Post, %{})}
+    end
+
+    test "of zero runs everything in the calling process", %{post: post} do
+      query = blocking_query(post, [:first, :second])
+      assert_serial([:first, :second], fn -> Ash.read!(query, max_concurrency: 0) end)
+    end
+
+    # Reads with only one thing to load don't start a limiter, but a read nested in them does
+    for {depth, load} <- [
+          one: [same: [:first, :second]],
+          two: [same: [same: [:first, :second]]]
+        ] do
+      test "is respected by reads nested #{depth} deep", %{post: post} do
+        query = blocking_query(post, unquote(load))
+
+        assert_serial([:first, :second], fn -> Ash.read!(query, max_concurrency: 1) end)
+
+        assert_serial([:first, :second], fn ->
+          dlq = Ash.data_layer_query!(query, max_concurrency: 1)
+          {:ok, results} = dlq.run.(dlq.query)
+          {:ok, results} = dlq.load.(dlq.ash_query, results)
+          results
+        end)
+
+        assert_concurrent([[:first, :second]], fn -> Ash.read!(query, max_concurrency: 2) end)
+        assert_concurrent([[:first, :second]], fn -> Ash.read!(query) end)
+      end
+    end
+  end
+
+  defp assert_serial(names, fun) do
+    task = Task.async(fun)
+
+    started =
+      for _ <- names do
+        assert_receive {:started, name, pid}, 2_000
+        refute_receive {:started, _, _}, 100
+        send(pid, :release)
+        name
+      end
+
+    assert Enum.sort(started) == Enum.sort(names)
+    assert [_] = Task.await(task)
   end
 
   defp blocking_query(post, load) do
