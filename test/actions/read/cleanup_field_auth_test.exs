@@ -8,41 +8,30 @@ defmodule Ash.Test.Actions.Read.CleanupFieldAuthTest do
 
   alias Ash.Test.Domain, as: Domain
 
-  defmodule Author do
-    @moduledoc false
-    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
-
-    attributes do
-      uuid_primary_key :id
-      attribute :name, :string, public?: true
-      attribute :secret, :string, public?: true
-    end
-
-    relationships do
-      has_many :posts, Ash.Test.Actions.Read.CleanupFieldAuthTest.Post, public?: true
-    end
-  end
-
-  defmodule Post do
-    @moduledoc false
-    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
-
-    attributes do
-      uuid_primary_key :id
-      attribute :secret, :string, public?: true
-    end
-
-    relationships do
-      belongs_to :author, Author, public?: true
-    end
-  end
-
   defmodule Settings do
     @moduledoc false
-    use Ash.Resource, data_layer: :embedded
+    use Ash.Resource, data_layer: :embedded, authorizers: [Ash.Policy.Authorizer]
 
     attributes do
       attribute :language, :string, public?: true
+      attribute :secret, :string, public?: true
+      attribute :secret_visible?, :boolean, public?: true, default: false
+    end
+
+    policies do
+      policy always() do
+        authorize_if always()
+      end
+    end
+
+    field_policies do
+      field_policy :secret do
+        authorize_if expr(secret_visible?)
+      end
+
+      field_policy :* do
+        authorize_if always()
+      end
     end
   end
 
@@ -53,7 +42,14 @@ defmodule Ash.Test.Actions.Read.CleanupFieldAuthTest do
 
   defmodule Doc do
     @moduledoc false
-    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+    use Ash.Resource,
+      domain: Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
 
     actions do
       defaults [:read, create: :*]
@@ -61,103 +57,75 @@ defmodule Ash.Test.Actions.Read.CleanupFieldAuthTest do
 
     attributes do
       uuid_primary_key :id
+      attribute :position, :integer, public?: true
+      attribute :parent_id, :uuid, public?: true
+      attribute :secret, :string, public?: true
       attribute :settings, Settings, public?: true
       attribute :wrapped_settings, WrappedSettings, public?: true
     end
-  end
 
-  @forbidden_secret %Ash.ForbiddenField{field: :secret, type: :attribute}
-
-  defp with_secret_visible(record, visible?) do
-    %{record | calculations: %{{:__ash_fields_are_visible__, [:secret]} => visible?}}
-  end
-
-  test "applies field policies to the related records of every record" do
-    id = Ash.UUID.generate()
-    hidden = with_secret_visible(%Author{id: id, name: "a", secret: "s"}, false)
-    # same primary key, different value: must not reuse the cleanup of `hidden`
-    visible = with_secret_visible(%Author{id: id, name: "a", secret: "s"}, true)
-
-    posts = [
-      %Post{id: Ash.UUID.generate(), author: hidden},
-      %Post{id: Ash.UUID.generate(), author: hidden},
-      %Post{id: Ash.UUID.generate(), author: visible},
-      %Post{id: Ash.UUID.generate(), author: nil},
-      %Post{id: Ash.UUID.generate(), author: %Ash.NotLoaded{field: :author}}
-    ]
-
-    query = Ash.Query.load(Post, :author)
-
-    assert [p1, p2, p3, p4, p5] = Ash.Actions.Read.cleanup_field_auth(posts, query)
-
-    assert %{secret: @forbidden_secret, calculations: calculations} = p1.author
-    assert calculations == %{}
-    assert p2.author == p1.author
-    assert %{secret: "s", calculations: calculations} = p3.author
-    assert calculations == %{}
-    assert p4.author == nil
-    assert %Ash.NotLoaded{} = p5.author
-  end
-
-  test "applies field policies to related lists and pages, keeping their shape" do
-    hidden_post = fn ->
-      with_secret_visible(%Post{id: Ash.UUID.generate(), secret: "s"}, false)
+    relationships do
+      belongs_to :parent, __MODULE__, define_attribute?: false, public?: true
+      has_many :children, __MODULE__, destination_attribute: :parent_id, public?: true
     end
 
-    visible_post = with_secret_visible(%Post{id: Ash.UUID.generate(), secret: "s"}, true)
-    shared_post = hidden_post.()
+    policies do
+      policy always() do
+        authorize_if always()
+      end
+    end
 
-    page = %Ash.Page.Offset{
-      results: [hidden_post.(), shared_post],
-      limit: 2,
-      offset: 0,
-      more?: true
-    }
+    field_policies do
+      field_policy :secret do
+        forbid_if always()
+      end
 
-    authors = [
-      %Author{id: Ash.UUID.generate(), posts: [hidden_post.(), visible_post, shared_post]},
-      %Author{id: Ash.UUID.generate(), posts: page},
-      %Author{id: Ash.UUID.generate(), posts: []},
-      %Author{id: Ash.UUID.generate(), posts: %Ash.NotLoaded{field: :posts}},
-      %Author{id: Ash.UUID.generate(), posts: [shared_post]}
-    ]
-
-    query = Ash.Query.load(Author, :posts)
-
-    assert [a1, a2, a3, a4, a5] = Ash.Actions.Read.cleanup_field_auth(authors, query)
-
-    assert [
-             %{secret: @forbidden_secret},
-             %{id: visible_id, secret: "s"},
-             %{id: shared_id, secret: @forbidden_secret}
-           ] = a1.posts
-
-    assert visible_id == visible_post.id
-    assert shared_id == shared_post.id
-
-    assert %Ash.Page.Offset{
-             results: [%{secret: @forbidden_secret}, %{secret: @forbidden_secret}],
-             more?: true
-           } = a2.posts
-
-    assert a3.posts == []
-    assert %Ash.NotLoaded{} = a4.posts
-    assert [%{id: ^shared_id, secret: @forbidden_secret}] = a5.posts
-
-    for post <- a1.posts ++ a2.posts.results ++ a5.posts do
-      assert post.calculations == %{}
+      field_policy :* do
+        authorize_if always()
+      end
     end
   end
 
-  test "reads embedded attributes, including a NewType of an embedded resource" do
-    Ash.create!(Doc, %{settings: %{language: "en"}, wrapped_settings: %{language: "pl"}})
+  defp create!(attrs), do: Ash.create!(Doc, attrs, authorize?: false)
 
-    assert [
-             %Doc{
-               settings: %Settings{language: "en"},
-               wrapped_settings: %Settings{language: "pl"}
-             }
-           ] =
-             Ash.read!(Doc)
+  test "applies the field policies of embedded attributes to each record" do
+    create!(%{position: 1, settings: %{language: "en", secret: "a"}})
+    create!(%{position: 2, settings: nil})
+    create!(%{position: 3, settings: %{language: "pl", secret: "b", secret_visible?: true}})
+    create!(%{position: 4, wrapped_settings: %{language: "de", secret: "c"}})
+
+    assert [first, second, third, fourth] =
+             Doc |> Ash.Query.sort(:position) |> Ash.read!(authorize?: true)
+
+    assert %Settings{language: "en", secret: %Ash.ForbiddenField{}} = first.settings
+    assert second.settings == nil
+    assert %Settings{language: "pl", secret: "b"} = third.settings
+    assert %Settings{language: "de", secret: %Ash.ForbiddenField{}} = fourth.wrapped_settings
+  end
+
+  test "applies the field policies of related records and their embedded attributes" do
+    parent = create!(%{secret: "s", settings: %{language: "en", secret: "a"}})
+
+    for position <- 1..2 do
+      create!(%{
+        position: position,
+        parent_id: parent.id,
+        secret: "s",
+        settings: %{language: "pl", secret: "b"}
+      })
+    end
+
+    loaded = Ash.load!(parent, [children: [:parent]], authorize?: true)
+    assert [_, _] = loaded.children
+
+    paged = Ash.load!(parent, [children: Ash.Query.page(Doc, limit: 1)], authorize?: true)
+    assert %{results: [_]} = paged.children
+
+    parents = Enum.map(loaded.children, & &1.parent)
+
+    for related <- loaded.children ++ parents ++ paged.children.results do
+      assert %Ash.ForbiddenField{} = related.secret
+      assert %Settings{secret: %Ash.ForbiddenField{}} = related.settings
+    end
   end
 end

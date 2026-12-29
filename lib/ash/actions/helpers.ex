@@ -1149,12 +1149,6 @@ defmodule Ash.Actions.Helpers do
     Ash.Query.ensure_selected(query, select)
   end
 
-  def restrict_field_access(result, %Ash.Query{
-        context: %{private: %{loading_relationship?: true}}
-      }) do
-    result
-  end
-
   def restrict_field_access({:ok, record, instructions}, query_or_changeset) do
     {:ok, restrict_field_access(record, query_or_changeset), instructions}
   end

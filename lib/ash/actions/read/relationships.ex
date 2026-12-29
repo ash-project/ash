@@ -343,10 +343,7 @@ defmodule Ash.Actions.Read.Relationships do
     related_query =
       related_query
       |> Ash.Query.set_context(%{
-        private: %{
-          loading_relationships?: true,
-          async_limiter: query.context[:private][:async_limiter]
-        }
+        private: %{async_limiter: query.context[:private][:async_limiter]}
       })
       |> Ash.Query.set_tenant(query.tenant || related_query.tenant)
       |> Ash.Query.set_context(Map.take(query.context, [:shared]))

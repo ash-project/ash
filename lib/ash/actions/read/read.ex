@@ -1247,14 +1247,6 @@ defmodule Ash.Actions.Read do
   @doc false
   def cleanup_field_auth(records, query, top_level? \\ true)
 
-  def cleanup_field_auth(
-        records,
-        %{context: %{private: %{loading_relationship?: true}}},
-        _top_level?
-      ) do
-    records
-  end
-
   def cleanup_field_auth(nil, _query, _top_level?), do: nil
   def cleanup_field_auth([], _query, _top_level?), do: []
   def cleanup_field_auth(%Ash.NotLoaded{} = not_loaded, _query, _top_level?), do: not_loaded
@@ -1293,20 +1285,21 @@ defmodule Ash.Actions.Read do
         Map.put_new(acc, name, [])
       end)
 
-    # Direct embedded resource attributes are cleaned up in one batch per level, like
-    # relationships. Only check `resource?/1` (not `embedded_type?/1`) so NewTypes
-    # wrapping an embedded resource stay on the `Ash.Type.rewrite` path below.
-    embedded_loads =
-      for {name, further_load} <- attribute_load_through,
-          type = Ash.Resource.Info.attribute(resource, name).type,
-          Ash.Resource.Info.resource?(type),
-          do: {name, Ash.Query.load(type, further_load)}
-
-    attribute_load_through = Map.drop(attribute_load_through, Keyword.keys(embedded_loads))
+    # Direct embedded resource attributes are cleaned up in one batch. Only check
+    # `resource?/1` (not `embedded_type?/1`) so NewTypes wrapping an embedded resource
+    # stay on the `Ash.Type.rewrite` path below.
+    #
+    # Relationships are not cleaned up here, because the reads that load them restrict
+    # the fields of their own results.
+    {embedded_loads, attribute_load_through} =
+      Enum.split_with(attribute_load_through, fn {name, _further_load} ->
+        Ash.Resource.Info.resource?(Ash.Resource.Info.attribute(resource, name).type)
+      end)
 
     records =
-      Enum.reduce(query.load ++ embedded_loads, records, fn {name, related_query}, records ->
-        cleanup_related_field_auth(records, name, related_query)
+      Enum.reduce(embedded_loads, records, fn {name, further_load}, records ->
+        type = Ash.Resource.Info.attribute(resource, name).type
+        cleanup_embedded_field_auth(records, name, type, further_load)
       end)
 
     records =
@@ -1416,78 +1409,31 @@ defmodule Ash.Actions.Read do
             when is_nil(value) or is_struct(value, Ash.NotLoaded) or
                    is_struct(value, Ash.ForbiddenField)
 
-  # Cleans up a loaded relationship or embedded attribute across all `records` in one
-  # call instead of one call per record. The same record is often loaded under many
-  # parents (e.g. a belongs_to with its own loads), so each distinct value is cleaned
-  # once and the result is reused wherever it appears.
-  defp cleanup_related_field_auth(records, name, related_query) do
-    primary_key =
-      case related_query do
-        %Ash.Query{resource: resource} -> {resource, Ash.Resource.Info.primary_key(resource)}
-        _ -> nil
-      end
+  # Cleans up an embedded attribute across all `records` in one call, so that the query
+  # used to clean it up is only built once.
+  defp cleanup_embedded_field_auth(records, name, type, further_load) do
+    records
+    |> Enum.reject(&(is_skipped_for_cleanup(&1) || is_skipped_for_cleanup(Map.fetch!(&1, name))))
+    |> Enum.map(&Map.fetch!(&1, name))
+    |> case do
+      [] ->
+        records
 
-    dedup = &dedup_for_cleanup(&1, &2, primary_key)
+      values ->
+        cleaned = cleanup_field_auth(values, Ash.Query.load(type, further_load), false)
 
-    {slots, {distinct, _seen, _count}} =
-      Enum.map_reduce(records, {[], %{}, 0}, fn
-        record, acc when is_skipped_for_cleanup(record) ->
-          {:skip, acc}
+        {records, []} =
+          Enum.map_reduce(records, cleaned, fn record, cleaned ->
+            if is_skipped_for_cleanup(record) || is_skipped_for_cleanup(Map.fetch!(record, name)) do
+              {record, cleaned}
+            else
+              [value | cleaned] = cleaned
+              {Map.put(record, name, value), cleaned}
+            end
+          end)
 
-        record, acc ->
-          case Map.fetch!(record, name) do
-            value when is_skipped_for_cleanup(value) ->
-              {:skip, acc}
-
-            list when is_list(list) ->
-              Enum.map_reduce(list, acc, dedup)
-
-            %struct{results: results} = page when struct in [Ash.Page.Keyset, Ash.Page.Offset] ->
-              {indexes, acc} = Enum.map_reduce(results, acc, dedup)
-              {{page, indexes}, acc}
-
-            value ->
-              dedup.(value, acc)
-          end
-      end)
-
-    cleaned =
-      distinct
-      |> Enum.reverse()
-      |> cleanup_field_auth(related_query, false)
-      |> List.to_tuple()
-
-    Enum.zip_with(records, slots, fn
-      record, :skip ->
-        record
-
-      record, index when is_integer(index) ->
-        Map.put(record, name, elem(cleaned, index))
-
-      record, indexes when is_list(indexes) ->
-        Map.put(record, name, Enum.map(indexes, &elem(cleaned, &1)))
-
-      record, {page, indexes} ->
-        Map.put(record, name, %{page | results: Enum.map(indexes, &elem(cleaned, &1))})
-    end)
-  end
-
-  defp dedup_for_cleanup(%resource{} = value, {distinct, seen, count}, {resource, [_ | _] = pk}) do
-    key = Map.take(value, pk)
-
-    case seen do
-      # Only reuse the result for exactly the same value; the key just finds it cheaply.
-      %{^key => {^value, index}} ->
-        {index, {distinct, seen, count}}
-
-      _ ->
-        {count, {[value | distinct], Map.put(seen, key, {value, count}), count + 1}}
+        records
     end
-  end
-
-  # Records without a primary key (and non-matching values) are not deduplicated.
-  defp dedup_for_cleanup(value, {distinct, seen, count}, _primary_key) do
-    {count, {[value | distinct], seen, count + 1}}
   end
 
   defp agg_refs(query, calculations_in_query) do
@@ -3074,10 +3020,10 @@ defmodule Ash.Actions.Read do
     defp restore_loads(query, previous, _initial_data), do: merge_loads(query, query, previous)
   else
     defp restore_loads(query, previous, initial_data) do
-      cond do
-        initial_data -> Map.merge(query, previous)
-        query.context[:loading_relationships?] -> merge_loads(query, previous, query)
-        true -> merge_loads(query, query, previous)
+      if initial_data do
+        Map.merge(query, previous)
+      else
+        merge_loads(query, query, previous)
       end
     end
   end
