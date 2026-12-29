@@ -8,6 +8,25 @@ SPDX-License-Identifier: MIT
 
 <!-- changelog -->
 
+## [v3.43.2](https://github.com/ash-project/ash/compare/v3.43.1...v3.43.2) (2026-12-29)
+
+
+
+
+### Improvements:
+
+* clean up field auth of embedded attributes once per load level by Valian [(#3206)](https://github.com/ash-project/ash/pull/3206)
+
+* clean up field auth of loaded relationships once per load level by Valian [(#3206)](https://github.com/ash-project/ash/pull/3206)
+
+### Bug Fixes:
+
+* don't leak async limiter processes by [@zachdaniel](https://github.com/zachdaniel)
+
+* show load_through requests when inspecting a query by Porter Brien [(#3243)](https://github.com/ash-project/ash/pull/3243)
+
+* raise instead of looping forever when a keyset stream has no keyset to continue from by [@zachdaniel](https://github.com/zachdaniel)
+
 ## [v3.43.1](https://github.com/ash-project/ash/compare/v3.43.0...v3.43.1) (2026-12-27)
 
 
