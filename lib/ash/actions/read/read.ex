@@ -453,17 +453,19 @@ defmodule Ash.Actions.Read do
             Ash.Query.ensure_selected(query, source_fields)
           end
 
-        {query, stop?} = add_async_limiter(query, calculations_at_runtime, opts)
-
         if opts[:data_layer_query?] do
+          # The query may be loaded much later, in another process, or never. So the limiter
+          # belongs to each `load`, and one we were given can't be held on to.
           data_layer_query(
-            query,
+            clear_async_limiter(query),
             calculations_at_runtime,
             calculations_in_query,
             source_fields,
             opts
           )
         else
+          {query, stop?} = add_async_limiter(query, calculations_at_runtime, opts)
+
           try do
             data_result =
               if opts[:initial_data] do
@@ -1195,52 +1197,60 @@ defmodule Ash.Actions.Read do
          calculations_in_query,
          opts
        ) do
-    with {:ok, records} <-
-           load_through_attributes(
-             records,
-             %{query_ran | calculations: Map.new(calculations_in_query, &{&1.name, &1})},
-             query.domain,
-             opts[:actor],
-             opts[:tracer],
-             opts[:authorize?]
-           ),
-         {:ok, records} <- load_relationships(records, query, opts),
-         {:ok, records} <-
-           Ash.Actions.Read.Calculations.run(
-             records,
-             query,
-             calculations_at_runtime,
-             calculations_in_query
-           ),
-         {:ok, records} <-
-           load_through_attributes(
-             records,
-             %{
-               query
-               | calculations: Map.new(calculations_at_runtime, &{&1.name, &1}),
-                 load_through: Map.drop(query.load_through || %{}, [:attribute, :aggregate])
-             },
-             query.domain,
-             opts[:actor],
-             opts[:tracer],
-             opts[:authorize?],
-             false
-           ) do
-      records =
-        records
-        |> Helpers.restrict_field_access(query)
-        |> add_read_metadata(query)
-        |> attach_fields(nil, initial_query, query, false)
-        |> cleanup_field_auth(query)
-        |> Ash.Actions.Read.Calculations.remove_dependencies(query, initial_query)
+    {query, stop?} = add_async_limiter(query, calculations_at_runtime, opts)
 
-      {:ok, records}
-    else
-      {:error, %Ash.Query{errors: errors} = query} ->
-        {:error, Ash.Error.to_error_class(errors, query: query)}
+    try do
+      with {:ok, records} <-
+             load_through_attributes(
+               records,
+               %{query_ran | calculations: Map.new(calculations_in_query, &{&1.name, &1})},
+               query.domain,
+               opts[:actor],
+               opts[:tracer],
+               opts[:authorize?]
+             ),
+           {:ok, records} <- load_relationships(records, query, opts),
+           {:ok, records} <-
+             Ash.Actions.Read.Calculations.run(
+               records,
+               query,
+               calculations_at_runtime,
+               calculations_in_query
+             ),
+           {:ok, records} <-
+             load_through_attributes(
+               records,
+               %{
+                 query
+                 | calculations: Map.new(calculations_at_runtime, &{&1.name, &1}),
+                   load_through: Map.drop(query.load_through || %{}, [:attribute, :aggregate])
+               },
+               query.domain,
+               opts[:actor],
+               opts[:tracer],
+               opts[:authorize?],
+               false
+             ) do
+        records =
+          records
+          |> Helpers.restrict_field_access(query)
+          |> add_read_metadata(query)
+          |> attach_fields(nil, initial_query, query, false)
+          |> cleanup_field_auth(query)
+          |> Ash.Actions.Read.Calculations.remove_dependencies(query, initial_query)
 
-      {:error, error} ->
-        {:error, Ash.Error.to_error_class(error, query: query)}
+        {:ok, records}
+      else
+        {:error, %Ash.Query{errors: errors} = query} ->
+          {:error, Ash.Error.to_error_class(errors, query: query)}
+
+        {:error, error} ->
+          {:error, Ash.Error.to_error_class(error, query: query)}
+      end
+    after
+      if stop? do
+        Agent.stop(query.context[:private][:async_limiter])
+      end
     end
   end
 
