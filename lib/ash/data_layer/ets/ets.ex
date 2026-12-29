@@ -2285,15 +2285,15 @@ defmodule Ash.DataLayer.Ets do
   def cast_record(record, resource) do
     resource
     |> Ash.Resource.Info.attributes()
-    |> Enum.reduce_while({:ok, %{}}, fn attribute, {:ok, attrs} ->
+    |> Enum.reduce_while({:ok, []}, fn attribute, {:ok, attrs} ->
       case Map.get(record, attribute.name) do
         nil ->
-          {:cont, {:ok, Map.put(attrs, attribute.name, nil)}}
+          {:cont, {:ok, [{attribute.name, nil} | attrs]}}
 
         value ->
           case Ash.Type.cast_stored(attribute.type, value, attribute.constraints) do
             {:ok, value} ->
-              {:cont, {:ok, Map.put(attrs, attribute.name, value)}}
+              {:cont, {:ok, [{attribute.name, value} | attrs]}}
 
             _ ->
               {:halt,
@@ -2307,11 +2307,10 @@ defmodule Ash.DataLayer.Ets do
     end)
     |> case do
       {:ok, attrs} ->
-        {:ok,
-         %{
-           struct(resource, attrs)
-           | __meta__: %Ecto.Schema.Metadata{state: :loaded, schema: resource}
-         }}
+        # Merge once instead of using `struct/2`, which copies the record for every attribute
+        meta = %Ecto.Schema.Metadata{state: :loaded, schema: resource}
+
+        {:ok, Map.merge(resource.__struct__(), Map.new([{:__meta__, meta} | attrs]))}
 
       {:error, error} ->
         {:error, error}
