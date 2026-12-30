@@ -86,6 +86,52 @@ The migration generator handles the table for you. It emits the period column, a
 `PRIMARY KEY (id, valid_at WITHOUT OVERLAPS)` (a GiST exclusion that stops two rows of the same
 `id` from overlapping in time), and installs `btree_gist`.
 
+## A second period for corrections
+
+If a data layer advertises `:bitemporal`, you can keep earlier answers when
+an update corrects the past. Give the second period its own name.
+
+```elixir
+temporal do
+  strategy :context
+  attribute :valid_at
+  knowledge_attribute :known_at
+end
+```
+
+The valid period answers "When does this apply?" The knowledge period
+answers "When did we believe it?" Ash adds a generated, non-writable
+range for knowledge time. Set the cutoff through `as_of` on a trusted
+write. Keep it out of user-controlled action arguments.
+
+```elixir
+feb = ~U[2026-02-01 00:00:00.000000Z]
+mar = ~U[2026-03-01 00:00:00.000000Z]
+first = ~U[2026-01-02 00:00:00.000000Z]
+correction = ~U[2026-01-15 00:00:00.000000Z]
+month = %Ash.Range{lower: feb, upper: mar}
+
+record = Ash.create!(Rate, %{id: 1, rate: 500}, as_of: [valid: feb, known: first])
+Ash.update!(record, %{rate: 525}, as_of: [valid: month, known: correction])
+
+Ash.read!(Rate, as_of: [valid: feb, known: first])       # rate 500
+Ash.read!(Rate, as_of: [valid: feb, known: correction])  # rate 525
+Ash.read!(Rate, as_of: [valid: month, known: first])    # valid window
+Ash.read!(Rate, as_of: [valid: month, known: %Ash.Range{lower: first}])
+```
+
+An instant selects the version containing it. A half-open range selects
+intersecting versions, so a history query can return multiple rows with
+the same logical primary key. Use a point on each axis for loading
+relationships and authorization. A read that omits the knowledge instant
+uses the current time. Relative time expressions follow valid time.
+
+Load a temporal actor with the same coordinates as the protected data.
+The existing `temporal_safe?/1` declaration covers both axes. A change,
+validation or preparation author must also check that any independent
+reads preserve the actor and both cutoffs. On a replayed write the explicit
+knowledge instant is available in `changeset.context.shared.knowledge_as_of`.
+
 ## Reading "as of" a point in time
 
 Use `Ash.Query.as_of/2`, or pass `as_of` to any builder or action:
@@ -368,9 +414,8 @@ See the [changes](/documentation/topics/resources/changes.md#temporal-safety),
   at the same time can both land.
 - **Periods are ranges over datetimes.** A period over dates (validity tracked by the day),
   naive datetimes, or any other ordered type is refused at compile time.
-- **No "all of history" reads.** Every read is a single point in time, and querying across
-  several periods of the same record at once isn't supported. Doing that properly gets into
-  some mind-bending, timey-wimey territory, and it's something we may take on later.
+- **Single-period reads take one instant.** Range reads require a second period
+  and data layer support for bitemporal queries.
 - **Manual actions skip temporal handling.** The data layer is never called, so managing periods
   is up to you.
 - **No database-level referential actions on `PERIOD` foreign keys.** That's a PostgreSQL rule,

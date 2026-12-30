@@ -2173,7 +2173,15 @@ defmodule Ash.Changeset do
       doc: "set the tenant on the changeset"
     ],
     as_of: [
-      type: {:or, [{:struct, DateTime}, {:struct, Ash.Range}, {:literal, :now}, {:literal, nil}]},
+      type:
+        {:or,
+         [
+           {:struct, DateTime},
+           {:struct, Ash.Range},
+           :keyword_list,
+           {:literal, :now},
+           {:literal, nil}
+         ]},
       doc:
         "set the `as_of` point in time on the changeset (time travel). See `Ash.Changeset.as_of/2`."
     ],
@@ -5893,8 +5901,25 @@ defmodule Ash.Changeset do
   `as_of`. How (and whether) a period of validity is stored is up to the data
   layer.
   """
-  @spec as_of(t(), DateTime.t() | Ash.Range.t() | :now | nil) :: t()
+  @spec as_of(t(), DateTime.t() | Ash.Range.t() | keyword() | :now | nil) :: t()
   def as_of(changeset, nil), do: changeset
+
+  def as_of(changeset, pair) when is_list(pair) do
+    case Ash.Temporal.check_write_as_of(changeset.resource, pair) do
+      {:ok, valid} ->
+        changeset = as_of(changeset, valid)
+
+        if Keyword.has_key?(pair, :known) do
+          known = Ash.Temporal.coordinates!(pair)[:known]
+          set_context(changeset, %{shared: %{knowledge_as_of: known}})
+        else
+          changeset
+        end
+
+      {:error, error} ->
+        add_error(changeset, error)
+    end
+  end
 
   def as_of(changeset, as_of) do
     case Ash.Temporal.check_write_as_of(changeset.resource, as_of) do

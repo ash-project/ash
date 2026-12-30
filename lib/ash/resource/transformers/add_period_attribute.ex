@@ -16,7 +16,34 @@ defmodule Ash.Resource.Transformers.AddPeriodAttribute do
   def transform(dsl_state) do
     if Ash.Resource.Info.temporal?(dsl_state) do
       with {:ok, dsl_state} <- add_or_check(dsl_state) do
-        add_recorded_at(dsl_state)
+        case Ash.Resource.Info.temporal_knowledge_attribute(dsl_state) do
+          nil ->
+            add_recorded_at(dsl_state)
+
+          name ->
+            if Ash.Resource.Info.attribute(dsl_state, name) ||
+                 name == Ash.Resource.Info.temporal_recorded_at(dsl_state) do
+              raise Spark.Error.DslError,
+                module: Transformer.get_persisted(dsl_state, :module),
+                path: [:temporal, :knowledge_attribute],
+                message: "The knowledge period needs its own generated attribute"
+            end
+
+            with {:ok, state} <-
+                   Ash.Resource.Builder.add_attribute(dsl_state, name, Ash.Type.Range,
+                     allow_nil?: false,
+                     writable?: false,
+                     generated?: true,
+                     always_select?: true,
+                     constraints: [
+                       inner_type: :utc_datetime_usec,
+                       lower: [inclusive?: true],
+                       upper: [inclusive?: false]
+                     ]
+                   ) do
+              add_recorded_at(state)
+            end
+        end
       end
     else
       {:ok, dsl_state}
