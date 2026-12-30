@@ -273,6 +273,20 @@ defmodule Ash.DataLayer.MnesiaTest do
   end
 
   describe "upsert" do
+    test "reports whether the record was inserted or updated" do
+      upsert = fn params ->
+        MnesiaTestUser
+        |> Ash.Changeset.for_create(:create, params)
+        |> Ash.create!(upsert?: true)
+      end
+
+      inserted = upsert.(%{name: "Mike"})
+      assert Ash.Resource.get_metadata(inserted, :upsert_action) == :insert
+
+      updated = upsert.(%{name: "Joe", id: inserted.id})
+      assert Ash.Resource.get_metadata(updated, :upsert_action) == :update
+    end
+
     test "upsert with empty upsert_fields does not update update_timestamp" do
       past = DateTime.add(DateTime.utc_now(), -60, :second)
 

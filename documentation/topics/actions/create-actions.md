@@ -270,7 +270,7 @@ Post
 > `Ash.Resource.get_metadata(record, :upsert_action)`. Data layers that can't report this leave the
 > metadata unset, so treat a `nil` as "unknown" rather than assuming an outcome.
 >
-> For example, AshPostgres reports this on PostgreSQL 17+ (where upserts run as a SQL `MERGE`):
+> For example, with AshPostgres, `Ash.DataLayer.Ets` or `Ash.DataLayer.Mnesia`:
 >
 > ```elixir
 > [record] = Ash.create!(changeset, upsert?: true, upsert_identity: :unique_email, return_records?: true)

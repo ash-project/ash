@@ -768,7 +768,7 @@ defmodule Ash.DataLayer.Mnesia do
         {:ok, []} ->
           resource
           |> create(changeset, from_bulk_create?: from_bulk_create?)
-          |> set_upsert_action(:create)
+          |> set_upsert_action(:insert)
 
         {:ok, [result]} ->
           with {:ok, conflicting_upsert_values} <- Ash.Changeset.apply_attributes(changeset),

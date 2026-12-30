@@ -221,6 +221,20 @@ defmodule Ash.DataLayer.EtsTest do
     assert [{%{id: ^id}, %EtsTestUser{name: "Joe", id: ^id}}] = user_table()
   end
 
+  test "upsert reports whether the record was inserted or updated" do
+    upsert = fn params ->
+      EtsTestUser
+      |> Ash.Changeset.for_create(:create, params)
+      |> Ash.create!(upsert?: true)
+    end
+
+    inserted = upsert.(%{name: "Mike"})
+    assert Ash.Resource.get_metadata(inserted, :upsert_action) == :insert
+
+    updated = upsert.(%{name: "Joe", id: inserted.id})
+    assert Ash.Resource.get_metadata(updated, :upsert_action) == :update
+  end
+
   test "upsert with nil key value" do
     %EtsTestUser{id: id} =
       create_user(%{name: nil}, upsert?: true, upsert_identity: :unique_name)
