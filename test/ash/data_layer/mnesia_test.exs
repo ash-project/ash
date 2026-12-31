@@ -340,6 +340,176 @@ defmodule Ash.DataLayer.MnesiaTest do
       assert DateTime.compare(updated.updated_at, explicit_time) == :eq
     end
 
+    test "upsert does not update update_timestamp when values are unchanged" do
+      past = DateTime.add(DateTime.utc_now(), -60, :second)
+
+      user =
+        %{name: "John", age: 30, title: "Developer", roles: [:admin, :user], updated_at: past}
+        |> then(&Ash.create!(MnesiaTestUser, &1))
+
+      unchanged_default =
+        MnesiaTestUser
+        |> Ash.Changeset.for_create(:create, %{id: user.id, name: "John"})
+        |> Ash.create!(upsert?: true, upsert_identity: :unique_name)
+
+      assert DateTime.compare(unchanged_default.updated_at, past) == :eq
+
+      unchanged_explicit =
+        MnesiaTestUser
+        |> Ash.Changeset.for_create(:create, %{id: user.id, name: "John", roles: [:admin, :user]})
+        |> Ash.create!(
+          upsert?: true,
+          upsert_identity: :unique_name,
+          upsert_fields: [:name, :roles]
+        )
+
+      assert DateTime.compare(unchanged_explicit.updated_at, past) == :eq
+
+      unchanged_replace_except =
+        MnesiaTestUser
+        |> Ash.Changeset.for_create(:create, %{
+          id: user.id,
+          name: "John",
+          age: 30,
+          title: "Developer",
+          roles: [:admin, :user]
+        })
+        |> Ash.create!(
+          upsert?: true,
+          upsert_identity: :unique_name,
+          upsert_fields: {:replace_all_except, [:inserted_at]}
+        )
+
+      assert DateTime.compare(unchanged_replace_except.updated_at, past) == :eq
+    end
+
+    test "upsert does not update update_timestamp when only non-upserted fields differ" do
+      past = DateTime.add(DateTime.utc_now(), -60, :second)
+
+      user =
+        %{name: "John", age: 30, title: "Developer", roles: [:admin, :user], updated_at: past}
+        |> then(&Ash.create!(MnesiaTestUser, &1))
+
+      updated =
+        MnesiaTestUser
+        |> Ash.Changeset.for_create(:create, %{id: user.id, name: "John", age: 31})
+        |> Ash.create!(
+          upsert?: true,
+          upsert_identity: :unique_name,
+          upsert_fields: [:name]
+        )
+
+      assert updated.age == 30
+      assert DateTime.compare(updated.updated_at, past) == :eq
+    end
+
+    test "upsert updates update_timestamp only when an upserted field actually changes including nil and array transitions" do
+      past = DateTime.add(DateTime.utc_now(), -60, :second)
+
+      user =
+        %{name: "John", age: 30, title: nil, roles: [:admin, :user], updated_at: past}
+        |> then(&Ash.create!(MnesiaTestUser, &1))
+
+      nil_to_nil =
+        MnesiaTestUser
+        |> Ash.Changeset.for_create(:create, %{
+          id: user.id,
+          name: "John",
+          title: nil,
+          roles: [:admin, :user]
+        })
+        |> Ash.create!(
+          upsert?: true,
+          upsert_identity: :unique_name,
+          upsert_fields: [:name, :title, :roles]
+        )
+
+      assert DateTime.compare(nil_to_nil.updated_at, past) == :eq
+
+      roles_changed =
+        MnesiaTestUser
+        |> Ash.Changeset.for_create(:create, %{
+          id: user.id,
+          name: "John",
+          title: nil,
+          roles: [:user]
+        })
+        |> Ash.create!(
+          upsert?: true,
+          upsert_identity: :unique_name,
+          upsert_fields: [:name, :title, :roles]
+        )
+
+      assert roles_changed.roles == [:user]
+      assert DateTime.after?(roles_changed.updated_at, past)
+
+      later = DateTime.add(DateTime.utc_now(), -30, :second)
+
+      MnesiaTestUser
+      |> Ash.Changeset.for_create(:create, %{id: user.id, name: "John", updated_at: later})
+      |> Ash.create!(
+        upsert?: true,
+        upsert_identity: :unique_name,
+        upsert_fields: [:name, :updated_at]
+      )
+
+      nil_to_value =
+        MnesiaTestUser
+        |> Ash.Changeset.for_create(:create, %{id: user.id, title: "Lead"})
+        |> Ash.create!(upsert?: true, upsert_fields: [:title])
+
+      assert nil_to_value.title == "Lead"
+      assert DateTime.after?(nil_to_value.updated_at, later)
+
+      later2 = DateTime.add(DateTime.utc_now(), -15, :second)
+
+      MnesiaTestUser
+      |> Ash.Changeset.for_create(:create, %{id: user.id, name: "John", updated_at: later2})
+      |> Ash.create!(
+        upsert?: true,
+        upsert_identity: :unique_name,
+        upsert_fields: [:name, :updated_at]
+      )
+
+      value_to_nil =
+        MnesiaTestUser
+        |> Ash.Changeset.for_create(:create, %{id: user.id, title: nil})
+        |> Ash.create!(upsert?: true, upsert_fields: [:title])
+
+      assert is_nil(value_to_nil.title)
+      assert DateTime.after?(value_to_nil.updated_at, later2)
+    end
+
+    test "bulk_create with upsert only bumps update_timestamp on changed records" do
+      past = DateTime.add(DateTime.utc_now(), -60, :second)
+
+      unchanged_user =
+        Ash.create!(MnesiaTestUser, %{name: "John", age: 30, updated_at: past})
+
+      changed_user =
+        Ash.create!(MnesiaTestUser, %{name: "Jane", age: 25, updated_at: past})
+
+      result =
+        Ash.bulk_create!(
+          [
+            %{id: unchanged_user.id, name: "John", age: 99},
+            %{id: changed_user.id, name: "Janet", age: 25}
+          ],
+          MnesiaTestUser,
+          :create,
+          upsert?: true,
+          upsert_fields: [:name],
+          return_records?: true
+        )
+
+      by_id = Map.new(result.records, &{&1.id, &1})
+
+      assert DateTime.compare(by_id[unchanged_user.id].updated_at, past) == :eq
+      assert by_id[unchanged_user.id].age == 30
+      assert DateTime.after?(by_id[changed_user.id].updated_at, past)
+      assert by_id[changed_user.id].name == "Janet"
+    end
+
     test "an upsert on the primary key doesn't update or return a record in another tenant" do
       victim = Ash.create!(MnesiaTenantTicket, %{subject: "theirs"}, tenant: "org2")
 

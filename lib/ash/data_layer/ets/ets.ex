@@ -2409,11 +2409,6 @@ defmodule Ash.DataLayer.Ets do
           end
         end)
 
-      to_set =
-        changeset
-        |> Ash.Changeset.set_on_upsert(keys)
-        |> apply_upsert_update_defaults(resource, changeset)
-
       resource
       |> resource_to_query(changeset.domain)
       |> Map.put(:filter, query.filter)
@@ -2434,10 +2429,14 @@ defmodule Ash.DataLayer.Ets do
                    result,
                    conflicting_upsert_values
                  ) do
+            {to_set, default_conditions} =
+              prepare_upsert_update_defaults(resource, changeset, keys)
+
             changeset =
               changeset
               |> Map.put(:attributes, %{})
               |> Map.put(:data, result)
+              |> Map.update!(:atomics, &(&1 ++ default_conditions))
               |> Ash.Changeset.force_change_attributes(to_set)
 
             resource
@@ -2490,48 +2489,104 @@ defmodule Ash.DataLayer.Ets do
 
   defp set_upsert_action(result, _), do: result
 
-  defp apply_upsert_update_defaults(to_set, resource, changeset) do
-    touch_update_defaults? =
-      changeset.context[:private][:touch_update_defaults?]
+  @doc false
+  def prepare_upsert_update_defaults(resource, changeset, keys) do
+    base_to_set = Ash.Changeset.set_on_upsert(changeset, keys)
+    touch_update_defaults? = changeset.context[:private][:touch_update_defaults?]
+    upsert_fields = changeset.context[:private][:upsert_fields]
 
     update_default_attrs =
       resource
       |> Ash.Resource.Info.attributes()
       |> Enum.filter(& &1.update_default)
 
-    if touch_update_defaults? == false || to_set == [] do
-      upsert_fields = changeset.context[:private][:upsert_fields]
-      update_default_names = MapSet.new(update_default_attrs, & &1.name)
-
-      Keyword.reject(to_set, fn {key, _} ->
-        MapSet.member?(update_default_names, key) &&
-          !explicitly_set?(key, upsert_fields, changeset)
+    auto_default_attrs =
+      Enum.reject(update_default_attrs, fn attr ->
+        explicitly_set_upsert_default?(
+          attr.name,
+          upsert_fields,
+          changeset,
+          touch_update_defaults?
+        )
       end)
+
+    auto_default_names = MapSet.new(auto_default_attrs, & &1.name)
+
+    to_set =
+      Keyword.reject(base_to_set, fn {key, _} ->
+        MapSet.member?(auto_default_names, key)
+      end)
+
+    atomic_keys = Keyword.keys(changeset.atomics)
+
+    comparisons =
+      changeset.atomics ++
+        Keyword.reject(to_set, fn {key, _} -> key in atomic_keys end)
+
+    default_conditions =
+      if touch_update_defaults? == false || comparisons == [] do
+        []
+      else
+        auto_default_attrs
+        |> Enum.reject(&(&1.name in atomic_keys))
+        |> resolve_upsert_update_defaults(resource, changeset)
+        |> Enum.map(fn {name, value} ->
+          {name,
+           Ash.Changeset.atomic_default_condition(
+             changeset,
+             name,
+             value,
+             comparisons: comparisons
+           )}
+        end)
+      end
+
+    {to_set, default_conditions}
+  end
+
+  defp resolve_upsert_update_defaults(attrs, resource, changeset) do
+    recorded_at = Ash.Resource.Info.temporal_recorded_at(resource)
+    write_as_of = Ash.Temporal.resolve_write_as_of(changeset.as_of)
+
+    default_as_of = fn attr ->
+      if attr.name == recorded_at and Ash.Helpers.now_default?(attr.update_default) do
+        Ash.Changeset.temporal_recorded_at(changeset)
+      else
+        write_as_of
+      end
+    end
+
+    {matching, non_matching} = Enum.split_with(attrs, & &1.match_other_defaults?)
+
+    matching_values =
+      matching
+      |> Enum.group_by(fn attr -> {attr.update_default, default_as_of.(attr)} end)
+      |> Enum.flat_map(fn {{default, as_of}, grouped_attrs} ->
+        value = Ash.Helpers.resolve_default(default, as_of)
+        Enum.map(grouped_attrs, &{&1.name, value})
+      end)
+
+    non_matching_values =
+      Enum.map(non_matching, fn attr ->
+        {attr.name, Ash.Helpers.resolve_default(attr.update_default, default_as_of.(attr))}
+      end)
+
+    matching_values ++ non_matching_values
+  end
+
+  defp explicitly_set_upsert_default?(key, upsert_fields, changeset, false) do
+    if is_list(upsert_fields) do
+      key in upsert_fields
     else
-      # Add update_defaults that aren't already in to_set
-      # (set_on_upsert's upsert_fields branch doesn't include them)
-      Enum.reduce(update_default_attrs, to_set, fn attr, acc ->
-        if Keyword.has_key?(acc, attr.name) do
-          acc
-        else
-          value =
-            case attr.update_default do
-              function when is_function(function) -> function.()
-              {m, f, a} when is_atom(m) and is_atom(f) and is_list(a) -> apply(m, f, a)
-              value -> value
-            end
-
-          Keyword.put(acc, attr.name, value)
-        end
-      end)
+      Map.has_key?(changeset.attributes, key) && key not in Map.get(changeset, :defaults, [])
     end
   end
 
-  defp explicitly_set?(key, upsert_fields, _changeset) when is_list(upsert_fields),
-    do: key in upsert_fields
-
-  defp explicitly_set?(key, _, changeset),
-    do: Map.has_key?(changeset.attributes, key) && key not in Map.get(changeset, :defaults, [])
+  defp explicitly_set_upsert_default?(key, upsert_fields, changeset, _touch_update_defaults?) do
+    (is_nil(upsert_fields) or key in upsert_fields) &&
+      Map.has_key?(changeset.attributes, key) &&
+      key not in Map.get(changeset, :defaults, [])
+  end
 
   @spec upsert_conflict_check(
           changeset :: Ash.Changeset.t(),

@@ -777,12 +777,9 @@ defmodule Ash.DataLayer.Mnesia do
                    changeset,
                    result,
                    conflicting_upsert_values
-                 ) do
-            to_set =
-              changeset
-              |> Ash.Changeset.set_on_upsert(keys)
-              |> apply_upsert_update_defaults(resource, result, changeset)
-
+                 ),
+               {:ok, to_set} <-
+                 apply_upsert_update_defaults(resource, result, changeset, keys) do
             changeset =
               changeset
               |> Map.put(:attributes, %{})
@@ -847,11 +844,12 @@ defmodule Ash.DataLayer.Mnesia do
   # via set_defaults/3. To prevent unwanted updates, we preserve existing
   # values from the record for update_default fields so set_defaults sees
   # them as already set and skips them.
-  defp apply_upsert_update_defaults(to_set, resource, existing_record, changeset) do
-    touch_update_defaults? =
-      changeset.context[:private][:touch_update_defaults?]
+  defp apply_upsert_update_defaults(resource, existing_record, changeset, keys) do
+    {to_set, default_conditions} =
+      Ash.DataLayer.Ets.prepare_upsert_update_defaults(resource, changeset, keys)
 
-    if touch_update_defaults? == false || to_set == [] do
+    if default_conditions == [] do
+      touch_update_defaults? = changeset.context[:private][:touch_update_defaults?]
       upsert_fields = changeset.context[:private][:upsert_fields]
 
       update_default_attrs =
@@ -859,23 +857,38 @@ defmodule Ash.DataLayer.Mnesia do
         |> Ash.Resource.Info.attributes()
         |> Enum.filter(& &1.update_default)
 
-      Enum.reduce(update_default_attrs, to_set, fn attr, acc ->
-        if explicitly_set?(attr.name, upsert_fields, changeset) do
-          acc
-        else
-          Keyword.put(acc, attr.name, Map.get(existing_record, attr.name))
+      to_set =
+        Enum.reduce(update_default_attrs, to_set, fn attr, acc ->
+          if Keyword.has_key?(acc, attr.name) or
+               (touch_update_defaults? == false and is_list(upsert_fields) and
+                  attr.name in upsert_fields) do
+            acc
+          else
+            Keyword.put(acc, attr.name, Map.get(existing_record, attr.name))
+          end
+        end)
+
+      {:ok, to_set}
+    else
+      Enum.reduce_while(default_conditions, {:ok, to_set}, fn {name, expr}, {:ok, acc} ->
+        case Ash.Expr.eval(expr,
+               resource: resource,
+               record: existing_record,
+               domain: changeset.domain,
+               unknown_on_unknown_refs?: true
+             ) do
+          {:ok, value} ->
+            {:cont, {:ok, Keyword.put(acc, name, value)}}
+
+          {:error, error} ->
+            {:halt, {:error, error}}
+
+          :unknown ->
+            {:halt, {:error, "Could not evaluate expression #{inspect(expr)}"}}
         end
       end)
-    else
-      to_set
     end
   end
-
-  defp explicitly_set?(key, upsert_fields, _changeset) when is_list(upsert_fields),
-    do: key in upsert_fields
-
-  defp explicitly_set?(key, _, changeset),
-    do: Map.has_key?(changeset.attributes, key) && key not in Map.get(changeset, :defaults, [])
 
   defp log_bulk_create(resource, stream, options) do
     Logger.debug(

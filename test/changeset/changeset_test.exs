@@ -1908,4 +1908,146 @@ defmodule Ash.Test.Changeset.ChangesetTest do
       end
     end
   end
+
+  defmodule NoDistinctDataLayer do
+    @moduledoc false
+    use Spark.Dsl.Extension, sections: []
+    @behaviour Ash.DataLayer
+
+    @impl true
+    def can?(_, :read), do: true
+    def can?(_, :create), do: true
+    def can?(_, :update), do: true
+    def can?(_, :nested_expressions), do: true
+    def can?(_, _), do: false
+
+    @impl true
+    def resource_to_query(_resource, _domain), do: %{}
+
+    @impl true
+    def run_query(_query, _resource), do: {:ok, []}
+  end
+
+  defmodule NoDistinctPost do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: NoDistinctDataLayer
+
+    actions do
+      defaults [:read, create: :*, update: :*]
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :title, :string, public?: true, allow_nil?: true
+      attribute :contents, :string, public?: true, allow_nil?: true
+      update_timestamp :updated_at, writable?: true, public?: true
+    end
+  end
+
+  describe "atomic_default_condition/4" do
+    test "returns ref(key) when :comparisons is empty" do
+      changeset = Ash.Changeset.for_create(Post, :create, %{title: "hello"})
+      expr = Ash.Changeset.atomic_default_condition(changeset, :updated_at, :new, comparisons: [])
+
+      assert {:_ref, [], :updated_at} = expr
+    end
+
+    test "returns ref(key) when :fields is empty" do
+      changeset = Ash.Changeset.for_create(Post, :create, %{title: "hello"})
+      expr = Ash.Changeset.atomic_default_condition(changeset, :updated_at, :new, fields: [])
+
+      assert {:_ref, [], :updated_at} = expr
+    end
+
+    test "restricts comparisons to :fields with literal values or UpsertConflict" do
+      past = DateTime.add(DateTime.utc_now(), -60, :second)
+      now = DateTime.utc_now()
+      record = %NoDistinctPost{title: "same", contents: "changed", updated_at: past}
+
+      changeset =
+        Ash.Changeset.for_create(NoDistinctPost, :create, %{
+          title: "same",
+          contents: "new contents"
+        })
+
+      literal_expr =
+        Ash.Changeset.atomic_default_condition(changeset, :updated_at, now, fields: [:title])
+
+      assert {:ok, ^past} =
+               Ash.Expr.eval(literal_expr, resource: NoDistinctPost, record: record)
+
+      conflict_expr =
+        Ash.Changeset.atomic_default_condition(changeset, :updated_at, now,
+          fields: [:title],
+          reference_changes_via_conflict?: true
+        )
+
+      assert inspect(conflict_expr) =~ "upsert_conflict(:title)"
+      refute inspect(conflict_expr) =~ ":contents"
+    end
+
+    test "uses explicit :comparisons over changeset attributes" do
+      past = DateTime.add(DateTime.utc_now(), -60, :second)
+      now = DateTime.utc_now()
+      record = %NoDistinctPost{title: "same", contents: "old", updated_at: past}
+
+      changeset =
+        Ash.Changeset.for_create(NoDistinctPost, :create, %{title: "same", contents: "new"})
+
+      unchanged_expr =
+        Ash.Changeset.atomic_default_condition(changeset, :updated_at, now,
+          comparisons: [{:title, "same"}]
+        )
+
+      assert {:ok, ^past} =
+               Ash.Expr.eval(unchanged_expr, resource: NoDistinctPost, record: record)
+
+      changed_expr =
+        Ash.Changeset.atomic_default_condition(changeset, :updated_at, now,
+          comparisons: [{:title, "different"}]
+        )
+
+      assert {:ok, ^now} =
+               Ash.Expr.eval(changed_expr, resource: NoDistinctPost, record: record)
+    end
+
+    test "detects nil <-> non-nil changes when data layer lacks is_distinct_from" do
+      past = DateTime.add(DateTime.utc_now(), -60, :second)
+      now = DateTime.utc_now()
+
+      changeset_to_value =
+        Ash.Changeset.for_create(NoDistinctPost, :create, %{title: "hello"})
+
+      expr_to_value =
+        Ash.Changeset.atomic_default_condition(changeset_to_value, :updated_at, now,
+          fields: [:title]
+        )
+
+      assert {:ok, ^now} =
+               Ash.Expr.eval(expr_to_value,
+                 resource: NoDistinctPost,
+                 record: %NoDistinctPost{title: nil, updated_at: past}
+               )
+
+      changeset_to_nil =
+        Ash.Changeset.for_create(NoDistinctPost, :create, %{title: nil})
+
+      expr_to_nil =
+        Ash.Changeset.atomic_default_condition(changeset_to_nil, :updated_at, now,
+          fields: [:title]
+        )
+
+      assert {:ok, ^now} =
+               Ash.Expr.eval(expr_to_nil,
+                 resource: NoDistinctPost,
+                 record: %NoDistinctPost{title: "hello", updated_at: past}
+               )
+
+      assert {:ok, ^past} =
+               Ash.Expr.eval(expr_to_nil,
+                 resource: NoDistinctPost,
+                 record: %NoDistinctPost{title: nil, updated_at: past}
+               )
+    end
+  end
 end
