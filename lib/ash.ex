@@ -3185,7 +3185,10 @@ defmodule Ash do
   @spec data_layer_query(Ash.Query.t(), opts :: Keyword.t()) ::
           {:ok, data_layer_query} | {:error, Ash.Error.t()}
   def data_layer_query(query, opts \\ []) do
-    read(query, Keyword.put(opts, :data_layer_query?, true))
+    Ash.Helpers.expect_resource_or_query!(query)
+    Ash.Helpers.expect_options!(opts)
+
+    do_read(query, Keyword.put(opts, :data_layer_query?, true))
   end
 
   @doc """
@@ -3207,7 +3210,7 @@ defmodule Ash do
   See `data_layer_query/2` for more.
   """
   def data_layer_query!(query, opts \\ []) do
-    case read(query, Keyword.put(opts, :data_layer_query?, true)) do
+    case data_layer_query(query, opts) do
       {:ok, result} -> result
       {:error, error} -> raise Ash.Error.to_error_class(error)
     end
@@ -3289,6 +3292,11 @@ defmodule Ash do
     Ash.Helpers.expect_resource_or_query!(query)
     Ash.Helpers.expect_options!(opts)
 
+    do_read(query, opts)
+  end
+
+  # Shared with `data_layer_query/2`, whose result is not part of the spec of `read/2`.
+  defp do_read(query, opts) do
     query = Ash.Query.new(query)
 
     domain = Ash.Helpers.domain!(query, opts)
