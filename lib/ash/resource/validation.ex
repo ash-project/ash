@@ -451,6 +451,23 @@ defmodule Ash.Resource.Validation do
     )
   end
 
+  # Treating invalid options as "condition not met" would silently skip
+  # whatever the condition guards.
+  @doc false
+  @spec init_condition!(module(), Keyword.t()) :: Keyword.t() | no_return()
+  def init_condition!(module, opts) do
+    case init(module, opts) do
+      {:ok, opts} ->
+        opts
+
+      {:error, error} ->
+        message = if is_exception(error), do: Exception.message(error), else: inspect(error)
+
+        raise ArgumentError,
+              "invalid options for `where` condition #{inspect(module)}: #{message}"
+    end
+  end
+
   @doc false
   @spec atomic(
           module(),

@@ -1193,19 +1193,14 @@ defmodule Ash.Query do
              context: query.context
            )
 
-         case Ash.Resource.Validation.init(module, opts) do
-           {:ok, opts} ->
-             Ash.Resource.Validation.validate(
-               module,
-               query,
-               opts,
-               struct(Ash.Resource.Validation.Context, context)
-             ) ==
-               :ok
+         opts = Ash.Resource.Validation.init_condition!(module, opts)
 
-           _ ->
-             false
-         end
+         Ash.Resource.Validation.validate(
+           module,
+           query,
+           opts,
+           struct(Ash.Resource.Validation.Context, context)
+         ) == :ok
        end) do
       Ash.Tracer.span :validation, fn -> "validate: #{inspect(validation.module)}" end, tracer do
         Ash.Tracer.telemetry_span [:ash, :validation], fn ->
@@ -1311,19 +1306,14 @@ defmodule Ash.Query do
              context: query.context
            )
 
-         case Ash.Resource.Validation.init(module, opts) do
-           {:ok, opts} ->
-             Ash.Resource.Validation.validate(
-               module,
-               query,
-               opts,
-               struct(Ash.Resource.Validation.Context, context)
-             ) ==
-               :ok
+         opts = Ash.Resource.Validation.init_condition!(module, opts)
 
-           _ ->
-             false
-         end
+         Ash.Resource.Validation.validate(
+           module,
+           query,
+           opts,
+           struct(Ash.Resource.Validation.Context, context)
+         ) == :ok
        end) do
       Ash.Tracer.span :preparation, fn -> "prepare: #{inspect(module)}" end, tracer do
         Ash.Tracer.telemetry_span [:ash, :preparation], fn ->
