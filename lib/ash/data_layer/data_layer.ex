@@ -89,6 +89,7 @@ defmodule Ash.DataLayer do
           :transact
           | :multitenancy
           | :temporal
+          | :bitemporal
           | :combine
           | {:combine, combination_type}
           | {:atomic, :update}
@@ -175,7 +176,7 @@ defmodule Ash.DataLayer do
             ) :: {:ok, data_layer_query()} | {:error, term}
   @callback set_tenant(Ash.Resource.t(), data_layer_query(), term) ::
               {:ok, data_layer_query()} | {:error, term}
-  @callback set_as_of(Ash.Resource.t(), data_layer_query(), DateTime.t()) ::
+  @callback set_as_of(Ash.Resource.t(), data_layer_query(), DateTime.t() | keyword()) ::
               {:ok, data_layer_query()} | {:error, term}
   @callback resource_to_query(Ash.Resource.t(), Ash.Domain.t()) :: data_layer_query()
   @callback transform_query(Ash.Query.t()) :: Ash.Query.t()
@@ -1052,7 +1053,7 @@ defmodule Ash.DataLayer do
     )
   end
 
-  @spec set_as_of(Ash.Resource.t(), data_layer_query(), DateTime.t()) ::
+  @spec set_as_of(Ash.Resource.t(), data_layer_query(), DateTime.t() | keyword()) ::
           {:ok, data_layer_query()} | {:error, term}
   def set_as_of(resource, query, as_of) do
     Ash.BehaviourHelpers.call_and_validate_return(

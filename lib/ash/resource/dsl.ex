@@ -1858,7 +1858,7 @@ defmodule Ash.Resource.Dsl do
     write only guarantees its rules hold at that instant, at the time it is made.
 
     Only the `:context` strategy is supported for now, which defers to native data
-    layer temporal support (e.g. Postgres) via a single period column.
+    layer temporal support (e.g. Postgres) via a valid period and optionally a knowledge period.
     """,
     examples: [
       """
@@ -1885,6 +1885,13 @@ defmodule Ash.Resource.Dsl do
         The single period attribute, e.g `valid_at`. It must be an `Ash.Type.Range` over
         datetimes (`inner_type: :utc_datetime_usec`, `:utc_datetime` or `:datetime`). If the
         resource doesn't declare it, one over `:utc_datetime_usec` is added.
+        """
+      ],
+      knowledge_attribute: [
+        type: :atom,
+        doc: """
+        An optional second period tracking when each version was known.
+        The data layer manages this attribute and must support bitemporal resources.
         """
       ],
       recorded_at: [

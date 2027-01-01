@@ -575,6 +575,12 @@ defmodule Ash.Resource.Info do
     end
   end
 
+  @doc "The optional second period of a bitemporal resource."
+  @spec temporal_knowledge_attribute(Spark.Dsl.t() | Ash.Resource.t()) :: atom | nil
+  def temporal_knowledge_attribute(resource) do
+    Spark.Dsl.Extension.get_opt(resource, [:temporal], :knowledge_attribute, nil)
+  end
+
   @doc "The attribute a temporal resource stamps with the time each version was written, if any"
   @spec temporal_recorded_at(Spark.Dsl.t() | Ash.Resource.t()) :: atom | nil
   def temporal_recorded_at(resource) do

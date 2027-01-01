@@ -832,7 +832,7 @@ defmodule Ash.Query do
       doc: "set the tenant on the query"
     ],
     as_of: [
-      type: {:or, [{:struct, DateTime}, {:literal, :now}, {:literal, nil}]},
+      type: {:or, [{:struct, DateTime}, :keyword_list, {:literal, :now}, {:literal, nil}]},
       doc: "set the `as_of` point in time on the query (time travel). See `Ash.Query.as_of/2`."
     ],
     load: [
@@ -3117,15 +3117,33 @@ defmodule Ash.Query do
   returned. Accepts a `DateTime`, the atom `:now` (resolved to the current time at
   execution — equivalent to no time-travel), or `nil`. Defaults to "now" when unset.
 
+  For a resource with a knowledge period, pass `[valid: v, known: k]`.
+  Either coordinate may be a half-open `Ash.Range` for history reads.
+  Relative time expressions use the valid instant or lower bound.
+
   See the `temporal` section of `Ash.Resource.Dsl`.
   """
-  @spec as_of(t() | Ash.Resource.t(), DateTime.t() | :now | nil) :: t()
+  @spec as_of(t() | Ash.Resource.t(), DateTime.t() | keyword() | :now | nil) :: t()
   def as_of(query, nil), do: new(query)
 
+  def as_of(query, pair) when is_list(pair) do
+    query = new(query)
+
+    if !Ash.Resource.Info.temporal_knowledge_attribute(query.resource) do
+      raise Ash.Error.Query.AsOfNotAnInstant.exception(resource: query.resource, as_of: pair)
+    end
+
+    set_context(query, %{shared: %{as_of: Ash.Temporal.coordinates!(pair)}})
+  end
+
   def as_of(query, as_of) do
-    query
-    |> new()
-    |> set_context(%{shared: %{as_of: as_of}})
+    query = new(query)
+
+    if Ash.Resource.Info.temporal_knowledge_attribute(query.resource) do
+      as_of(query, valid: as_of, known: query.context[:knowledge_as_of] || :now)
+    else
+      set_context(query, %{shared: %{as_of: as_of}})
+    end
   end
 
   # Apply an `as_of` from opts without clobbering an unset query when there is none.

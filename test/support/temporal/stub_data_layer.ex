@@ -13,6 +13,7 @@ defmodule Ash.Test.Temporal.StubDataLayer do
   @doc false
   @impl true
   def can?(_, :temporal), do: true
+  def can?(_, :bitemporal), do: true
   def can?(_, type) when type in [:create, :update, :destroy], do: true
   def can?(_, _), do: false
 

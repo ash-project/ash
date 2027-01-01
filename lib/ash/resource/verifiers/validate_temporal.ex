@@ -22,6 +22,15 @@ defmodule Ash.Resource.Verifiers.ValidateTemporal do
       is_nil(strategy) ->
         :ok
 
+      Ash.Resource.Info.temporal_knowledge_attribute(dsl_state) && data_layer &&
+          not Ash.DataLayer.can?(data_layer, resource, :bitemporal) ->
+        {:error,
+         DslError.exception(
+           module: resource,
+           path: [:temporal, :knowledge_attribute],
+           message: "Data layer does not support bitemporal resources"
+         )}
+
       strategy == :context && data_layer &&
           not Ash.DataLayer.can?(data_layer, resource, :temporal) ->
         strategy_anno = Extension.get_opt_anno(dsl_state, [:temporal], :strategy)

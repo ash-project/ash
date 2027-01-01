@@ -72,6 +72,20 @@ defmodule Ash.Temporal do
   @spec check_write_as_of(Ash.Resource.t(), as_of()) :: {:ok, term()} | {:error, Exception.t()}
   def check_write_as_of(_resource, nil), do: {:ok, nil}
 
+  def check_write_as_of(resource, pair) when is_list(pair) do
+    [valid: valid, known: known] = coordinates!(pair)
+
+    if Ash.Resource.Info.temporal_knowledge_attribute(resource) && is_struct(known, DateTime) do
+      check_write_as_of(resource, valid)
+    else
+      {:error,
+       invalid_as_of(resource, pair, "expected a bitemporal resource and knowledge instant")}
+    end
+  rescue
+    Ash.Error.Query.AsOfNotAnInstant ->
+      {:error, invalid_as_of(resource, pair, "invalid bitemporal coordinates")}
+  end
+
   def check_write_as_of(resource, as_of) do
     if Ash.Resource.Info.temporal?(resource) do
       do_check_write_as_of(resource, as_of)
@@ -138,6 +152,30 @@ defmodule Ash.Temporal do
     )
   end
 
+  @doc false
+  def coordinates!(opts) do
+    now = DateTime.utc_now()
+
+    with true <- Keyword.keyword?(opts),
+         true <- Enum.sort(Keyword.keys(opts)) in [[:valid], [:known, :valid]],
+         valid = coordinate(Keyword.fetch!(opts, :valid), now),
+         known = coordinate(Keyword.get(opts, :known, :now), now),
+         true <- valid != nil and known != nil do
+      [valid: valid, known: known]
+    else
+      _ -> raise Ash.Error.Query.AsOfNotAnInstant.exception(resource: nil, as_of: opts)
+    end
+  end
+
+  defp coordinate(:now, now), do: now
+  defp coordinate(%DateTime{} = time, _), do: time
+
+  defp coordinate(%Ash.Range{lower: %DateTime{} = l, upper: u, bounds: :"[)"} = range, _) do
+    if is_nil(u) or (is_struct(u, DateTime) and DateTime.before?(l, u)), do: range
+  end
+
+  defp coordinate(_, _), do: nil
+
   @doc """
   Resolves the `as_of` a write takes effect at.
 
@@ -161,6 +199,9 @@ defmodule Ash.Temporal do
   def resolve_read_as_of(:now), do: DateTime.utc_now()
   def resolve_read_as_of(nil), do: nil
   def resolve_read_as_of(%DateTime{} = as_of), do: as_of
+
+  def resolve_read_as_of(opts) when is_list(opts),
+    do: resolve_write_as_of(coordinates!(opts)[:valid])
 
   def resolve_read_as_of(as_of) do
     raise Ash.Error.Query.AsOfNotAnInstant.exception(resource: nil, as_of: as_of)
@@ -303,6 +344,9 @@ defmodule Ash.Temporal do
   @doc false
   @spec anchor_relative_time(term(), DateTime.t() | nil) :: term()
   def anchor_relative_time(expr, nil), do: expr
+
+  def anchor_relative_time(expr, pair) when is_list(pair),
+    do: anchor_relative_time(expr, resolve_read_as_of(pair))
 
   def anchor_relative_time(%{__struct__: Ash.Query.Function.Now}, as_of), do: as_of
 
