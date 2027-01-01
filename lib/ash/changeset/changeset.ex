@@ -1059,74 +1059,128 @@ defmodule Ash.Changeset do
     end)
   end
 
-  defp atomic_default_condition(changeset, key, value, opts) do
+  @doc """
+  Builds an expression that sets attribute `key` to `value` only when at least one compared
+  attribute or atomic change differs from the record's current value, otherwise keeping `ref(key)`.
+
+  ## Options
+
+    * `:comparisons` - Explicit list of `{attribute, new_value_or_expr}` pairs to compare against
+      current record values. Takes precedence over `:fields`.
+    * `:fields` - Restricts comparisons to the listed attribute names (taking matching entries
+      from `changeset.atomics` and reading the remaining fields via `get_attribute/2`, or via
+      `%Ash.Query.UpsertConflict{}` when `:reference_changes_via_conflict?` is true).
+    * `:reference_changes_via_conflict?` - When true, compares attribute changes against
+      `%Ash.Query.UpsertConflict{}` instead of literal values (useful for batching).
+  """
+  @spec atomic_default_condition(t(), atom(), term(), Keyword.t()) :: Ash.Expr.t()
+  def atomic_default_condition(changeset, key, value, opts \\ []) do
     # The condition decides whether the default applies (e.g. only bump `updated_at` if a value
     # actually changed). By default it compares each changed attribute's literal new value against
     # the current value. When this changeset is one of many applied in a single statement
     # (`update_many`), the literal would differ per record and defeat batching, so we instead
     # compare against the incoming value via `upsert_conflict/1` (rendered as `EXCLUDED.<col>`),
     # keeping the condition identical across the batch while still per-row correct.
-    comparisons =
-      if opts[:reference_changes_via_conflict?] do
+    comparisons = atomic_default_comparisons(changeset, opts)
+
+    case comparisons do
+      [] ->
+        Ash.Expr.expr(^ref(key))
+
+      _ ->
+        comparisons
+        |> Enum.reduce(nil, fn
+          {comp_key, atomic}, expr ->
+            atomic = strip_errors(atomic)
+
+            atomic_can_be_nil = Ash.Expr.can_return_nil?(atomic)
+            ref_can_be_nil = Ash.Resource.Info.attribute(changeset.resource, comp_key).allow_nil?
+
+            is_distinct_from = Ash.Expr.expr(is_distinct_from(^atomic, ^ref(comp_key)))
+            attribute = Ash.Resource.Info.attribute(changeset.resource, comp_key)
+
+            checker =
+              cond do
+                Ash.Type.storage_stability(attribute.type, attribute.constraints) != :stable ->
+                  true
+
+                is_nil(atomic) ->
+                  Ash.Expr.expr(not is_nil(^ref(comp_key)))
+
+                !atomic_can_be_nil and !ref_can_be_nil ->
+                  Ash.Expr.expr(^atomic != ^ref(comp_key))
+
+                Ash.DataLayer.data_layer_can?(
+                  changeset.resource,
+                  {:filter_expr, is_distinct_from}
+                ) ->
+                  is_distinct_from
+
+                true ->
+                  Ash.Expr.expr(
+                    cond do
+                      is_nil(^atomic) and is_nil(^ref(comp_key)) ->
+                        false
+
+                      is_nil(^atomic) or is_nil(^ref(comp_key)) ->
+                        true
+
+                      true ->
+                        ^atomic != ^ref(comp_key)
+                    end
+                  )
+              end
+
+            if is_nil(expr) do
+              checker
+            else
+              Ash.Expr.expr(^expr or ^checker)
+            end
+        end)
+        |> then(fn expr ->
+          Ash.Expr.expr(
+            if ^expr do
+              ^value
+            else
+              ^ref(key)
+            end
+          )
+        end)
+    end
+  end
+
+  defp atomic_default_comparisons(changeset, opts) do
+    cond do
+      Keyword.has_key?(opts, :comparisons) ->
+        opts[:comparisons]
+
+      Keyword.has_key?(opts, :fields) ->
+        fields = opts[:fields]
+        atomic_entries = Enum.filter(changeset.atomics, fn {attr, _} -> attr in fields end)
+        atomic_keys = Keyword.keys(atomic_entries)
+
+        attr_entries =
+          fields
+          |> Enum.reject(&(&1 in atomic_keys))
+          |> Enum.map(fn attr ->
+            if opts[:reference_changes_via_conflict?] do
+              {attr, %Ash.Query.UpsertConflict{attribute: attr, resource: changeset.resource}}
+            else
+              {attr, Ash.Changeset.get_attribute(changeset, attr)}
+            end
+          end)
+
+        atomic_entries ++ attr_entries
+
+      opts[:reference_changes_via_conflict?] ->
         changeset.atomics ++
           Enum.map(changeset.attributes, fn {attr, _value} ->
             {attr, %Ash.Query.UpsertConflict{attribute: attr, resource: changeset.resource}}
           end)
-      else
+
+      true ->
         changeset.atomics ++ Map.to_list(changeset.attributes)
-      end
-
-    Enum.reduce(comparisons, nil, fn
-      {key, atomic}, expr ->
-        atomic = strip_errors(atomic)
-
-        atomic_can_be_nil = Ash.Expr.can_return_nil?(atomic)
-        ref_can_be_nil = Ash.Resource.Info.attribute(changeset.resource, key).allow_nil?
-
-        is_distinct_from = Ash.Expr.expr(is_distinct_from(^atomic, ^ref(key)))
-        attribute = Ash.Resource.Info.attribute(changeset.resource, key)
-
-        checker =
-          cond do
-            Ash.Type.storage_stability(attribute.type, attribute.constraints) != :stable ->
-              true
-
-            !atomic_can_be_nil and !ref_can_be_nil ->
-              Ash.Expr.expr(^atomic != ^ref(key))
-
-            Ash.DataLayer.data_layer_can?(changeset.resource, {:filter_expr, is_distinct_from}) ->
-              is_distinct_from
-
-            true ->
-              Ash.Expr.expr(
-                cond do
-                  is_nil(^atomic) and is_nil(^ref(key)) ->
-                    false
-
-                  is_nil(^atomic) or is_nil(^ref(key)) ->
-                    false
-
-                  true ->
-                    ^atomic != ^ref(key)
-                end
-              )
-          end
-
-        if is_nil(expr) do
-          checker
-        else
-          Ash.Expr.expr(^expr or ^checker)
-        end
-    end)
-    |> then(fn expr ->
-      Ash.Expr.expr(
-        if ^expr do
-          ^value
-        else
-          ^ref(key)
-        end
-      )
-    end)
+    end
   end
 
   defp unstable_atomic_changes(changeset, atomic_changes, create_atomics) do

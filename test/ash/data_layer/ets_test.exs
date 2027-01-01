@@ -299,6 +299,145 @@ defmodule Ash.DataLayer.EtsTest do
     assert DateTime.compare(updated.updated_at, explicit_time) == :eq
   end
 
+  test "upsert does not update update_timestamp when values are unchanged" do
+    past = DateTime.add(DateTime.utc_now(), -60, :second)
+
+    %EtsTestUser{id: id} = create_user(%{name: "Mike", age: 30, updated_at: past})
+
+    unchanged_default =
+      create_user(%{name: "Mike", id: id}, upsert?: true, upsert_identity: :unique_name)
+
+    assert DateTime.compare(unchanged_default.updated_at, past) == :eq
+
+    unchanged_explicit =
+      create_user(%{name: "Mike", id: id},
+        upsert?: true,
+        upsert_identity: :unique_name,
+        upsert_fields: [:name]
+      )
+
+    assert DateTime.compare(unchanged_explicit.updated_at, past) == :eq
+
+    unchanged_replace_except =
+      create_user(%{name: "Mike", age: 30, id: id},
+        upsert?: true,
+        upsert_identity: :unique_name,
+        upsert_fields: {:replace_all_except, [:inserted_at]}
+      )
+
+    assert DateTime.compare(unchanged_replace_except.updated_at, past) == :eq
+
+    # :replace_all includes create_timestamp :inserted_at, whose fresh default changes the row
+    changed_replace_all =
+      create_user(%{name: "Mike", age: 30, id: id},
+        upsert?: true,
+        upsert_identity: :unique_name,
+        upsert_fields: :replace_all
+      )
+
+    assert DateTime.after?(changed_replace_all.updated_at, past)
+  end
+
+  test "upsert does not update update_timestamp when only non-upserted fields differ" do
+    past = DateTime.add(DateTime.utc_now(), -60, :second)
+
+    %EtsTestUser{id: id} = create_user(%{name: "Mike", age: 30, updated_at: past})
+
+    updated =
+      create_user(%{name: "Mike", age: 31, id: id},
+        upsert?: true,
+        upsert_identity: :unique_name,
+        upsert_fields: [:name]
+      )
+
+    assert updated.age == 30
+    assert DateTime.compare(updated.updated_at, past) == :eq
+  end
+
+  test "upsert updates update_timestamp only when an upserted field actually changes including nil transitions" do
+    past = DateTime.add(DateTime.utc_now(), -60, :second)
+
+    %EtsTestUser{id: id} = create_user(%{name: "Mike", title: nil, updated_at: past})
+
+    nil_to_nil =
+      create_user(%{name: "Mike", title: nil, id: id},
+        upsert?: true,
+        upsert_identity: :unique_name,
+        upsert_fields: [:name, :title]
+      )
+
+    assert DateTime.compare(nil_to_nil.updated_at, past) == :eq
+
+    nil_to_value =
+      create_user(%{name: "Mike", title: "Engineer", id: id},
+        upsert?: true,
+        upsert_identity: :unique_name,
+        upsert_fields: [:name, :title]
+      )
+
+    assert nil_to_value.title == "Engineer"
+    assert DateTime.after?(nil_to_value.updated_at, past)
+
+    later = DateTime.add(DateTime.utc_now(), -30, :second)
+
+    create_user(%{name: "Mike", id: id, updated_at: later},
+      upsert?: true,
+      upsert_identity: :unique_name,
+      upsert_fields: [:name, :updated_at]
+    )
+
+    value_to_nil =
+      create_user(%{name: "Mike", title: nil, id: id},
+        upsert?: true,
+        upsert_identity: :unique_name,
+        upsert_fields: [:name, :title]
+      )
+
+    assert is_nil(value_to_nil.title)
+    assert DateTime.after?(value_to_nil.updated_at, later)
+  end
+
+  test "upsert with explicit updated_at sets it even when other fields are unchanged" do
+    past = DateTime.add(DateTime.utc_now(), -120, :second)
+    explicit_time = DateTime.add(DateTime.utc_now(), -30, :second)
+
+    %EtsTestUser{id: id} = create_user(%{name: "Mike", updated_at: past})
+
+    updated =
+      create_user(%{name: "Mike", id: id, updated_at: explicit_time},
+        upsert?: true,
+        upsert_identity: :unique_name,
+        upsert_fields: [:name, :updated_at]
+      )
+
+    assert DateTime.compare(updated.updated_at, explicit_time) == :eq
+  end
+
+  test "upsert with atomic_update only bumps update_timestamp when atomic result changes" do
+    require Ash.Expr
+    past = DateTime.add(DateTime.utc_now(), -60, :second)
+
+    %EtsTestUser{id: id} = create_user(%{name: "Mike", age: 30, updated_at: past})
+
+    unchanged =
+      EtsTestUser
+      |> Ash.Changeset.for_create(:create, %{name: "Mike", id: id}, upsert?: true)
+      |> Ash.Changeset.atomic_update(:age, Ash.Expr.expr(age + 0))
+      |> Ash.create!(upsert?: true, upsert_identity: :unique_name, upsert_fields: [])
+
+    assert unchanged.age == 30
+    assert DateTime.compare(unchanged.updated_at, past) == :eq
+
+    changed =
+      EtsTestUser
+      |> Ash.Changeset.for_create(:create, %{name: "Mike", id: id}, upsert?: true)
+      |> Ash.Changeset.atomic_update(:age, Ash.Expr.expr(age + 1))
+      |> Ash.create!(upsert?: true, upsert_identity: :unique_name, upsert_fields: [])
+
+    assert changed.age == 31
+    assert DateTime.after?(changed.updated_at, past)
+  end
+
   test "bulk_create with upsert updates update_timestamp" do
     past = DateTime.add(DateTime.utc_now(), -60, :second)
 
@@ -388,6 +527,36 @@ defmodule Ash.DataLayer.EtsTest do
              result.records
 
     assert DateTime.compare(new_updated_at, explicit_time) == :eq
+  end
+
+  test "bulk_create with upsert only bumps update_timestamp on changed records" do
+    past = DateTime.add(DateTime.utc_now(), -60, :second)
+
+    %EtsTestUser{id: unchanged_id} = create_user(%{name: "Mike", age: 30, updated_at: past})
+    %EtsTestUser{id: changed_id} = create_user(%{name: "Joe", age: 25, updated_at: past})
+    new_id = Ash.UUID.generate()
+
+    result =
+      Ash.bulk_create!(
+        [
+          %{id: unchanged_id, name: "Mike", age: 99},
+          %{id: changed_id, name: "Joe Updated", age: 25},
+          %{id: new_id, name: "New", age: 20}
+        ],
+        EtsTestUser,
+        :create,
+        upsert?: true,
+        upsert_fields: [:name],
+        return_records?: true
+      )
+
+    by_id = Map.new(result.records, &{&1.id, &1})
+
+    assert DateTime.compare(by_id[unchanged_id].updated_at, past) == :eq
+    assert by_id[unchanged_id].age == 30
+    assert DateTime.after?(by_id[changed_id].updated_at, past)
+    assert by_id[changed_id].name == "Joe Updated"
+    assert by_id[new_id].name == "New"
   end
 
   test "destroy" do
