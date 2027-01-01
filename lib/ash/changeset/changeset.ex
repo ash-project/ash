@@ -1392,9 +1392,7 @@ defmodule Ash.Changeset do
   @doc false
   def run_atomic_validation(changeset, %{where: where} = validation, context) do
     if validation.before_action? do
-      {:not_atomic,
-       "before_action? validation `#{inspect(elem(validation.validation, 0))}` cannot be run atomically. " <>
-         "To use before_action? validations, set `require_atomic? false` or use `strategy: [:stream]`."}
+      {:not_atomic, before_action_not_atomic_reason(validation)}
     else
       with {:atomic, condition} <- atomic_condition(where, changeset, context) do
         case condition do
@@ -1411,12 +1409,36 @@ defmodule Ash.Changeset do
     end
   end
 
+  defp before_action_not_atomic_reason(%{validation: {module, _}, where: where}) do
+    prefix = "before_action? validation `#{inspect(module)}` cannot be run atomically. "
+
+    case Enum.find([module | Enum.map(where, &elem(&1, 0))], &(!&1.has_validate?())) do
+      nil ->
+        prefix <>
+          "To use before_action? validations, set `require_atomic? false` or use `strategy: [:stream]`."
+
+      atomic_only ->
+        prefix <>
+          "To use it with `before_action?`, `#{inspect(atomic_only)}` must define `validate/3`."
+    end
+  end
+
   defp do_run_atomic_validation(
          changeset,
          %{validation: {module, validation_opts}, message: message},
          context,
          where_condition \\ nil
        ) do
+    validation_opts =
+      Ash.Actions.Helpers.templated_opts(
+        validation_opts,
+        changeset.context.private[:actor],
+        changeset.to_tenant,
+        changeset.arguments,
+        changeset.context,
+        changeset
+      )
+
     case Ash.Resource.Validation.init(module, validation_opts) do
       {:ok, validation_opts} ->
         case List.wrap(

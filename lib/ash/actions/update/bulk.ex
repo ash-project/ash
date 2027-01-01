@@ -4040,11 +4040,20 @@ defmodule Ash.Actions.Update.Bulk do
              validation_context
            ) do
         {:ok, validation_with_remaining_conditions} ->
-          Ash.Changeset.run_atomic_validation(
-            changeset,
-            validation_with_remaining_conditions,
-            context
-          )
+          case Ash.Changeset.run_atomic_validation(
+                 changeset,
+                 validation_with_remaining_conditions,
+                 context
+               ) do
+            {:not_atomic, reason} ->
+              Ash.Changeset.add_error(
+                changeset,
+                "Validation #{inspect(module)} must be run atomically, but it could not be: #{reason}"
+              )
+
+            changeset ->
+              changeset
+          end
 
         :skip ->
           changeset

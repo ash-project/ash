@@ -256,6 +256,13 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
     end
   end
 
+  defmodule NeverAtomicValidation do
+    use Ash.Resource.Validation
+
+    @impl true
+    def atomic(_, _, _), do: {:not_atomic, "some reason"}
+  end
+
   defmodule CopyTitleToStatusChange do
     @moduledoc false
     use Ash.Resource.Change
@@ -432,6 +439,25 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
       update :update_with_atomic_only_condition do
         validate attribute_equals(:title, "title1"),
           where: [{AtomicOnlyNotEqual, attribute: :title2, value: "skipped"}]
+      end
+
+      update :update_with_templated_validation do
+        argument :left, :string
+        argument :right, :string
+
+        validate argument_equals(:left, arg(:right))
+      end
+
+      update :update_with_templated_condition do
+        argument :left, :string
+        argument :right, :string
+
+        validate attribute_equals(:title, "never"),
+          where: [argument_equals(:left, arg(:right))]
+      end
+
+      update :update_with_never_atomic_validation do
+        validate NeverAtomicValidation
       end
 
       update :update_with_argument do
@@ -1392,6 +1418,62 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
     assert %Ash.BulkResult{status: :success} = update.("skipped")
     assert %Ash.BulkResult{status: :error, errors: [error]} = update.("validated")
     assert Exception.message(error) =~ "must equal"
+  end
+
+  for strategy <- [:atomic, :stream] do
+    test "validation options are templated with the #{strategy} strategy" do
+      post = Ash.create!(Post, %{title: "title"}, authorize?: false)
+
+      update = fn left, right ->
+        Ash.bulk_update(
+          [post],
+          :update_with_templated_validation,
+          %{left: left, right: right},
+          resource: Post,
+          strategy: unquote(strategy),
+          return_errors?: true,
+          authorize?: false
+        )
+      end
+
+      assert %Ash.BulkResult{status: :success} = update.("same", "same")
+      assert %Ash.BulkResult{status: :error, errors: [error]} = update.("same", "different")
+      assert Exception.message(error) =~ ~s(must equal "different")
+    end
+
+    test "validation condition options are templated with the #{strategy} strategy" do
+      post = Ash.create!(Post, %{title: "title"}, authorize?: false)
+
+      update = fn left, right ->
+        Ash.bulk_update(
+          [post],
+          :update_with_templated_condition,
+          %{left: left, right: right},
+          resource: Post,
+          strategy: unquote(strategy),
+          return_errors?: true,
+          authorize?: false
+        )
+      end
+
+      assert %Ash.BulkResult{status: :success} = update.("same", "different")
+      assert %Ash.BulkResult{status: :error, errors: [error]} = update.("same", "same")
+      assert Exception.message(error) =~ ~s(must equal "never")
+    end
+  end
+
+  test "a validation that cannot be made atomic is an error with the stream strategy" do
+    post = Ash.create!(Post, %{title: "title"}, authorize?: false)
+
+    assert %Ash.BulkResult{status: :error, errors: [error]} =
+             Ash.bulk_update([post], :update_with_never_atomic_validation, %{title2: "new"},
+               resource: Post,
+               strategy: :stream,
+               return_errors?: true,
+               authorize?: false
+             )
+
+    assert Exception.message(error) =~ "must be run atomically, but it could not be: some reason"
   end
 
   test "manual updates are supported" do

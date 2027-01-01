@@ -323,6 +323,11 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
         validate AtomicOnlyTitleNotForbidden
       end
 
+      destroy :destroy_with_before_action_atomic_only_validation do
+        require_atomic? false
+        validate AtomicOnlyTitleNotForbidden, before_action?: true
+      end
+
       destroy :destroy_with_argument do
         require_atomic? false
 
@@ -1008,6 +1013,21 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
 
     assert Exception.message(error) =~ "is not allowed"
     assert [%{title: "forbidden"}] = Ash.read!(Post, authorize?: false)
+  end
+
+  test "an atomic-only before_action? validation is an error with the stream strategy" do
+    post = Ash.create!(Post, %{title: "allowed"}, authorize?: false)
+
+    assert %Ash.BulkResult{status: :error, errors: [error]} =
+             Ash.bulk_destroy([post], :destroy_with_before_action_atomic_only_validation, %{},
+               resource: Post,
+               strategy: :stream,
+               return_errors?: true,
+               authorize?: false
+             )
+
+    assert Exception.message(error) =~ "must define `validate/3`"
+    assert [_] = Ash.read!(Post, authorize?: false)
   end
 
   test "runs after batch hooks" do
