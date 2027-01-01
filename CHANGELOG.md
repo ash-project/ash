@@ -8,6 +8,27 @@ SPDX-License-Identifier: MIT
 
 <!-- changelog -->
 
+## [v3.43.3](https://github.com/ash-project/ash/compare/v3.43.2...v3.43.3) (2027-01-01)
+
+
+
+
+### Bug Fixes:
+
+* don't duplicate records in streaming bulk updates by [@zachdaniel](https://github.com/zachdaniel)
+
+* ensure options are always initialized and raise errors by [@zachdaniel](https://github.com/zachdaniel)
+
+* template validation options and handle `:not_atomic` when run atomically by [@zachdaniel](https://github.com/zachdaniel)
+
+* return the specced type from `Ash.data_layer_query/2` by TAJD [(#3249)](https://github.com/ash-project/ash/pull/3249)
+
+* apply atomic-only validations in streamed bulk updates and destroys by jeffhuen [(#3250)](https://github.com/ash-project/ash/pull/3250)
+
+* use `:insert` as the upsert metadata by [@zachdaniel](https://github.com/zachdaniel)
+
+* better adhere to async limits by [@zachdaniel](https://github.com/zachdaniel)
+
 ## [v3.43.2](https://github.com/ash-project/ash/compare/v3.43.1...v3.43.2) (2026-12-29)
 
 
