@@ -234,6 +234,28 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
     end
   end
 
+  defmodule AtomicOnlyNotEqual do
+    use Ash.Resource.Validation
+
+    @impl true
+    def init(opts) do
+      if is_atom(opts[:attribute]), do: {:ok, opts}, else: {:error, "attribute must be an atom"}
+    end
+
+    @impl true
+    def atomic(_changeset, opts, _context) do
+      {:atomic, [opts[:attribute]], expr(^atomic_ref(opts[:attribute]) == ^opts[:value]),
+       expr(
+         error(^Ash.Error.Changes.InvalidAttribute, %{
+           field: ^opts[:attribute],
+           value: ^atomic_ref(opts[:attribute]),
+           message: "is not allowed",
+           vars: %{}
+         })
+       )}
+    end
+  end
+
   defmodule CopyTitleToStatusChange do
     @moduledoc false
     use Ash.Resource.Change
@@ -401,6 +423,15 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
           title = Ash.Changeset.get_attribute(changeset, :title)
           Ash.Changeset.force_change_attribute(changeset, :title, title <> "_stuff")
         end
+      end
+
+      update :update_with_atomic_only_validation do
+        validate {AtomicOnlyNotEqual, attribute: :title2, value: "forbidden"}
+      end
+
+      update :update_with_atomic_only_condition do
+        validate attribute_equals(:title, "title1"),
+          where: [{AtomicOnlyNotEqual, attribute: :title2, value: "skipped"}]
       end
 
       update :update_with_argument do
@@ -1326,6 +1357,41 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
              |> Map.update!(:records, fn records ->
                Enum.sort_by(records, & &1.title)
              end)
+  end
+
+  test "an atomic-only validation with options runs with the stream strategy" do
+    post = Ash.create!(Post, %{title: "title1"}, authorize?: false)
+
+    update = fn title2 ->
+      Ash.bulk_update([post], :update_with_atomic_only_validation, %{title2: title2},
+        resource: Post,
+        strategy: :stream,
+        return_records?: true,
+        return_errors?: true,
+        authorize?: false
+      )
+    end
+
+    assert %Ash.BulkResult{status: :success, records: [%{title2: "allowed"}]} = update.("allowed")
+    assert %Ash.BulkResult{status: :error, errors: [error]} = update.("forbidden")
+    assert Exception.message(error) =~ "is not allowed"
+  end
+
+  test "an atomic-only validation with options can be a condition with the stream strategy" do
+    post = Ash.create!(Post, %{title: "title2"}, authorize?: false)
+
+    update = fn title2 ->
+      Ash.bulk_update([post], :update_with_atomic_only_condition, %{title2: title2},
+        resource: Post,
+        strategy: :stream,
+        return_errors?: true,
+        authorize?: false
+      )
+    end
+
+    assert %Ash.BulkResult{status: :success} = update.("skipped")
+    assert %Ash.BulkResult{status: :error, errors: [error]} = update.("validated")
+    assert Exception.message(error) =~ "must equal"
   end
 
   test "manual updates are supported" do

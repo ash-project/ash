@@ -1928,6 +1928,16 @@ defmodule Ash.Changeset do
 
     Enum.reduce_while(where, {:atomic, true}, fn {module, validation_opts},
                                                  {:atomic, condition_expr} ->
+      validation_opts =
+        Ash.Actions.Helpers.templated_opts(
+          validation_opts,
+          changeset.context.private[:actor],
+          changeset.to_tenant,
+          changeset.arguments,
+          changeset.context,
+          changeset
+        )
+
       case Ash.Resource.Validation.atomic(
              module,
              changeset,

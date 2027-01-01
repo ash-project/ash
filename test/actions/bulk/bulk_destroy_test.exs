@@ -138,6 +138,24 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
     end
   end
 
+  defmodule AtomicOnlyTitleNotForbidden do
+    use Ash.Resource.Validation
+    import Ash.Expr
+
+    @impl true
+    def atomic(_, _, _) do
+      {:atomic, [:title], expr(^ref(:title) == "forbidden"),
+       expr(
+         error(^Ash.Error.Changes.InvalidAttribute, %{
+           field: :title,
+           value: ^ref(:title),
+           message: "is not allowed",
+           vars: %{}
+         })
+       )}
+    end
+  end
+
   defmodule CopyTitleToStatusChange do
     @moduledoc false
     use Ash.Resource.Change
@@ -299,6 +317,10 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
 
       destroy :destroy_with_validation do
         validate attribute_does_not_equal(:title, "can't delete")
+      end
+
+      destroy :destroy_with_atomic_only_validation do
+        validate AtomicOnlyTitleNotForbidden
       end
 
       destroy :destroy_with_argument do
@@ -965,6 +987,27 @@ defmodule Ash.Test.Actions.BulkDestroyTest do
                  return_errors?: true
                )
     end
+  end
+
+  test "an atomic-only validation refuses a record with the stream strategy" do
+    %{records: posts} =
+      Ash.bulk_create!([%{title: "allowed"}, %{title: "forbidden"}], Post, :create,
+        return_records?: true,
+        authorize?: false
+      )
+
+    assert %Ash.BulkResult{status: :partial_success, errors: [error]} =
+             Ash.bulk_destroy(posts, :destroy_with_atomic_only_validation, %{},
+               resource: Post,
+               strategy: :stream,
+               stop_on_error?: false,
+               return_records?: true,
+               return_errors?: true,
+               authorize?: false
+             )
+
+    assert Exception.message(error) =~ "is not allowed"
+    assert [%{title: "forbidden"}] = Ash.read!(Post, authorize?: false)
   end
 
   test "runs after batch hooks" do
