@@ -103,6 +103,27 @@ If you manually supply instances of the embedded structs, the structs you provid
 Ash.Changeset.for_update(user, :update, %{profile: %MyApp.Profile{first_name: "first_name", last_name: "last_name"}})
 ```
 
+This also applies to structs built with `struct/2`. If the data has not already been validated, an invalid embedded value can be stored and the error may only become visible during a later operation on the parent resource. Prefer passing a map so Ash can run the embedded resource's appropriate action and validations:
+
+```elixir
+Ash.Changeset.for_update(user, :update, %{
+  profile: %{first_name: "first_name", last_name: "last_name"}
+})
+```
+
+If you need to build an embedded struct before passing it elsewhere, validate the input with the embedded resource action that matches the operation first. Use the validated changeset's data, so casting and defaults are retained:
+
+```elixir
+case Ash.Changeset.for_create(MyApp.Profile, :create, user_input) do
+  %{valid?: true} = changeset ->
+    profile = changeset.data
+    # Use the validated profile.
+
+  %{valid?: false} = changeset ->
+    # Handle changeset.errors before using the profile.
+end
+```
+
 However, you can also treat embedded resources like regular resources that can be "created", "updated", and "destroyed".
 To do this, provide maps as the input, instead of structs. In the example above, if you just wanted to change the `first_name`, you'd provide:
 
