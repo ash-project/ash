@@ -4013,20 +4013,25 @@ defmodule Ash.Actions.Update.Bulk do
     end)
   end
 
-  defp validate_batch_atomically(validation, batch, validation_context, context, actor) do
+  defp validate_batch_atomically(
+         %{validation: {module, opts}} = validation,
+         batch,
+         validation_context,
+         context,
+         actor
+       ) do
     Enum.map(batch, fn changeset ->
-      validation = %{
-        validation
-        | opts:
-            templated_opts(
-              validation.opts,
-              actor,
-              changeset.tenant,
-              changeset.arguments,
-              changeset.context,
-              changeset
-            )
-      }
+      opts =
+        templated_opts(
+          opts,
+          actor,
+          changeset.to_tenant,
+          changeset.arguments,
+          changeset.context,
+          changeset
+        )
+
+      validation = %{validation | validation: {module, opts}}
 
       case Ash.Changeset.split_atomic_conditions(
              validation,

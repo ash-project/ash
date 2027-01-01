@@ -2102,6 +2102,8 @@ defmodule Ash.Actions.Destroy.Bulk do
        ) do
     batch =
       Enum.map(batch, fn changeset ->
+        changeset = Ash.Changeset.add_atomic_validations(changeset, opts[:actor], [])
+
         if changeset.valid? do
           {changeset, %{notifications: new_notifications}} =
             Ash.Changeset.run_before_actions(changeset)
