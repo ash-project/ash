@@ -4080,7 +4080,7 @@ defmodule Ash.Actions.Update.Bulk do
               change_opts = change_callback_opts(module, change_opts, actor, changeset)
 
               if Ash.Resource.Change.batch_callbacks?(module, batch, change_opts, context) do
-                Ash.Resource.Change.batch_change(module, batch, change_opts, context)
+                Ash.Resource.Change.batch_change(module, [changeset], change_opts, context)
               else
                 [
                   Ash.Resource.Change.change(

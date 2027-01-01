@@ -256,6 +256,21 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
     end
   end
 
+  defmodule BatchSetTitle2 do
+    use Ash.Resource.Change
+
+    @impl true
+    def change(changeset, opts, _) do
+      Ash.Changeset.force_change_attribute(changeset, :title2, opts[:value])
+    end
+
+    @impl true
+    def batch_change(changesets, opts, context) do
+      send(self(), {:batch_change, length(changesets)})
+      Enum.map(changesets, &change(&1, opts, context))
+    end
+  end
+
   defmodule NeverAtomicValidation do
     use Ash.Resource.Validation
 
@@ -454,6 +469,11 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
 
         validate attribute_equals(:title, "never"),
           where: [argument_equals(:left, arg(:right))]
+      end
+
+      update :update_with_context_templated_batch_change do
+        require_atomic? false
+        change {BatchSetTitle2, value: context(:new_title2)}
       end
 
       update :update_with_never_atomic_validation do
@@ -1474,6 +1494,26 @@ defmodule Ash.Test.Actions.BulkUpdateTest do
              )
 
     assert Exception.message(error) =~ "must be run atomically, but it could not be: some reason"
+  end
+
+  test "a batch change with options templated from context is run once for each record" do
+    posts = for i <- 1..3, do: Ash.create!(Post, %{title: "title#{i}"}, authorize?: false)
+
+    assert %Ash.BulkResult{status: :success, records: records} =
+             Ash.bulk_update(posts, :update_with_context_templated_batch_change, %{},
+               resource: Post,
+               strategy: :stream,
+               context: %{new_title2: "from context"},
+               return_records?: true,
+               return_errors?: true,
+               authorize?: false
+             )
+
+    assert Enum.map(records, & &1.title2) == List.duplicate("from context", 3)
+    assert Enum.sort(Enum.map(records, & &1.id)) == Enum.sort(Enum.map(posts, & &1.id))
+
+    for _ <- 1..3, do: assert_received({:batch_change, 1})
+    refute_received {:batch_change, _}
   end
 
   test "manual updates are supported" do
