@@ -79,13 +79,12 @@ defmodule Ash.Reactor.ChangeStep do
 
   defp apply_validation(changeset, {module, opts}, context) do
     opts =
-      Ash.Expr.fill_template(
+      Ash.Actions.Helpers.callback_opts(
+        Ash.Resource.Validation,
+        module,
         opts,
-        actor: context[:actor],
-        tenant: changeset.to_tenant,
-        args: changeset.arguments,
-        context: changeset.context,
-        changeset: changeset
+        context[:actor],
+        changeset
       )
 
     Ash.Resource.Validation.validate(module, changeset, opts, context)
@@ -98,18 +97,15 @@ defmodule Ash.Reactor.ChangeStep do
 
   defp apply_change(changeset, {module, opts}, context) do
     opts =
-      Ash.Expr.fill_template(
+      Ash.Actions.Helpers.callback_opts(
+        Ash.Resource.Change,
+        module,
         opts,
-        actor: context[:actor],
-        tenant: changeset.to_tenant,
-        args: changeset.arguments,
-        context: changeset.context,
-        changeset: changeset
+        context[:actor],
+        changeset
       )
 
-    with {:ok, opts} <- Ash.Resource.Change.init(module, opts) do
-      {:ok, Ash.Resource.Change.change(module, changeset, opts, context)}
-    end
+    {:ok, Ash.Resource.Change.change(module, changeset, opts, context)}
   end
 
   defp apply_change(changeset, module, context) when is_atom(module),

@@ -1354,16 +1354,7 @@ defmodule Ash.Changeset do
       ) do
     if module.has_validate?() do
       opts =
-        Ash.Actions.Helpers.templated_opts(
-          opts,
-          actor,
-          changeset.tenant,
-          changeset.arguments,
-          changeset.context,
-          changeset
-        )
-
-      {:ok, opts} = Ash.Resource.Validation.init(module, opts)
+        Ash.Actions.Helpers.callback_opts(Ash.Resource.Validation, module, opts, actor, changeset)
 
       case Ash.Resource.Validation.validate(
              module,
@@ -1430,45 +1421,38 @@ defmodule Ash.Changeset do
          where_condition \\ nil
        ) do
     validation_opts =
-      Ash.Actions.Helpers.templated_opts(
+      Ash.Actions.Helpers.callback_opts(
+        Ash.Resource.Validation,
+        module,
         validation_opts,
         changeset.context.private[:actor],
-        changeset.to_tenant,
-        changeset.arguments,
-        changeset.context,
         changeset
       )
 
-    case Ash.Resource.Validation.init(module, validation_opts) do
-      {:ok, validation_opts} ->
-        case List.wrap(
-               Ash.Resource.Validation.atomic(
-                 module,
-                 changeset,
-                 validation_opts,
-                 struct(Ash.Resource.Validation.Context, Map.put(context, :message, message))
-               )
-             ) do
-          [{:atomic, _, _, _} | _] = atomics ->
-            case Enum.find_value(atomics, fn {:atomic, _fields, condition_expr, _error_expr} ->
-                   unstable_storage_reason(changeset, condition_expr)
-                 end) do
-              nil -> validate_all_atomically(changeset, atomics, where_condition)
-              reason -> {:not_atomic, reason}
-            end
-
-          [:ok] ->
-            changeset
-
-          [{:error, error}] ->
-            add_validation_error(changeset, error, message)
-
-          [{:not_atomic, error}] ->
-            {:not_atomic, error}
+    case List.wrap(
+           Ash.Resource.Validation.atomic(
+             module,
+             changeset,
+             validation_opts,
+             struct(Ash.Resource.Validation.Context, Map.put(context, :message, message))
+           )
+         ) do
+      [{:atomic, _, _, _} | _] = atomics ->
+        case Enum.find_value(atomics, fn {:atomic, _fields, condition_expr, _error_expr} ->
+               unstable_storage_reason(changeset, condition_expr)
+             end) do
+          nil -> validate_all_atomically(changeset, atomics, where_condition)
+          reason -> {:not_atomic, reason}
         end
 
-      other ->
-        other
+      [:ok] ->
+        changeset
+
+      [{:error, error}] ->
+        add_validation_error(changeset, error, message)
+
+      [{:not_atomic, error}] ->
+        {:not_atomic, error}
     end
   end
 
@@ -1499,26 +1483,25 @@ defmodule Ash.Changeset do
   end
 
   @doc false
-  def run_atomic_change(
-        changeset,
-        %{change: {module, change_opts}, where: where},
-        context
-      ) do
+  def run_atomic_change(changeset, %{where: where} = change, context) do
+    case atomic_condition(where, changeset, context) do
+      {:atomic, false} -> changeset
+      {:atomic, condition} -> do_run_atomic_change(changeset, change, context, condition)
+      {:not_atomic, reason} -> {:not_atomic, reason}
+    end
+  end
+
+  defp do_run_atomic_change(changeset, %{change: {module, change_opts}}, context, condition) do
     change_opts =
-      Ash.Expr.fill_template(
+      Ash.Actions.Helpers.callback_opts(
+        Ash.Resource.Change,
+        module,
         change_opts,
-        source_context: changeset.context,
-        actor: changeset.context.private[:actor],
-        tenant: changeset.to_tenant,
-        args: changeset.arguments,
-        context: changeset.context,
-        changeset: changeset
+        changeset.context.private[:actor],
+        changeset
       )
 
-    with {:ok, change_opts} <- Ash.Resource.Change.init(module, change_opts),
-         {:atomic, condition} <-
-           atomic_condition(where, changeset, context),
-         {{:atomic, modified_changeset?, new_changeset, atomic_changes, validations,
+    with {{:atomic, modified_changeset?, new_changeset, atomic_changes, validations,
            create_atomics}, condition} <-
            {atomic_with_changeset(
               Ash.Resource.Change.atomic(
@@ -1543,9 +1526,6 @@ defmodule Ash.Changeset do
             end
 
           {:atomic, new_changeset}
-
-        false ->
-          {:atomic, changeset}
 
         condition ->
           cond do
@@ -1951,12 +1931,11 @@ defmodule Ash.Changeset do
     Enum.reduce_while(where, {:atomic, true}, fn {module, validation_opts},
                                                  {:atomic, condition_expr} ->
       validation_opts =
-        Ash.Actions.Helpers.templated_opts(
+        Ash.Actions.Helpers.callback_opts(
+          Ash.Resource.Validation,
+          module,
           validation_opts,
           changeset.context.private[:actor],
-          changeset.to_tenant,
-          changeset.arguments,
-          changeset.context,
           changeset
         )
 
@@ -1970,7 +1949,13 @@ defmodule Ash.Changeset do
           {:cont, {:atomic, condition_expr}}
 
         {:atomic, _, expr, _as_error} ->
-          {:cont, {:atomic, atomic_condition_expr(condition_expr, expr)}}
+          condition_expr = atomic_condition_expr(condition_expr, expr)
+
+          # Later conditions may only be valid when earlier ones pass
+          case eval_atomic_condition(changeset, condition_expr) do
+            {:atomic, falsy} when falsy in [false, nil] -> {:halt, {:atomic, false}}
+            _ -> {:cont, {:atomic, condition_expr}}
+          end
 
         {:error, _} ->
           # Error from the validator, so the validations should just fail with
@@ -4038,13 +4023,12 @@ defmodule Ash.Changeset do
                    Ash.Tracer.set_metadata(tracer, :validation, metadata)
 
                    opts =
-                     Ash.Expr.fill_template(
+                     Ash.Actions.Helpers.callback_opts(
+                       Ash.Resource.Validation,
+                       module,
                        opts,
-                       actor: actor,
-                       tenant: changeset.to_tenant,
-                       args: changeset.arguments,
-                       context: changeset.context,
-                       changeset: changeset
+                       actor,
+                       changeset
                      )
 
                    Ash.Resource.Validation.validate(
@@ -4063,18 +4047,15 @@ defmodule Ash.Changeset do
                   change: inspect(module)
                 }
               end do
-                {:ok, opts} = Ash.Resource.Change.init(module, opts)
-
                 Ash.Tracer.set_metadata(tracer, :change, metadata)
 
                 opts =
-                  Ash.Expr.fill_template(
+                  Ash.Actions.Helpers.callback_opts(
+                    Ash.Resource.Change,
+                    module,
                     opts,
-                    actor: actor,
-                    tenant: changeset.to_tenant,
-                    args: changeset.arguments,
-                    context: changeset.context,
-                    changeset: changeset
+                    actor,
+                    changeset
                   )
 
                 Ash.Resource.Change.change(
@@ -4705,28 +4686,20 @@ defmodule Ash.Changeset do
 
     if Enum.all?(validation.where || [], fn {module, opts} ->
          opts =
-           Ash.Expr.fill_template(
+           Ash.Actions.Helpers.callback_opts(
+             Ash.Resource.Validation,
+             module,
              opts,
-             actor: actor,
-             tenant: changeset.to_tenant,
-             args: changeset.arguments,
-             context: changeset.context,
-             changeset: changeset
+             actor,
+             changeset
            )
 
-         case Ash.Resource.Validation.init(module, opts) do
-           {:ok, opts} ->
-             Ash.Resource.Validation.validate(
-               module,
-               changeset,
-               opts,
-               struct(Ash.Resource.Validation.Context, context)
-             ) ==
-               :ok
-
-           _ ->
-             false
-         end
+         Ash.Resource.Validation.validate(
+           module,
+           changeset,
+           opts,
+           struct(Ash.Resource.Validation.Context, context)
+         ) == :ok
        end) do
       Ash.Tracer.span :validation, fn -> "validate: #{inspect(validation.module)}" end, tracer do
         Ash.Tracer.telemetry_span [:ash, :validation], fn ->
@@ -4738,35 +4711,28 @@ defmodule Ash.Changeset do
           Ash.Tracer.set_metadata(tracer, :validation, metadata)
 
           opts =
-            Ash.Expr.fill_template(
+            Ash.Actions.Helpers.callback_opts(
+              Ash.Resource.Validation,
+              validation.module,
               validation.opts,
-              actor: actor,
-              tenant: changeset.to_tenant,
-              args: changeset.arguments,
-              context: changeset.context,
-              changeset: changeset
+              actor,
+              changeset
             )
 
-          case Ash.Resource.Validation.init(validation.module, opts) do
+          case Ash.Resource.Validation.validate(
+                 validation.module,
+                 changeset,
+                 opts,
+                 struct(
+                   Ash.Resource.Validation.Context,
+                   Map.put(context, :message, validation.message)
+                 )
+               ) do
+            :ok ->
+              changeset
+
             {:error, error} ->
-              Ash.Changeset.add_error(changeset, error)
-
-            {:ok, opts} ->
-              case Ash.Resource.Validation.validate(
-                     validation.module,
-                     changeset,
-                     opts,
-                     struct(
-                       Ash.Resource.Validation.Context,
-                       Map.put(context, :message, validation.message)
-                     )
-                   ) do
-                :ok ->
-                  changeset
-
-                {:error, error} ->
-                  add_validation_error(changeset, error, validation.message)
-              end
+              add_validation_error(changeset, error, validation.message)
           end
         end
       end

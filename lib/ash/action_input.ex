@@ -1448,27 +1448,14 @@ defmodule Ash.ActionInput do
          end
 
          opts =
-           Ash.Expr.fill_template(
-             opts,
-             actor: actor,
-             tenant: input.to_tenant,
-             args: input.arguments,
-             context: input.context
-           )
+           Ash.Actions.Helpers.callback_opts(Ash.Resource.Validation, module, opts, actor, input)
 
-         case Ash.Resource.Validation.init(module, opts) do
-           {:ok, opts} ->
-             Ash.Resource.Validation.validate(
-               module,
-               input,
-               opts,
-               struct(Ash.Resource.Validation.Context, context)
-             ) ==
-               :ok
-
-           _ ->
-             false
-         end
+         Ash.Resource.Validation.validate(
+           module,
+           input,
+           opts,
+           struct(Ash.Resource.Validation.Context, context)
+         ) == :ok
        end) do
       Ash.Tracer.span :validation, fn -> "validate: #{inspect(validation.module)}" end, tracer do
         Ash.Tracer.telemetry_span [:ash, :validation], fn ->
@@ -1480,24 +1467,23 @@ defmodule Ash.ActionInput do
           Ash.Tracer.set_metadata(tracer, :validation, metadata)
 
           opts =
-            Ash.Expr.fill_template(
+            Ash.Actions.Helpers.callback_opts(
+              Ash.Resource.Validation,
+              validation.module,
               validation.opts,
-              actor: actor,
-              tenant: input.to_tenant,
-              args: input.arguments,
-              context: input.context
+              actor,
+              input
             )
 
-          with {:ok, opts} <- Ash.Resource.Validation.init(validation.module, opts),
-               :ok <-
-                 Ash.Resource.Validation.validate(
-                   validation.module,
-                   input,
-                   opts,
-                   struct(Ash.Resource.Validation.Context, context)
-                 ) do
-            input
-          else
+          case Ash.Resource.Validation.validate(
+                 validation.module,
+                 input,
+                 opts,
+                 struct(Ash.Resource.Validation.Context, context)
+               ) do
+            :ok ->
+              input
+
             {:error, error} when is_binary(error) ->
               add_error(input, validation.message || error)
 
@@ -1569,27 +1555,14 @@ defmodule Ash.ActionInput do
          end
 
          opts =
-           Ash.Expr.fill_template(
-             opts,
-             actor: actor,
-             tenant: input.to_tenant,
-             args: input.arguments,
-             context: input.context
-           )
+           Ash.Actions.Helpers.callback_opts(Ash.Resource.Validation, module, opts, actor, input)
 
-         case Ash.Resource.Validation.init(module, opts) do
-           {:ok, opts} ->
-             Ash.Resource.Validation.validate(
-               module,
-               input,
-               opts,
-               struct(Ash.Resource.Validation.Context, context)
-             ) ==
-               :ok
-
-           _ ->
-             false
-         end
+         Ash.Resource.Validation.validate(
+           module,
+           input,
+           opts,
+           struct(Ash.Resource.Validation.Context, context)
+         ) == :ok
        end) do
       Ash.Tracer.span :preparation, fn -> "prepare: #{inspect(module)}" end, tracer do
         Ash.Tracer.telemetry_span [:ash, :preparation], fn ->
@@ -1600,15 +1573,13 @@ defmodule Ash.ActionInput do
         end do
           Ash.Tracer.set_metadata(tracer, :preparation, metadata)
 
-          {:ok, opts} = Ash.Resource.Preparation.init(module, opts)
-
           opts =
-            Ash.Expr.fill_template(
+            Ash.Actions.Helpers.callback_opts(
+              Ash.Resource.Preparation,
+              module,
               opts,
-              actor: actor,
-              tenant: input.to_tenant,
-              args: input.arguments,
-              context: input.context
+              actor,
+              input
             )
 
           preparation_context = struct(Ash.Resource.Preparation.Context, context)

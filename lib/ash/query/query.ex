@@ -1185,27 +1185,14 @@ defmodule Ash.Query do
          end
 
          opts =
-           Ash.Expr.fill_template(
-             opts,
-             actor: actor,
-             tenant: query.to_tenant,
-             args: query.arguments,
-             context: query.context
-           )
+           Ash.Actions.Helpers.callback_opts(Ash.Resource.Validation, module, opts, actor, query)
 
-         case Ash.Resource.Validation.init(module, opts) do
-           {:ok, opts} ->
-             Ash.Resource.Validation.validate(
-               module,
-               query,
-               opts,
-               struct(Ash.Resource.Validation.Context, context)
-             ) ==
-               :ok
-
-           _ ->
-             false
-         end
+         Ash.Resource.Validation.validate(
+           module,
+           query,
+           opts,
+           struct(Ash.Resource.Validation.Context, context)
+         ) == :ok
        end) do
       Ash.Tracer.span :validation, fn -> "validate: #{inspect(validation.module)}" end, tracer do
         Ash.Tracer.telemetry_span [:ash, :validation], fn ->
@@ -1217,27 +1204,23 @@ defmodule Ash.Query do
           Ash.Tracer.set_metadata(tracer, :validation, metadata)
 
           opts =
-            Ash.Expr.fill_template(
+            Ash.Actions.Helpers.callback_opts(
+              Ash.Resource.Validation,
+              validation.module,
               validation.opts,
-              actor: actor,
-              tenant: query.to_tenant,
-              args: query.arguments,
-              context: query.context
+              actor,
+              query
             )
 
-          with {:ok, opts} <- Ash.Resource.Validation.init(validation.module, opts),
-               :ok <-
-                 Ash.Resource.Validation.validate(
-                   validation.module,
-                   query,
-                   opts,
-                   struct(
-                     Ash.Resource.Validation.Context,
-                     Map.put(context, :message, validation.message)
-                   )
-                 ) do
-            query
-          else
+          case Ash.Resource.Validation.validate(
+                 validation.module,
+                 query,
+                 opts,
+                 struct(
+                   Ash.Resource.Validation.Context,
+                   Map.put(context, :message, validation.message)
+                 )
+               ) do
             :ok ->
               query
 
@@ -1303,27 +1286,14 @@ defmodule Ash.Query do
          end
 
          opts =
-           Ash.Expr.fill_template(
-             opts,
-             actor: actor,
-             tenant: query.to_tenant,
-             args: query.arguments,
-             context: query.context
-           )
+           Ash.Actions.Helpers.callback_opts(Ash.Resource.Validation, module, opts, actor, query)
 
-         case Ash.Resource.Validation.init(module, opts) do
-           {:ok, opts} ->
-             Ash.Resource.Validation.validate(
-               module,
-               query,
-               opts,
-               struct(Ash.Resource.Validation.Context, context)
-             ) ==
-               :ok
-
-           _ ->
-             false
-         end
+         Ash.Resource.Validation.validate(
+           module,
+           query,
+           opts,
+           struct(Ash.Resource.Validation.Context, context)
+         ) == :ok
        end) do
       Ash.Tracer.span :preparation, fn -> "prepare: #{inspect(module)}" end, tracer do
         Ash.Tracer.telemetry_span [:ash, :preparation], fn ->
@@ -1334,15 +1304,13 @@ defmodule Ash.Query do
         end do
           Ash.Tracer.set_metadata(tracer, :preparation, metadata)
 
-          {:ok, opts} = Ash.Resource.Preparation.init(module, opts)
-
           opts =
-            Ash.Expr.fill_template(
+            Ash.Actions.Helpers.callback_opts(
+              Ash.Resource.Preparation,
+              module,
               opts,
-              actor: actor,
-              tenant: query.to_tenant,
-              args: query.arguments,
-              context: query.context
+              actor,
+              query
             )
 
           preparation_context = struct(Ash.Resource.Preparation.Context, context)

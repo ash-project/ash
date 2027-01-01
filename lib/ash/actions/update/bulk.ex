@@ -320,24 +320,10 @@ defmodule Ash.Actions.Update.Bulk do
                       atomic_changeset.resource,
                       atomic_changeset.action_type
                     ),
-                  fn
-                    %{change: {module, change_opts}} ->
-                      module.has_after_batch?() &&
-                        Ash.Resource.Change.batch_callbacks?(
-                          module,
-                          query,
-                          change_callback_opts(
-                            module,
-                            change_opts,
-                            opts[:actor],
-                            atomic_changeset
-                          ),
-                          context
-                        )
-
-                    _ ->
-                      false
-                  end
+                  &match?(
+                    {:ok, _, _},
+                    after_batch_hook(&1, atomic_changeset, query, context, opts[:actor])
+                  )
                 )
 
               {context_key, metadata_key} =
@@ -1230,41 +1216,64 @@ defmodule Ash.Actions.Update.Bulk do
   end
 
   @doc false
+  # The options and condition for running a change's `after_batch/3` after an atomic action, or
+  # `:error` if it should not be run.
+  def after_batch_hook(
+        %{change: {module, change_opts}, where: where},
+        changeset,
+        query,
+        context,
+        actor
+      ) do
+    with true <- module.has_after_batch?(),
+         {:atomic, condition} when condition != false <-
+           Ash.Changeset.atomic_condition(where, changeset, context),
+         change_opts = change_callback_opts(module, change_opts, actor, changeset),
+         true <- Ash.Resource.Change.batch_callbacks?(module, query, change_opts, context) do
+      {:ok, change_opts, condition}
+    else
+      false ->
+        :error
+
+      {:atomic, false} ->
+        :error
+
+      {:not_atomic, reason} ->
+        raise "Condition for `after_batch/3` of #{inspect(module)} could not be made atomic: #{reason}"
+    end
+  end
+
+  def after_batch_hook(_validation, _changeset, _query, _context, _actor), do: :error
+
+  @doc false
   def hooks_and_calcs_for_update_query(atomic_changeset, context, query, opts) do
-    all_changes =
+    # Each change, with the options for its `after_batch/3`, and the condition to run it on, if any
+    changes_with_conditions =
       atomic_changeset.action.changes
       |> Enum.concat(
         Ash.Resource.Info.changes(atomic_changeset.resource, atomic_changeset.action_type)
       )
-      |> Enum.map(fn
-        %{change: {module, change_opts}} = change ->
-          %{
-            change
-            | change:
-                {module,
-                 change_callback_opts(module, change_opts, opts[:actor], atomic_changeset)}
-          }
+      |> Enum.map(fn change ->
+        case after_batch_hook(change, atomic_changeset, query, context, opts[:actor]) do
+          {:ok, change_opts, condition} ->
+            {%{change | change: {elem(change.change, 0), change_opts}}, {:ok, condition}}
 
-        other ->
-          other
+          :error ->
+            {change, :error}
+        end
       end)
+
+    all_changes = Enum.map(changes_with_conditions, &elem(&1, 0))
 
     conditional_after_batch_hooks =
-      all_changes
-      |> Stream.with_index()
-      |> Enum.filter(fn
-        {%{change: {module, change_opts}}, _index} ->
-          module.has_after_batch?() &&
-            Ash.Resource.Change.batch_callbacks?(module, query, change_opts, context)
+      changes_with_conditions
+      |> Enum.with_index()
+      |> Enum.reduce(%{}, fn
+        {{_change, {:ok, condition}}, index}, acc ->
+          Map.update(acc, condition, [index], &[index | &1])
 
-        _ ->
-          false
-      end)
-      |> Enum.reduce(%{}, fn {%{where: where}, index}, acc ->
-        {:atomic, condition} =
-          Ash.Changeset.atomic_condition(where, atomic_changeset, context)
-
-        Map.update(acc, condition, [index], &[index | &1])
+        {{_change, :error}, _index}, acc ->
+          acc
       end)
 
     calculations =
@@ -2611,7 +2620,8 @@ defmodule Ash.Actions.Update.Bulk do
         if changes[index] == :all do
           case change_opts do
             {:templated, change_opts} ->
-              change_opts = init_change_opts(module, change_opts)
+              change_opts =
+                Ash.Actions.Helpers.init_opts!(Ash.Resource.Change, module, change_opts)
 
               if module.has_before_batch?() && module.has_batch_change?() &&
                    Ash.Resource.Change.batch_callbacks?(module, batch, change_opts, context) do
@@ -2627,16 +2637,7 @@ defmodule Ash.Actions.Update.Bulk do
 
             change_opts ->
               Enum.flat_map(batch, fn changeset ->
-                change_opts =
-                  change_opts
-                  |> templated_opts(
-                    opts[:actor],
-                    changeset.to_tenant,
-                    changeset.arguments,
-                    changeset.context,
-                    changeset
-                  )
-                  |> then(&init_change_opts(module, &1))
+                change_opts = change_callback_opts(module, change_opts, opts[:actor], changeset)
 
                 if module.has_before_batch?() && module.has_batch_change?() &&
                      Ash.Resource.Change.batch_callbacks?(module, batch, change_opts, context) do
@@ -2664,8 +2665,12 @@ defmodule Ash.Actions.Update.Bulk do
 
           before_batch_results =
             case change_opts do
+              _change_opts when matches == [] ->
+                matches
+
               {:templated, change_opts} ->
-                change_opts = init_change_opts(module, change_opts)
+                change_opts =
+                  Ash.Actions.Helpers.init_opts!(Ash.Resource.Change, module, change_opts)
 
                 if module.has_before_batch?() &&
                      module.has_batch_change?() &&
@@ -2682,16 +2687,7 @@ defmodule Ash.Actions.Update.Bulk do
 
               change_opts ->
                 Enum.flat_map(matches, fn changeset ->
-                  change_opts =
-                    change_opts
-                    |> templated_opts(
-                      opts[:actor],
-                      changeset.to_tenant,
-                      changeset.arguments,
-                      changeset.context,
-                      changeset
-                    )
-                    |> then(&init_change_opts(module, &1))
+                  change_opts = change_callback_opts(module, change_opts, opts[:actor], changeset)
 
                   if module.has_before_batch?() &&
                        module.has_batch_change?() &&
@@ -2726,25 +2722,9 @@ defmodule Ash.Actions.Update.Bulk do
     end)
   end
 
-  # batch callbacks receive the options returned by `init/1`, like `change/3` and `atomic/3`
-  defp init_change_opts(module, change_opts) do
-    {:ok, change_opts} = Ash.Resource.Change.init(module, change_opts)
-    change_opts
-  end
-
   @doc false
-  # The options a change's callbacks receive: with templates filled from the changeset, and
-  # initialized.
   def change_callback_opts(module, change_opts, actor, changeset) do
-    change_opts
-    |> templated_opts(
-      actor,
-      changeset.to_tenant,
-      changeset.arguments,
-      changeset.context,
-      changeset
-    )
-    |> then(&init_change_opts(module, &1))
+    Ash.Actions.Helpers.callback_opts(Ash.Resource.Change, module, change_opts, actor, changeset)
   end
 
   @doc false
@@ -2754,7 +2734,7 @@ defmodule Ash.Actions.Update.Bulk do
     Ash.Resource.Change.batch_callbacks?(
       module,
       batch,
-      init_change_opts(module, change_opts),
+      Ash.Actions.Helpers.init_opts!(Ash.Resource.Change, module, change_opts),
       context
     )
   end
@@ -3549,7 +3529,8 @@ defmodule Ash.Actions.Update.Bulk do
 
           case change_opts do
             {:templated, change_opts} ->
-              change_opts = init_change_opts(module, change_opts)
+              change_opts =
+                Ash.Actions.Helpers.init_opts!(Ash.Resource.Change, module, change_opts)
 
               if module.has_after_batch?() &&
                    module.has_batch_change?() &&
@@ -3573,16 +3554,7 @@ defmodule Ash.Actions.Update.Bulk do
 
             change_opts ->
               Enum.flat_map(results_for_callback, fn {changeset, record} ->
-                change_opts =
-                  change_opts
-                  |> templated_opts(
-                    opts[:actor],
-                    changeset.to_tenant,
-                    changeset.arguments,
-                    changeset.context,
-                    changeset
-                  )
-                  |> then(&init_change_opts(module, &1))
+                change_opts = change_callback_opts(module, change_opts, opts[:actor], changeset)
 
                 if module.has_after_batch?() &&
                      module.has_batch_change?() &&
@@ -3626,8 +3598,12 @@ defmodule Ash.Actions.Update.Bulk do
 
           after_batch_results =
             case change_opts do
+              _change_opts when matches == [] ->
+                matches
+
               {:templated, change_opts} ->
-                change_opts = init_change_opts(module, change_opts)
+                change_opts =
+                  Ash.Actions.Helpers.init_opts!(Ash.Resource.Change, module, change_opts)
 
                 if module.has_after_batch?() &&
                      module.has_batch_change?() &&
@@ -3666,16 +3642,7 @@ defmodule Ash.Actions.Update.Bulk do
 
               change_opts ->
                 Enum.flat_map(matches_for_callback, fn {changeset, record} = result ->
-                  change_opts =
-                    change_opts
-                    |> templated_opts(
-                      opts[:actor],
-                      changeset.to_tenant,
-                      changeset.arguments,
-                      changeset.context,
-                      changeset
-                    )
-                    |> then(&init_change_opts(module, &1))
+                  change_opts = change_callback_opts(module, change_opts, opts[:actor], changeset)
 
                   if module.has_after_batch?() &&
                        module.has_batch_change?() &&
@@ -3811,8 +3778,7 @@ defmodule Ash.Actions.Update.Bulk do
       all_changes,
       %{must_return_records?: false, re_sort?: false, batch: batch, changes: %{}},
       fn
-        {%{validation: {module, validation_opts}} = validation, _change_index},
-        %{batch: batch} = state ->
+        {%{validation: {module, _}} = validation, _change_index}, %{batch: batch} = state ->
           validation_context =
             struct(
               Ash.Resource.Validation.Context,
@@ -3820,47 +3786,32 @@ defmodule Ash.Actions.Update.Bulk do
             )
 
           batch =
-            if module.has_batch_validate?() &&
-                 module.batch_callbacks?(batch, validation_opts, validation_context) do
+            if module.has_batch_validate?() do
               Ash.Actions.Helpers.Bulk.run_batch_validation(
                 validation,
                 batch,
                 validation_context,
-                actor
+                actor,
+                &validate_individually(
+                  &1,
+                  validation,
+                  validation_context,
+                  context,
+                  actor,
+                  resource,
+                  action
+                )
               )
             else
-              if module.has_validate?() &&
-                   Enum.all?(validation.where, fn {module, _opts} ->
-                     module.has_validate?()
-                   end) do
-                if validation.before_action? do
-                  Enum.map(batch, fn changeset ->
-                    Ash.Changeset.before_action(changeset, fn changeset ->
-                      [changeset] =
-                        validate_batch_non_atomically(
-                          validation,
-                          [changeset],
-                          validation_context,
-                          actor
-                        )
-
-                      changeset
-                    end)
-                  end)
-                else
-                  validate_batch_non_atomically(validation, batch, validation_context, actor)
-                end
-              else
-                if module.atomic?() do
-                  validate_batch_atomically(validation, batch, validation_context, context, actor)
-                else
-                  raise """
-                  Cannot use a non-atomic validation with an atomic condition.
-
-                  Attempting to run action: `#{inspect(resource)}.#{action.name}`
-                  """
-                end
-              end
+              validate_individually(
+                batch,
+                validation,
+                validation_context,
+                context,
+                actor,
+                resource,
+                action
+              )
             end
 
           %{
@@ -3879,16 +3830,13 @@ defmodule Ash.Actions.Update.Bulk do
                 Enum.all?(change.where || [], fn {module, opts} ->
                   if module.has_validate?() do
                     opts =
-                      Ash.Actions.Helpers.templated_opts(
+                      Ash.Actions.Helpers.callback_opts(
+                        Ash.Resource.Validation,
+                        module,
                         opts,
                         actor,
-                        changeset.tenant,
-                        changeset.arguments,
-                        changeset.context,
                         changeset
                       )
-
-                    {:ok, opts} = Ash.Resource.Validation.init(module, opts)
 
                     if change.only_when_valid? do
                       changeset.valid? &&
@@ -3930,7 +3878,7 @@ defmodule Ash.Actions.Update.Bulk do
                 end) ||
                 (module.has_after_batch?() &&
                    module.has_batch_change?() &&
-                   batch_callbacks_for_batch?(module, batch, change_opts, actor, context))
+                   batch_callbacks_for_batch?(module, matches, change_opts, actor, context))
 
             match_indices =
               if Enum.empty?(non_matches) do
@@ -3956,6 +3904,49 @@ defmodule Ash.Actions.Update.Bulk do
     )
   end
 
+  defp validate_individually(
+         batch,
+         %{validation: {module, _}} = validation,
+         validation_context,
+         context,
+         actor,
+         resource,
+         action
+       ) do
+    if module.has_validate?() &&
+         Enum.all?(validation.where, fn {module, _opts} ->
+           module.has_validate?()
+         end) do
+      if validation.before_action? do
+        Enum.map(batch, fn changeset ->
+          Ash.Changeset.before_action(changeset, fn changeset ->
+            [changeset] =
+              validate_batch_non_atomically(
+                validation,
+                [changeset],
+                validation_context,
+                actor
+              )
+
+            changeset
+          end)
+        end)
+      else
+        validate_batch_non_atomically(validation, batch, validation_context, actor)
+      end
+    else
+      if module.atomic?() do
+        validate_batch_atomically(validation, batch, validation_context, context, actor)
+      else
+        raise """
+        Cannot use a non-atomic validation with an atomic condition.
+
+        Attempting to run action: `#{inspect(resource)}.#{action.name}`
+        """
+      end
+    end
+  end
+
   defp validate_batch_non_atomically(
          %{validation: {module, opts}} = validation,
          batch,
@@ -3965,16 +3956,13 @@ defmodule Ash.Actions.Update.Bulk do
     Enum.map(batch, fn changeset ->
       if Enum.all?(validation.where || [], fn {module, opts} ->
            opts =
-             Ash.Actions.Helpers.templated_opts(
+             Ash.Actions.Helpers.callback_opts(
+               Ash.Resource.Validation,
+               module,
                opts,
                actor,
-               changeset.to_tenant,
-               changeset.arguments,
-               changeset.context,
                changeset
              )
-
-           {:ok, opts} = Ash.Resource.Validation.init(module, opts)
 
            Ash.Resource.Validation.validate(
              module,
@@ -3984,16 +3972,13 @@ defmodule Ash.Actions.Update.Bulk do
            ) == :ok
          end) do
         opts =
-          Ash.Actions.Helpers.templated_opts(
+          Ash.Actions.Helpers.callback_opts(
+            Ash.Resource.Validation,
+            module,
             opts,
             actor,
-            changeset.to_tenant,
-            changeset.arguments,
-            changeset.context,
             changeset
           )
-
-        {:ok, opts} = Ash.Resource.Validation.init(module, opts)
 
         case Ash.Resource.Validation.validate(
                module,
@@ -4014,25 +3999,13 @@ defmodule Ash.Actions.Update.Bulk do
   end
 
   defp validate_batch_atomically(
-         %{validation: {module, opts}} = validation,
+         %{validation: {module, _}} = validation,
          batch,
          validation_context,
          context,
          actor
        ) do
     Enum.map(batch, fn changeset ->
-      opts =
-        templated_opts(
-          opts,
-          actor,
-          changeset.to_tenant,
-          changeset.arguments,
-          changeset.context,
-          changeset
-        )
-
-      validation = %{validation | validation: {module, opts}}
-
       case Ash.Changeset.split_atomic_conditions(
              validation,
              changeset,
@@ -4061,73 +4034,36 @@ defmodule Ash.Actions.Update.Bulk do
     end)
   end
 
-  def batch_change(%{change: {module, change_opts}, where: where} = change, batch, context, actor) do
+  def batch_change(%{change: {module, change_opts}} = change, batch, context, actor) do
     must_be_atomic? =
       Enum.any?(change.where, fn {mod, _} ->
         !mod.has_validate?()
       end)
 
     case change_opts do
-      {:templated, change_opts} ->
-        initialized_opts = init_change_opts(module, change_opts)
+      {:templated, templated_opts} ->
+        change_opts =
+          if !must_be_atomic? && (module.has_batch_change?() || module.has_change?()) do
+            Ash.Actions.Helpers.init_opts!(Ash.Resource.Change, module, templated_opts)
+          end
 
         cond do
           !must_be_atomic? && module.has_batch_change?() &&
-              Ash.Resource.Change.batch_callbacks?(module, batch, initialized_opts, context) ->
-            Ash.Resource.Change.batch_change(module, batch, initialized_opts, context)
+              Ash.Resource.Change.batch_callbacks?(module, batch, change_opts, context) ->
+            Ash.Resource.Change.batch_change(module, batch, change_opts, context)
 
           !must_be_atomic? && module.has_change?() ->
             Enum.map(batch, fn changeset ->
               Ash.Resource.Change.change(
                 module,
                 changeset,
-                initialized_opts,
+                change_opts,
                 struct(struct(Ash.Resource.Change.Context, context), bulk?: true)
               )
             end)
 
           module.atomic?() ->
-            Enum.map(batch, fn changeset ->
-              change = %{
-                change
-                | where:
-                    Enum.filter(where, fn {module, _opts} ->
-                      module.atomic?()
-                    end)
-                    |> Enum.map(fn {module, change_opts} ->
-                      {module,
-                       templated_opts(
-                         change_opts,
-                         actor,
-                         changeset.to_tenant,
-                         changeset.arguments,
-                         changeset.context,
-                         changeset
-                       )}
-                    end),
-                  change:
-                    {module,
-                     templated_opts(
-                       change_opts,
-                       actor,
-                       changeset.to_tenant,
-                       changeset.arguments,
-                       changeset.context,
-                       changeset
-                     )}
-              }
-
-              case Ash.Changeset.run_atomic_change(changeset, change, context) do
-                {:not_atomic, reason} ->
-                  Ash.Changeset.add_error(
-                    changeset,
-                    "Could not be made atomic: #{inspect(reason)}"
-                  )
-
-                changeset ->
-                  changeset
-              end
-            end)
+            batch_atomic_change(batch, change, context)
 
           true ->
             if must_be_atomic? do
@@ -4160,16 +4096,13 @@ defmodule Ash.Actions.Update.Bulk do
           !must_be_atomic? && module.has_change?() ->
             Enum.map(batch, fn changeset ->
               change_opts =
-                templated_opts(
+                Ash.Actions.Helpers.callback_opts(
+                  Ash.Resource.Change,
+                  module,
                   change_opts,
                   actor,
-                  changeset.to_tenant,
-                  changeset.arguments,
-                  changeset.context,
                   changeset
                 )
-
-              {:ok, change_opts} = Ash.Resource.Change.init(module, change_opts)
 
               Ash.Resource.Change.change(
                 module,
@@ -4180,36 +4113,7 @@ defmodule Ash.Actions.Update.Bulk do
             end)
 
           module.atomic?() ->
-            Enum.map(batch, fn changeset ->
-              change = %{
-                change
-                | where:
-                    Enum.filter(where, fn {module, _opts} ->
-                      module.atomic?()
-                    end),
-                  change:
-                    {module,
-                     templated_opts(
-                       change_opts,
-                       actor,
-                       changeset.to_tenant,
-                       changeset.arguments,
-                       changeset.context,
-                       changeset
-                     )}
-              }
-
-              case Ash.Changeset.run_atomic_change(changeset, change, context) do
-                {:not_atomic, reason} ->
-                  Ash.Changeset.add_error(
-                    changeset,
-                    "Could not be made atomic: #{inspect(reason)}"
-                  )
-
-                changeset ->
-                  changeset
-              end
-            end)
+            batch_atomic_change(batch, change, context)
 
           true ->
             if must_be_atomic? do
@@ -4221,18 +4125,21 @@ defmodule Ash.Actions.Update.Bulk do
     end
   end
 
-  defp templated_opts({:templated, opts}, _actor, _tenant, _arguments, _context, _changeset),
-    do: opts
+  defp batch_atomic_change(batch, %{where: where} = change, context) do
+    change = %{change | where: Enum.filter(where, fn {module, _opts} -> module.atomic?() end)}
 
-  defp templated_opts(opts, actor, tenant, arguments, context, changeset) do
-    Ash.Expr.fill_template(
-      opts,
-      actor: actor,
-      tenant: tenant,
-      args: arguments,
-      context: context,
-      changeset: changeset
-    )
+    Enum.map(batch, fn changeset ->
+      case Ash.Changeset.run_atomic_change(changeset, change, context) do
+        {:not_atomic, reason} ->
+          Ash.Changeset.add_error(
+            changeset,
+            "Could not be made atomic: #{inspect(reason)}"
+          )
+
+        changeset ->
+          changeset
+      end
+    end)
   end
 
   @doc false

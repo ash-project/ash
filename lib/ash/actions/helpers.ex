@@ -109,16 +109,7 @@ defmodule Ash.Actions.Helpers do
 
               if applicable == :all || (applicable && index in applicable) do
                 change_opts =
-                  Ash.Actions.Helpers.templated_opts(
-                    change_opts,
-                    opts[:actor],
-                    changeset.to_tenant,
-                    changeset.arguments,
-                    changeset.context,
-                    changeset
-                  )
-
-                {:ok, change_opts} = Ash.Resource.Change.init(mod, change_opts)
+                  callback_opts(Ash.Resource.Change, mod, change_opts, opts[:actor], changeset)
 
                 if Ash.Resource.Change.batch_callbacks?(mod, [changeset], change_opts, context) do
                   [%{change | change: {mod, change_opts}}]
@@ -787,6 +778,47 @@ defmodule Ash.Actions.Helpers do
   end
 
   def process_errors(changeset, error), do: process_errors(changeset, [error])
+
+  @doc false
+  # Runs `init/1` on options whose templates have been filled.
+  #
+  # Failures are raised instead of being added to the subject. They are about how the module was
+  # configured, so they should not be shown to end users as invalid input.
+  def init_opts!(behaviour, module, opts) do
+    case behaviour.init(module, opts) do
+      {:ok, opts} ->
+        opts
+
+      {:error, error} ->
+        message =
+          cond do
+            is_binary(error) -> error
+            is_exception(error) -> Exception.message(error)
+            true -> inspect(error)
+          end
+
+        raise ArgumentError, "invalid options for `#{inspect(module)}`: #{message}"
+    end
+  end
+
+  @doc false
+  # The options that a module's callbacks receive: with templates filled, and then initialized.
+  #
+  # Only call this once any `where` conditions have passed, since they may be what guards against
+  # options that can't be initialized, e.g a `nil` argument.
+  def callback_opts(behaviour, module, opts, actor, subject) do
+    opts =
+      templated_opts(
+        opts,
+        actor,
+        subject.to_tenant,
+        subject.arguments,
+        subject.context,
+        if(is_struct(subject, Ash.Changeset), do: subject)
+      )
+
+    init_opts!(behaviour, module, opts)
+  end
 
   def templated_opts({:templated, opts}, _actor, _tenant, _arguments, _context, _changeset),
     do: opts

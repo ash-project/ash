@@ -1855,20 +1855,6 @@ defmodule Ash.Actions.Create.Bulk do
     Ash.Actions.Helpers.resource_notification(changeset, result, opts)
   end
 
-  defp templated_opts({:templated, opts}, _actor, _tenant, _arguments, _context, _changeset),
-    do: opts
-
-  defp templated_opts(opts, actor, tenant, arguments, context, changeset) do
-    Ash.Expr.fill_template(
-      opts,
-      actor: actor,
-      tenant: tenant,
-      args: arguments,
-      context: context,
-      changeset: changeset
-    )
-  end
-
   defp run_action_changes(batch, all_changes, _action, actor, authorize?, tracer, tenant) do
     source_context =
       case batch do
@@ -1891,7 +1877,7 @@ defmodule Ash.Actions.Create.Bulk do
       all_changes,
       %{must_return_records?: false, re_sort?: false, batch: batch, changes: %{}},
       fn
-        {%{validation: {module, opts}} = validation, _change_index}, %{batch: batch} = state ->
+        {%{validation: {module, _}} = validation, _change_index}, %{batch: batch} = state ->
           validation_context =
             struct(
               Ash.Resource.Validation.Context,
@@ -1899,24 +1885,16 @@ defmodule Ash.Actions.Create.Bulk do
             )
 
           batch =
-            if module.has_batch_validate?() &&
-                 module.batch_callbacks?(batch, opts, validation_context) do
+            if module.has_batch_validate?() do
               Ash.Actions.Helpers.Bulk.run_batch_validation(
                 validation,
                 batch,
                 validation_context,
-                actor
+                actor,
+                &validate_individually(&1, validation, actor, context)
               )
             else
-              Enum.map(batch, fn changeset ->
-                if validation.before_action? do
-                  Ash.Changeset.before_action(changeset, fn changeset ->
-                    validate_changeset(changeset, validation, actor, context)
-                  end)
-                else
-                  validate_changeset(changeset, validation, actor, context)
-                end
-              end)
+              validate_individually(batch, validation, actor, context)
             end
 
           %{
@@ -1960,16 +1938,13 @@ defmodule Ash.Actions.Create.Bulk do
                 applies_from_where? =
                   Enum.all?(change.where || [], fn {module, opts} ->
                     opts =
-                      templated_opts(
+                      Ash.Actions.Helpers.callback_opts(
+                        Ash.Resource.Validation,
+                        module,
                         opts,
                         actor,
-                        changeset.to_tenant,
-                        changeset.arguments,
-                        changeset.context,
                         changeset
                       )
-
-                    {:ok, opts} = Ash.Resource.Validation.init(module, opts)
 
                     Ash.Resource.Validation.validate(
                       module,
@@ -2009,7 +1984,7 @@ defmodule Ash.Actions.Create.Bulk do
                      module.has_after_batch?() &&
                      Ash.Actions.Update.Bulk.batch_callbacks_for_batch?(
                        module,
-                       batch,
+                       matches,
                        change_opts,
                        actor,
                        context
@@ -2038,7 +2013,7 @@ defmodule Ash.Actions.Create.Bulk do
       {:templated, change_opts} ->
         cond do
           module.has_batch_change?() ->
-            {:ok, change_opts} = Ash.Resource.Change.init(module, change_opts)
+            change_opts = Ash.Actions.Helpers.init_opts!(Ash.Resource.Change, module, change_opts)
 
             Ash.Resource.Change.batch_change(
               module,
@@ -2048,9 +2023,9 @@ defmodule Ash.Actions.Create.Bulk do
             )
 
           module.has_change?() ->
-            Enum.map(batch, fn changeset ->
-              {:ok, change_opts} = Ash.Resource.Change.init(module, change_opts)
+            change_opts = Ash.Actions.Helpers.init_opts!(Ash.Resource.Change, module, change_opts)
 
+            Enum.map(batch, fn changeset ->
               Ash.Resource.Change.change(
                 module,
                 changeset,
@@ -2060,7 +2035,7 @@ defmodule Ash.Actions.Create.Bulk do
             end)
 
           module.atomic?() ->
-            batch_atomic_change(batch, change, module, change_opts, context, actor)
+            batch_atomic_change(batch, change, context)
 
           true ->
             raise "#{inspect(module)} must define at least one of `atomic/3`, `change/3` or `batch_change/3`"
@@ -2072,16 +2047,13 @@ defmodule Ash.Actions.Create.Bulk do
             batch
             |> Enum.map(fn changeset ->
               change_opts =
-                templated_opts(
+                Ash.Actions.Helpers.callback_opts(
+                  Ash.Resource.Change,
+                  module,
                   change_opts,
                   actor,
-                  changeset.to_tenant,
-                  changeset.arguments,
-                  changeset.context,
                   changeset
                 )
-
-              {:ok, change_opts} = Ash.Resource.Change.init(module, change_opts)
 
               Ash.Resource.Change.batch_change(
                 module,
@@ -2095,16 +2067,13 @@ defmodule Ash.Actions.Create.Bulk do
           module.has_change?() ->
             Enum.map(batch, fn changeset ->
               change_opts =
-                templated_opts(
+                Ash.Actions.Helpers.callback_opts(
+                  Ash.Resource.Change,
+                  module,
                   change_opts,
                   actor,
-                  changeset.to_tenant,
-                  changeset.arguments,
-                  changeset.context,
                   changeset
                 )
-
-              {:ok, change_opts} = Ash.Resource.Change.init(module, change_opts)
 
               Ash.Resource.Change.change(
                 module,
@@ -2115,7 +2084,7 @@ defmodule Ash.Actions.Create.Bulk do
             end)
 
           module.atomic?() ->
-            batch_atomic_change(batch, change, module, change_opts, context, actor)
+            batch_atomic_change(batch, change, context)
 
           true ->
             raise "#{inspect(module)} must define at least one of `atomic/3`, `change/3` or `batch_change/3`"
@@ -2123,22 +2092,8 @@ defmodule Ash.Actions.Create.Bulk do
     end
   end
 
-  defp batch_atomic_change(batch, change, module, change_opts, context, actor) do
+  defp batch_atomic_change(batch, change, context) do
     Enum.map(batch, fn changeset ->
-      change = %{
-        change
-        | change:
-            {module,
-             templated_opts(
-               change_opts,
-               actor,
-               changeset.to_tenant,
-               changeset.arguments,
-               changeset.context,
-               changeset
-             )}
-      }
-
       case Ash.Changeset.run_atomic_change(changeset, change, context) do
         {:not_atomic, reason} ->
           Ash.Changeset.add_error(
@@ -2148,6 +2103,18 @@ defmodule Ash.Actions.Create.Bulk do
 
         changeset ->
           changeset
+      end
+    end)
+  end
+
+  defp validate_individually(batch, validation, actor, context) do
+    Enum.map(batch, fn changeset ->
+      if validation.before_action? do
+        Ash.Changeset.before_action(changeset, fn changeset ->
+          validate_changeset(changeset, validation, actor, context)
+        end)
+      else
+        validate_changeset(changeset, validation, actor, context)
       end
     end)
   end
@@ -2184,16 +2151,13 @@ defmodule Ash.Actions.Create.Bulk do
 
       Enum.all?(validation.where || [], fn {where_mod, where_opts} ->
         where_opts =
-            templated_opts(
+            Ash.Actions.Helpers.callback_opts(
+              Ash.Resource.Validation,
+              where_mod,
               where_opts,
               actor,
-              changeset.to_tenant,
-              changeset.arguments,
-              changeset.context,
               changeset
             )
-
-        {:ok, where_opts} = Ash.Resource.Validation.init(where_mod, where_opts)
 
         Ash.Resource.Validation.validate(
           where_mod,
@@ -2203,16 +2167,13 @@ defmodule Ash.Actions.Create.Bulk do
         ) == :ok
       end) ->
         opts =
-          templated_opts(
+          Ash.Actions.Helpers.callback_opts(
+            Ash.Resource.Validation,
+            module,
             opts,
             actor,
-            changeset.to_tenant,
-            changeset.arguments,
-            changeset.context,
             changeset
           )
-
-        {:ok, opts} = Ash.Resource.Validation.init(module, opts)
 
         case Ash.Resource.Validation.validate(
                module,

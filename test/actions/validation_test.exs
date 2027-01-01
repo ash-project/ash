@@ -945,9 +945,9 @@ defmodule Ash.Test.Actions.ValidationTest do
       end
     end
 
-    test "validation does not trigger error when full_name is present" do
+    test "invalid options are not reported as invalid input" do
       assert_raise(
-        Ash.Error.Invalid,
+        Ash.Error.Unknown,
         ~r/unknown options \[:where\], valid options are: \[:at_least, :at_most, :exactly, :attributes\]/,
         fn ->
           Person
@@ -1033,6 +1033,334 @@ defmodule Ash.Test.Actions.ValidationTest do
                %Ash.Error.Changes.InvalidChanges{message: "first error"},
                %Ash.Error.Changes.InvalidChanges{message: "second error"}
              ] = error.errors
+    end
+  end
+
+  describe "option initialization" do
+    defmodule InitSpyValidation do
+      @moduledoc false
+      use Ash.Resource.Validation
+
+      @impl true
+      def init(opts) do
+        send(self(), {:init, :validation, opts[:value]})
+        {:ok, Keyword.put(opts, :initialized, [opts[:value]])}
+      end
+
+      @impl true
+      def supports(_), do: [Ash.Changeset, Ash.Query, Ash.ActionInput]
+
+      @impl true
+      def validate(_, opts, _) do
+        send(self(), {:run, :validation, opts[:initialized]})
+        :ok
+      end
+
+      @impl true
+      def atomic(subject, opts, context), do: validate(subject, opts, context)
+    end
+
+    defmodule InitSpyChange do
+      @moduledoc false
+      use Ash.Resource.Change
+
+      @impl true
+      def init(opts) do
+        send(self(), {:init, :change, opts[:value]})
+        {:ok, Keyword.put(opts, :initialized, [opts[:value]])}
+      end
+
+      @impl true
+      def change(changeset, opts, _) do
+        send(self(), {:run, :change, opts[:initialized]})
+        changeset
+      end
+
+      @impl true
+      def atomic(changeset, opts, context), do: {:ok, change(changeset, opts, context)}
+    end
+
+    defmodule StrictChange do
+      @moduledoc false
+      use Ash.Resource.Change
+
+      @impl true
+      def init(opts) do
+        if is_binary(opts[:value]), do: {:ok, opts}, else: {:error, "value must be a string"}
+      end
+
+      @impl true
+      def change(changeset, opts, _) do
+        Ash.Changeset.force_change_attribute(changeset, :other, opts[:value])
+      end
+
+      @impl true
+      def atomic(_, opts, _), do: {:atomic, %{other: opts[:value]}}
+
+      @impl true
+      def after_batch(results, opts, _) do
+        send(self(), {:after_batch, opts[:value]})
+        Enum.map(results, fn {_, record} -> {:ok, record} end)
+      end
+    end
+
+    defmodule BatchLength do
+      @moduledoc false
+      use Ash.Resource.Validation
+
+      @impl true
+      def init(opts) do
+        if is_integer(opts[:min]), do: {:ok, opts}, else: {:error, "min must be an integer"}
+      end
+
+      @impl true
+      def validate(changeset, opts, _) do
+        if String.length(Ash.Changeset.get_attribute(changeset, :title)) >= opts[:min],
+          do: :ok,
+          else: {:error, field: :title, message: "too short"}
+      end
+
+      @impl true
+      def batch_validate(changesets, opts, context) do
+        Enum.map(changesets, fn changeset ->
+          case validate(changeset, opts, context) do
+            :ok -> changeset
+            {:error, error} -> Ash.Changeset.add_error(changeset, error)
+          end
+        end)
+      end
+    end
+
+    defmodule InitPost do
+      @moduledoc false
+      use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Ets
+
+      ets do
+        private? true
+      end
+
+      attributes do
+        uuid_primary_key :id
+        attribute :title, :string, public?: true
+        attribute :other, :string, public?: true
+      end
+
+      actions do
+        default_accept :*
+        defaults [:read, create: :*]
+
+        create :spy_create do
+          argument :value, :string
+          validate {InitSpyValidation, value: arg(:value)}
+          change {InitSpyChange, value: arg(:value)}
+        end
+
+        update :spy_update do
+          argument :value, :string
+          validate {InitSpyValidation, value: arg(:value)}
+          change {InitSpyChange, value: arg(:value)}
+        end
+
+        create :batch_create do
+          argument :min, :integer
+          validate {BatchLength, min: arg(:min)}
+        end
+
+        update :bad_validation do
+          validate compare(:title, equals: "other")
+        end
+
+        update :bad_validation_condition do
+          validate attribute_equals(:title, "never"), where: [compare(:title, equals: "other")]
+        end
+
+        update :bad_change_condition do
+          change set_attribute(:other, "changed"), where: [compare(:title, equals: "other")]
+        end
+
+        read :bad_read do
+          argument :title, :string
+          validate argument_equals(:title, "never"), where: [compare(:title, equals: "other")]
+        end
+
+        action :bad_action, :string do
+          argument :title, :string
+          validate argument_equals(:title, "never"), where: [compare(:title, equals: "other")]
+          run fn _, _ -> {:ok, "ran"} end
+        end
+
+        update :templated_length do
+          argument :min, :integer
+          validate string_length(:title, min: arg(:min))
+        end
+
+        update :guarded_length do
+          argument :min, :integer
+
+          validate string_length(:title, min: arg(:min)),
+            where: [argument_does_not_equal(:min, nil)]
+        end
+
+        update :guarded_change do
+          argument :value, :string
+          change {StrictChange, value: arg(:value)}, where: [argument_does_not_equal(:value, nil)]
+        end
+
+        create :guarded_batch_create do
+          argument :min, :integer
+          validate {BatchLength, min: arg(:min)}, where: [argument_does_not_equal(:min, nil)]
+        end
+
+        update :guarded_condition do
+          argument :min, :integer
+
+          validate attribute_equals(:title, "never"),
+            where: [
+              argument_does_not_equal(:min, nil),
+              string_length(:title, min: arg(:min))
+            ]
+        end
+
+        update :templated_condition do
+          argument :min, :integer
+
+          validate attribute_equals(:title, "never"),
+            where: [string_length(:title, min: arg(:min))]
+        end
+
+        update :templated_values do
+          argument :values, {:array, :string}
+          validate one_of(:title, arg(:values))
+        end
+      end
+    end
+
+    defp create_post, do: Ash.create!(InitPost, %{title: "title", other: "original"})
+
+    defp update_post(:single, action, input) do
+      case create_post() |> Ash.Changeset.for_update(action, input) |> Ash.update() do
+        {:ok, _} -> :ok
+        {:error, error} -> {:error, error}
+      end
+    end
+
+    defp update_post(strategy, action, input) do
+      [create_post()]
+      |> Ash.bulk_update(action, input,
+        resource: InitPost,
+        strategy: strategy,
+        return_errors?: true
+      )
+      |> case do
+        %{status: :success} -> :ok
+        %{errors: [error | _]} -> {:error, error}
+      end
+    end
+
+    defp assert_initialized_after_templating do
+      for type <- [:validation, :change] do
+        assert_received {:init, ^type, "filled"}
+        assert_received {:run, ^type, ["filled"]}
+        refute_received {:init, ^type, {:_arg, :value}}
+      end
+    end
+
+    for strategy <- [:single, :stream, :atomic] do
+      test "init/1 receives options after templates are filled, with #{strategy} updates" do
+        assert :ok = update_post(unquote(strategy), :spy_update, %{value: "filled"})
+        assert_initialized_after_templating()
+      end
+
+      test "invalid options raise instead of being shown as invalid input, with #{strategy} updates" do
+        for action <- [:bad_validation, :bad_validation_condition, :bad_change_condition] do
+          assert_raise Ash.Error.Unknown,
+                       ~r/invalid options for `Ash.Resource.Validation.Compare`: unknown options \[:equals\]/,
+                       fn -> update_post(unquote(strategy), action, %{}) end
+        end
+      end
+
+      test "built in validations can have templated options, with #{strategy} updates" do
+        assert :ok = update_post(unquote(strategy), :templated_length, %{min: 2})
+
+        assert {:error, %Ash.Error.Invalid{}} =
+                 update_post(unquote(strategy), :templated_length, %{min: 20})
+
+        assert :ok = update_post(unquote(strategy), :templated_condition, %{min: 20})
+
+        assert {:error, %Ash.Error.Invalid{}} =
+                 update_post(unquote(strategy), :templated_condition, %{min: 2})
+
+        assert :ok = update_post(unquote(strategy), :templated_values, %{values: ["title"]})
+
+        assert {:error, %Ash.Error.Invalid{}} =
+                 update_post(unquote(strategy), :templated_values, %{values: ["other"]})
+      end
+    end
+
+    for strategy <- [:single, :stream, :atomic] do
+      test "filled options that are invalid raise, with #{strategy} updates" do
+        assert_raise Ash.Error.Unknown,
+                     ~r/invalid options for `Ash.Resource.Validation.StringLength`/,
+                     fn -> update_post(unquote(strategy), :templated_length, %{}) end
+      end
+
+      test "conditions guard against options that are invalid, with #{strategy} updates" do
+        for action <- [:guarded_length, :guarded_condition, :guarded_change] do
+          assert :ok = update_post(unquote(strategy), action, %{})
+        end
+
+        refute_received {:after_batch, _}
+
+        assert {:error, %Ash.Error.Invalid{}} =
+                 update_post(unquote(strategy), :guarded_length, %{min: 20})
+
+        assert {:error, %Ash.Error.Invalid{}} =
+                 update_post(unquote(strategy), :guarded_condition, %{min: 2})
+
+        assert :ok = update_post(unquote(strategy), :guarded_change, %{value: "new"})
+      end
+    end
+
+    test "conditions guard against invalid options for batch_validate/3" do
+      assert %Ash.BulkResult{status: :partial_success, error_count: 1, records: [%{title: "abc"}]} =
+               Ash.bulk_create(
+                 [%{title: "abc"}, %{title: "abcd", min: 10}],
+                 InitPost,
+                 :guarded_batch_create,
+                 return_records?: true,
+                 return_errors?: true,
+                 stop_on_error?: false
+               )
+    end
+
+    test "init/1 receives options after templates are filled, with creates" do
+      Ash.create!(InitPost, %{title: "title", value: "filled"}, action: :spy_create)
+      assert_initialized_after_templating()
+
+      Ash.bulk_create!([%{title: "title", value: "filled"}], InitPost, :spy_create)
+      assert_initialized_after_templating()
+    end
+
+    test "invalid condition options raise for queries and generic actions" do
+      assert_raise ArgumentError, ~r/unknown options \[:equals\]/, fn ->
+        Ash.Query.for_read(InitPost, :bad_read, %{title: "title"})
+      end
+
+      assert_raise ArgumentError, ~r/unknown options \[:equals\]/, fn ->
+        Ash.ActionInput.for_action(InitPost, :bad_action, %{title: "title"})
+      end
+    end
+
+    test "batch_validate/3 receives options filled from each changeset" do
+      assert %Ash.BulkResult{status: :partial_success, error_count: 1, records: [%{title: "abc"}]} =
+               Ash.bulk_create(
+                 [%{title: "abc", min: 2}, %{title: "abcd", min: 10}],
+                 InitPost,
+                 :batch_create,
+                 return_records?: true,
+                 return_errors?: true,
+                 stop_on_error?: false
+               )
     end
   end
 end

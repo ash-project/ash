@@ -582,12 +582,16 @@ defmodule Ash.Actions.Helpers.Bulk do
   Splits the batch into matching/non-matching changesets based on `where` and
   `only_when_valid?` conditions, runs `batch_validate` on the matches, and
   merges the results back together.
+
+  If the validation's `batch_callbacks?/3` returns `false`, `validate_individually` is called
+  with the matches instead.
   """
   def run_batch_validation(
         %{validation: {module, opts}} = validation,
         batch,
         validation_context,
-        actor
+        actor,
+        validate_individually
       ) do
     {matches, non_matches} =
       if Enum.empty?(validation.where) && !validation.only_when_valid? do
@@ -600,16 +604,13 @@ defmodule Ash.Actions.Helpers.Bulk do
           applies_from_where? =
             Enum.all?(validation.where || [], fn {where_module, where_opts} ->
               where_opts =
-                Ash.Actions.Helpers.templated_opts(
+                Ash.Actions.Helpers.callback_opts(
+                  Ash.Resource.Validation,
+                  where_module,
                   where_opts,
                   actor,
-                  changeset.to_tenant,
-                  changeset.arguments,
-                  changeset.context,
                   changeset
                 )
-
-              {:ok, where_opts} = where_module.init(where_opts)
 
               Ash.Resource.Validation.validate(
                 where_module,
@@ -626,25 +627,47 @@ defmodule Ash.Actions.Helpers.Bulk do
     if Enum.empty?(matches) do
       non_matches
     else
-      opts =
+      validated =
         case opts do
-          {:templated, opts} -> opts
-          opts -> opts
+          {:templated, opts} ->
+            opts = Ash.Actions.Helpers.init_opts!(Ash.Resource.Validation, module, opts)
+            do_batch_validate(module, matches, opts, validation_context, validate_individually)
+
+          opts ->
+            # The options depend on each changeset, so each is validated with its own
+            Enum.flat_map(matches, fn changeset ->
+              opts =
+                Ash.Actions.Helpers.callback_opts(
+                  Ash.Resource.Validation,
+                  module,
+                  opts,
+                  actor,
+                  changeset
+                )
+
+              do_batch_validate(
+                module,
+                [changeset],
+                opts,
+                validation_context,
+                validate_individually
+              )
+            end)
         end
 
-      {:ok, opts} = module.init(opts)
-
-      Ash.Temporal.assert_temporal_safe!(:validation, module, opts, matches)
-
-      validated =
-        module.batch_validate(
-          matches,
-          opts,
-          struct(validation_context, bulk?: true)
-        )
-        |> Enum.to_list()
-
       Enum.concat(validated, non_matches)
+    end
+  end
+
+  defp do_batch_validate(module, batch, opts, validation_context, validate_individually) do
+    if module.batch_callbacks?(batch, opts, validation_context) do
+      Ash.Temporal.assert_temporal_safe!(:validation, module, opts, batch)
+
+      batch
+      |> module.batch_validate(opts, struct(validation_context, bulk?: true))
+      |> Enum.to_list()
+    else
+      validate_individually.(batch)
     end
   end
 end
