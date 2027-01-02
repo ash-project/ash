@@ -7,6 +7,8 @@ defmodule Ash.Query.Function.StringSplitTest do
 
   import Ash.Expr
 
+  alias Ash.Query.Function.StringSplit
+
   test "strings are split on the separator" do
     assert ["fo", "ar"] = eval!(expr(string_split("foo-bar", "o-b")))
   end
@@ -21,5 +23,19 @@ defmodule Ash.Query.Function.StringSplitTest do
 
   test "splits can be trimmed on request" do
     assert ["", "a", "b", ""] = eval!(expr(string_split("ab", "", split?: true)))
+  end
+
+  test "ci_string values split into a list of ci_strings" do
+    assert {:known, [%Ash.CiString{string: "foo"}, %Ash.CiString{string: "bar"}]} =
+             StringSplit.evaluate(%{
+               arguments: [%Ash.CiString{string: "Foo-Bar"}, "-", []]
+             })
+  end
+
+  test "a ci_string delimiter splits case-insensitively into ci_strings" do
+    assert {:known, [%Ash.CiString{string: "foo"}, %Ash.CiString{string: "bar"}]} =
+             StringSplit.evaluate(%{
+               arguments: ["FooXBar", %Ash.CiString{string: "x"}, []]
+             })
   end
 end
