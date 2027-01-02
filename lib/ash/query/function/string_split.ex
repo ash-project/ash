@@ -95,8 +95,7 @@ defmodule Ash.Query.Function.StringSplit do
        value
        |> String.downcase()
        |> String.split(String.downcase(delimiter), split_opts)
-       |> Enum.join()
-       |> Ash.CiString.new()}
+       |> Enum.map(&Ash.CiString.new/1)}
     else
       {:known, String.split(value, delimiter, split_opts)}
     end
