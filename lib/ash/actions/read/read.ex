@@ -760,7 +760,8 @@ defmodule Ash.Actions.Read do
                            actor: opts[:actor],
                            tenant: query.tenant,
                            authorize?: opts[:authorize?],
-                           domain: query.domain
+                           domain: query.domain,
+                           calculations_in_query: calculations_in_query
                          },
                          !Keyword.has_key?(opts, :initial_data)
                        )
@@ -1011,7 +1012,8 @@ defmodule Ash.Actions.Read do
                             actor: opts[:actor],
                             tenant: query.tenant,
                             authorize?: opts[:authorize?],
-                            domain: query.domain
+                            domain: query.domain,
+                            calculations_in_query: calculations_in_query
                           },
                           !Keyword.has_key?(opts, :initial_data)
                         )
@@ -4778,7 +4780,7 @@ defmodule Ash.Actions.Read do
   defp run_query(
          %{context: %{private: %{action_result: result}}} = query,
          _data_layer_query,
-         _context,
+         context,
          load_attributes?
        ) do
     cond do
@@ -4798,7 +4800,14 @@ defmodule Ash.Actions.Read do
         |> Helpers.load_runtime_types(query, load_attributes?)
         |> case do
           {:ok, result} ->
-            Ash.load(result, query, domain: query.domain, reuse_values?: true)
+            # The load may have to query the data layer, e.g. for aggregates. With the
+            # result still set, that query would come back here instead, and never end.
+            load_query =
+              query
+              |> Ash.Query.clear_result()
+              |> restore_calculations(context[:calculations_in_query])
+
+            Ash.load(result, load_query, domain: query.domain, reuse_values?: true)
 
           other ->
             other
@@ -4850,6 +4859,8 @@ defmodule Ash.Actions.Read do
          context,
          load_attributes?
        ) do
+    context = Map.delete(context, :calculations_in_query)
+
     {result, query} =
       Ash.Resource.ManualRead.read(mod, query, data_layer_query, opts, context)
       |> case do
@@ -4925,6 +4936,18 @@ defmodule Ash.Actions.Read do
 
       #{inspect(other)}
       """
+  end
+
+  # A read takes the calculations off of its query once they are in the data layer query.
+  # A set result never ran that data layer query, so they still have to be loaded onto it.
+  # The load works out which fields are visible for itself.
+  defp restore_calculations(query, calculations) do
+    calculations
+    |> List.wrap()
+    |> Enum.reject(&match?({:__ash_fields_are_visible__, _}, &1.name))
+    |> Enum.reduce(query, fn calculation, query ->
+      %{query | calculations: Map.put(query.calculations, calculation.name, calculation)}
+    end)
   end
 
   defp hydrate_calculations(

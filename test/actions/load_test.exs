@@ -6,6 +6,7 @@ defmodule Ash.Test.Actions.LoadTest do
   @moduledoc false
   use ExUnit.Case, async: false
 
+  require Ash.Expr
   require Ash.Query
 
   alias Ash.Test.Domain, as: Domain
@@ -2796,6 +2797,332 @@ defmodule Ash.Test.Actions.LoadTest do
       |> Ash.create!()
 
     assert record.id == record.id_calc
+  end
+
+  describe "loading onto a result set with set_result/2" do
+    defmodule ChildCountDoubled do
+      @moduledoc false
+      use Ash.Resource.Calculation
+
+      # Depends on a calculation that runs in the data layer
+      def load(_, _, _), do: [:child_count_plus_one]
+      def calculate(records, _, _), do: Enum.map(records, &(&1.child_count_plus_one * 2))
+    end
+
+    defmodule ReportedArchived do
+      @moduledoc false
+      use Ash.Resource.Calculation
+
+      def load(_, _, _), do: [:archived]
+
+      def calculate(records, _, _) do
+        send(self(), :calculated_archived)
+        Enum.map(records, & &1.archived)
+      end
+    end
+
+    defmodule SetResultPost do
+      @moduledoc false
+      use Ash.Resource,
+        domain: Domain,
+        data_layer: Ash.DataLayer.Ets
+
+      ets do
+        private?(true)
+      end
+
+      actions do
+        default_accept :*
+        defaults [:read, :destroy, create: :*, update: :*]
+
+        create :reuse do
+          argument :id, :uuid, allow_nil?: false
+
+          change before_action(fn changeset, _context ->
+                   post = Ash.get!(__MODULE__, changeset.arguments.id)
+                   Ash.Changeset.set_result(changeset, {:ok, post})
+                 end)
+        end
+
+        update :reuse_update do
+          require_atomic? false
+
+          change before_action(fn changeset, _context ->
+                   Ash.Changeset.set_result(changeset, {:ok, changeset.data})
+                 end)
+        end
+
+        destroy :reuse_destroy do
+          require_atomic? false
+
+          change before_action(fn changeset, _context ->
+                   id = changeset.context[:return_id] || changeset.data.id
+                   Ash.Changeset.set_result(changeset, {:ok, Ash.get!(__MODULE__, id)})
+                 end)
+        end
+
+        destroy :archive do
+          require_atomic? false
+
+          change before_action(fn changeset, _context ->
+                   archived = Ash.update!(changeset.data, %{archived: true})
+                   Ash.Changeset.set_result(changeset, {:ok, archived})
+                 end)
+        end
+
+        destroy :archive_and_fetch do
+          require_atomic? false
+
+          change before_action(fn changeset, _context ->
+                   Ash.update!(changeset.data, %{archived: true})
+                   fetched = Ash.get!(__MODULE__, changeset.data.id)
+                   Ash.Changeset.set_result(changeset, {:ok, fetched})
+                 end)
+        end
+
+        destroy :reuse_data do
+          require_atomic? false
+
+          change before_action(fn changeset, _context ->
+                   Ash.Changeset.set_result(changeset, {:ok, changeset.data})
+                 end)
+        end
+
+        destroy :manual_reuse_data do
+          require_atomic? false
+
+          change before_action(fn changeset, _context ->
+                   Ash.Changeset.set_result(changeset, {:ok, changeset.data})
+                 end)
+
+          manual fn _changeset, _context -> raise "unreachable: the result was set" end
+        end
+
+        read :cached do
+          prepare before_action(fn query, _context ->
+                    posts = Ash.read!(__MODULE__)
+                    Ash.Query.set_result(query, {:ok, posts})
+                  end)
+        end
+
+        read :cached_page do
+          pagination offset?: true, required?: false
+
+          prepare before_action(fn query, _context ->
+                    posts = Ash.read!(__MODULE__)
+                    Ash.Query.set_result(query, {:ok, posts})
+                  end)
+        end
+      end
+
+      attributes do
+        uuid_primary_key :id
+        attribute :parent_id, :uuid, public?: true
+        attribute :archived, :boolean, public?: true, default: false
+      end
+
+      relationships do
+        has_many :children, __MODULE__, destination_attribute: :parent_id, public?: true
+      end
+
+      aggregates do
+        count :child_count, :children, public?: true
+      end
+
+      calculations do
+        calculate :child_count_plus_one, :integer, expr(child_count + 1), public?: true
+
+        calculate :child_count_plus, :integer, expr(child_count + ^arg(:amount)) do
+          public? true
+          argument :amount, :integer, allow_nil?: false
+        end
+
+        calculate :child_count_doubled, :integer, ChildCountDoubled, public?: true
+        calculate :reported_archived, :boolean, ReportedArchived, public?: true
+      end
+    end
+
+    defmodule SetResultSecret do
+      @moduledoc false
+      use Ash.Resource,
+        domain: Domain,
+        data_layer: Ash.DataLayer.Ets,
+        authorizers: [Ash.Policy.Authorizer]
+
+      ets do
+        private?(true)
+      end
+
+      actions do
+        defaults [:read, create: :*]
+
+        read :cached do
+          prepare before_action(fn query, _context ->
+                    Ash.Query.set_result(query, {:ok, Ash.read!(__MODULE__, authorize?: false)})
+                  end)
+        end
+      end
+
+      policies do
+        policy always() do
+          authorize_if always()
+        end
+      end
+
+      field_policies do
+        field_policy :secret_amount do
+          # an expression, so that it is decided per record
+          authorize_if expr(amount > 0 and ^actor(:admin) == true)
+        end
+
+        field_policy :* do
+          authorize_if always()
+        end
+      end
+
+      attributes do
+        uuid_primary_key :id
+        attribute :amount, :integer, public?: true
+      end
+
+      calculations do
+        calculate :secret_amount, :integer, expr(amount + 1), public?: true
+        calculate :open_amount, :integer, expr(amount + 1), public?: true
+      end
+    end
+
+    setup do
+      # A regression here recurses until the VM is out of memory, so cap the test process
+      Process.flag(:max_heap_size, 25_000_000)
+
+      post = Ash.create!(SetResultPost, %{})
+      Ash.create!(SetResultPost, %{parent_id: post.id})
+
+      %{post: post, load: [:children, :child_count, :child_count_plus_one]}
+    end
+
+    test "a create loads aggregates and calculations", %{post: post, load: load} do
+      assert %{children: [_], child_count: 1, child_count_plus_one: 2} =
+               Ash.create!(SetResultPost, %{id: post.id}, action: :reuse, load: load)
+    end
+
+    test "an update loads aggregates and calculations", %{post: post, load: load} do
+      assert %{children: [_], child_count: 1, child_count_plus_one: 2} =
+               Ash.update!(post, %{}, action: :reuse_update, load: load)
+    end
+
+    test "a destroy loads aggregates and calculations", %{post: post, load: load} do
+      assert %{children: [_], child_count: 1, child_count_plus_one: 2} =
+               Ash.destroy!(post, action: :reuse_destroy, return_destroyed?: true, load: load)
+    end
+
+    for action <- [:reuse_data, :manual_reuse_data] do
+      test "a destroy that returns its own data only loads once with #{action}", %{
+        post: post,
+        load: load
+      } do
+        assert %{children: [_], child_count: 1, child_count_plus_one: 2, reported_archived: false} =
+                 Ash.destroy!(post,
+                   action: unquote(action),
+                   return_destroyed?: true,
+                   load: [:reported_archived | load]
+                 )
+
+        assert_received :calculated_archived
+        refute_received :calculated_archived
+      end
+    end
+
+    test "a destroy that returns an updated version of its own data only loads once", %{
+      post: post,
+      load: load
+    } do
+      # The loads were applied before the update, as they are in any other destroy
+      assert %{archived: true, reported_archived: false, children: [_], child_count: 1} =
+               result =
+               Ash.destroy!(post,
+                 action: :archive,
+                 return_destroyed?: true,
+                 load: [:reported_archived | load]
+               )
+
+      refute Map.has_key?(result.__metadata__, :destroy_data_ref)
+      assert_received :calculated_archived
+      refute_received :calculated_archived
+    end
+
+    test "a destroy that returns a record it fetched loads onto that record", %{post: post} do
+      assert %{archived: true, reported_archived: true} =
+               Ash.destroy!(post,
+                 action: :archive_and_fetch,
+                 return_destroyed?: true,
+                 load: [:reported_archived]
+               )
+    end
+
+    test "a destroy doesn't leave its ref on the record", %{post: post} do
+      for action <- [:destroy, :reuse_data] do
+        other = Ash.create!(SetResultPost, %{parent_id: post.id})
+        result = Ash.destroy!(other, action: action, return_destroyed?: true)
+        refute Map.has_key?(result.__metadata__, :destroy_data_ref)
+      end
+    end
+
+    test "a destroy loads onto a different record than the one destroyed", %{
+      post: %{id: id},
+      load: load
+    } do
+      other = Ash.create!(SetResultPost, %{})
+
+      assert %{id: ^id, children: [_], child_count: 1, child_count_plus_one: 2} =
+               Ash.destroy!(other,
+                 action: :reuse_destroy,
+                 context: %{return_id: id},
+                 return_destroyed?: true,
+                 load: load
+               )
+    end
+
+    test "a read loads aggregates and calculations", %{post: post, load: load} do
+      posts = Ash.read!(SetResultPost, action: :cached, load: load)
+
+      assert %{children: [_], child_count: 1, child_count_plus_one: 2} =
+               Enum.find(posts, &(&1.id == post.id))
+    end
+
+    test "a read loads calculations with arguments and ones that run in Elixir", %{post: post} do
+      posts =
+        SetResultPost
+        |> Ash.Query.for_read(:cached)
+        |> Ash.Query.load(child_count_plus: %{amount: 5}, child_count_doubled: [])
+        |> Ash.Query.calculate(:inline, :integer, Ash.Expr.expr(child_count + 10))
+        |> Ash.read!()
+
+      assert %{child_count_plus: 6, child_count_doubled: 4, calculations: %{inline: 11}} =
+               Enum.find(posts, &(&1.id == post.id))
+    end
+
+    test "a read loads calculations onto a page", %{post: post, load: load} do
+      assert %Ash.Page.Offset{results: posts} =
+               Ash.read!(SetResultPost, action: :cached_page, load: load, page: [limit: 10])
+
+      assert %{child_count: 1, child_count_plus_one: 2} = Enum.find(posts, &(&1.id == post.id))
+    end
+
+    test "a read applies field policies to the calculations it loads" do
+      record = Ash.create!(SetResultSecret, %{amount: 1}, authorize?: false)
+      id = record.id
+      load = [:secret_amount, :open_amount]
+
+      assert [%{id: ^id, secret_amount: %Ash.ForbiddenField{}, open_amount: 2}] =
+               Ash.read!(SetResultSecret, action: :cached, load: load, actor: %{admin: false})
+
+      assert [%{id: ^id, secret_amount: 2, open_amount: 2}] =
+               Ash.read!(SetResultSecret, action: :cached, load: load, actor: %{admin: true})
+
+      assert [%{id: ^id, secret_amount: 2, open_amount: 2}] =
+               Ash.read!(SetResultSecret, action: :cached, load: load, authorize?: false)
+    end
   end
 
   describe "many_to_many with join_relationship" do

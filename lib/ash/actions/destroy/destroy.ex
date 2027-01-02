@@ -206,7 +206,9 @@ defmodule Ash.Actions.Destroy do
   end
 
   defp commit(changeset, domain, opts) do
-    changeset
+    data_ref = make_ref()
+
+    %{changeset | data: Ash.Resource.put_metadata(changeset.data, :destroy_data_ref, data_ref)}
     |> Ash.Changeset.put_context(:private, %{actor: opts[:actor], authorize?: opts[:authorize?]})
     |> Ash.Changeset.with_hooks(
       fn
@@ -215,6 +217,8 @@ defmodule Ash.Actions.Destroy do
 
         changeset ->
           changeset = Ash.Changeset.set_action_select(changeset)
+          changeset = %{changeset | data: clear_data_ref(changeset.data)}
+          original_data = changeset.data
 
           case Helpers.load({:ok, changeset.data, %{}}, changeset, domain,
                  actor: opts[:actor],
@@ -233,7 +237,7 @@ defmodule Ash.Actions.Destroy do
                 {mod, action_opts} = changeset.action.manual
 
                 if result = changeset.context[:private][:action_result] do
-                  result
+                  load_set_result(result, data_ref, original_data, changeset, domain, opts)
                 else
                   Ash.Resource.ManualDestroy.destroy(
                     mod,
@@ -252,7 +256,7 @@ defmodule Ash.Actions.Destroy do
                 end
               else
                 if result = changeset.context[:private][:action_result] do
-                  result
+                  load_set_result(result, data_ref, original_data, changeset, domain, opts)
                 else
                   changeset.resource
                   |> Ash.DataLayer.destroy(changeset)
@@ -336,6 +340,59 @@ defmodule Ash.Actions.Destroy do
       {:error, error} ->
         {:error, error}
     end
+  end
+
+  # The loads were applied to `changeset.data`, but a result set with
+  # `Ash.Changeset.set_result/2` is what gets returned. If it came from `changeset.data`,
+  # modified or not, it takes the loads from there. Any other record, such as one a hook
+  # fetched, needs its own.
+  defp load_set_result({:ok, record}, data_ref, original_data, changeset, domain, opts) do
+    with {:ok, record, _} <-
+           load_set_result({:ok, record, %{}}, data_ref, original_data, changeset, domain, opts) do
+      {:ok, record}
+    end
+  end
+
+  defp load_set_result(
+         {:ok, %{__metadata__: %{destroy_data_ref: data_ref}} = record, instructions},
+         data_ref,
+         original_data,
+         changeset,
+         _domain,
+         _opts
+       ) do
+    {:ok, record |> clear_data_ref() |> copy_loads(original_data, changeset.data), instructions}
+  end
+
+  defp load_set_result(result, _data_ref, _original_data, changeset, domain, opts) do
+    Helpers.load(result, changeset, domain,
+      actor: opts[:actor],
+      tenant: changeset.tenant,
+      reuse_values?: true,
+      action: Ash.Resource.Info.primary_action(changeset.resource, :read) || changeset.action,
+      authorize?: opts[:authorize?],
+      tracer: opts[:tracer]
+    )
+  end
+
+  defp clear_data_ref(%{__metadata__: metadata} = record) do
+    %{record | __metadata__: Map.delete(metadata, :destroy_data_ref)}
+  end
+
+  # Only what the load changed is copied, so that what a hook changed is kept.
+  defp copy_loads(%resource{} = record, original, loaded) do
+    attributes = MapSet.new(Ash.Resource.Info.attributes(resource), & &1.name)
+
+    loaded
+    |> Map.drop([:__struct__, :__meta__, :__metadata__, :calculations, :aggregates])
+    |> Enum.reject(fn {field, value} -> value === Map.get(original, field) end)
+    |> Enum.filter(fn {field, value} ->
+      field not in attributes or match?(%Ash.ForbiddenField{}, value) or
+        match?(%Ash.NotLoaded{}, Map.get(record, field))
+    end)
+    |> Enum.reduce(record, fn {field, value}, record -> Map.put(record, field, value) end)
+    |> Map.update!(:calculations, &Map.merge(&1, loaded.calculations))
+    |> Map.update!(:aggregates, &Map.merge(&1, loaded.aggregates))
   end
 
   # Manual destroys may return notifications as a bare list. Normalise to the

@@ -1049,8 +1049,9 @@ defmodule Ash.Actions.Helpers do
   flags like `internal?`, and what its changes added. Field policies, preparations and
   calculations on the reload see the same context as the action, whichever path ran it.
 
-  The only keys left out are the ones a bulk or atomic write keeps for itself: the index
-  and ref of a record in a bulk action, and the data layer's `use_atomic_update_data?`.
+  The only keys left out are the ones that belong to the write itself: the index and ref
+  of a record in a bulk action, the data layer's `use_atomic_update_data?`, and a result
+  set with `Ash.Changeset.set_result/2`, which is the result of the write, not the reload.
   """
   @spec reload_context(map() | nil) :: map()
   def reload_context(nil), do: %{}
@@ -1059,7 +1060,14 @@ defmodule Ash.Actions.Helpers do
     context
     |> Map.drop([:bulk_create, :bulk_update, :bulk_destroy])
     |> drop_write_data_layer_context()
+    |> drop_action_result()
   end
+
+  defp drop_action_result(%{private: %{action_result: _} = private} = context) do
+    %{context | private: Map.delete(private, :action_result)}
+  end
+
+  defp drop_action_result(context), do: context
 
   defp drop_write_data_layer_context(%{data_layer: data_layer} = context)
        when is_map(data_layer) do
